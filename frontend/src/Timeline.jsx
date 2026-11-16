@@ -15,6 +15,24 @@ import {
   RefreshCw
 } from 'lucide-react';
 
+const formatLocalTime = (ts, includeSeconds = false) => {
+  if (!ts) return '';
+  if (/^\d{2}:\d{2}(:\d{2})?$/.test(ts.trim())) return ts.trim();
+  try {
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return ts;
+    return d.toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: includeSeconds ? '2-digit' : undefined,
+      hour12: false
+    });
+  } catch {
+    return ts;
+  }
+};
+
 export default function Timeline({ data, fhirBundle, auditBlock, onDownloadPDF, downloadingPDF, pdfDownloaded }) {
 
   if (!data) {
@@ -162,7 +180,7 @@ export default function Timeline({ data, fhirBundle, auditBlock, onDownloadPDF, 
                   PHYSIOLOGICAL VITAL SIGNS
                 </h3>
                 <span className="text-[10px] font-mono font-bold text-slate-500 dark:text-slate-400 uppercase">
-                  RECORDED: {vitals[0].timestamp ? vitals[0].timestamp.substring(11, 16) : 'ON SCENE'}
+                  RECORDED: {vitals[0].timestamp ? formatLocalTime(vitals[0].timestamp) : 'ON SCENE'}
                 </span>
               </div>
 
@@ -280,11 +298,11 @@ export default function Timeline({ data, fhirBundle, auditBlock, onDownloadPDF, 
                     <div className="mt-3 pt-2.5 border-t-2 border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-mono font-bold text-slate-600 dark:text-slate-400">
                       <span className="flex items-center gap-1">
                         <Clock className="w-3.5 h-3.5 text-black dark:text-white stroke-[2.5]" />
-                        {m.relative_time_phrase || (m.timestamp ? m.timestamp.substring(11, 16) : 'On scene')}
+                        {m.relative_time_phrase || (m.timestamp ? formatLocalTime(m.timestamp) : 'On scene')}
                       </span>
                       {m.timestamp && (
                         <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                          {m.timestamp.substring(11, 19)}
+                          {formatLocalTime(m.timestamp, true)}
                         </span>
                       )}
                     </div>
@@ -340,8 +358,13 @@ export default function Timeline({ data, fhirBundle, auditBlock, onDownloadPDF, 
                     <div className="mt-3 pt-2.5 border-t-2 border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-mono font-bold text-slate-600 dark:text-slate-400">
                       <span className="flex items-center gap-1">
                         <Clock className="w-3.5 h-3.5 text-black dark:text-white stroke-[2.5]" />
-                        {p.relative_time_phrase || 'En route / Scene'}
+                        {p.relative_time_phrase || (p.timestamp ? formatLocalTime(p.timestamp) : 'En route / Scene')}
                       </span>
+                      {p.timestamp && (
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {formatLocalTime(p.timestamp, true)}
+                        </span>
+                      )}
                     </div>
                   </div>
                 ))}

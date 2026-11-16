@@ -102,7 +102,34 @@ export default function App() {
 
   const updateClock = () => {
     const now = new Date();
-    setCurrentTime(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    const timeStr = now.toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    });
+    setCurrentTime(`${timeStr} IST`);
+  };
+
+  const formatLocalTimestamp = (ts) => {
+    if (!ts) return 'On Scene';
+    try {
+      const d = new Date(ts);
+      if (isNaN(d.getTime())) return ts.replace('T', ' ').substring(0, 19);
+      return d.toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+      }) + ' IST';
+    } catch {
+      return ts;
+    }
   };
 
   const loadHealth = async () => {
@@ -715,7 +742,7 @@ export default function App() {
                           Encounter: {block.encounter_id}
                         </span>
                         <span className="neo-badge bg-[#faf8f2] dark:bg-[#0f141d] px-1.5 py-0.2 text-[10px] text-slate-800 dark:text-slate-300">
-                          {block.timestamp}
+                          {formatLocalTimestamp(block.timestamp)}
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-700 dark:text-slate-300 truncate">
@@ -841,7 +868,7 @@ export default function App() {
                         </span>
                         <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex items-center gap-1">
                           <Clock className="w-3 h-3" />
-                          {item.timestamp ? item.timestamp.replace('T', ' ').substring(0, 19) : 'On Scene'}
+                          {formatLocalTimestamp(item.timestamp)}
                         </span>
                       </div>
 

@@ -7,13 +7,24 @@ echo  Starting MedicScribe EMS - Edge EMS AI System
 echo ==================================================
 echo.
 
+set "BACKEND_DIR=%~dp0backend"
+if exist "%~dp0edge-ems-ai\backend" set "BACKEND_DIR=%~dp0edge-ems-ai\backend"
+
+set "FRONTEND_DIR=%~dp0frontend"
+if exist "%~dp0edge-ems-ai\frontend" set "FRONTEND_DIR=%~dp0edge-ems-ai\frontend"
+
 echo Starting FastAPI Backend (Port 8000)...
-start "MedicScribe Backend" cmd /k "cd /d ""%~dp0backend"" && python main.py"
+if exist "%~dp0.venv\Scripts\python.exe" (
+    set "PYTHON_EXE=%~dp0.venv\Scripts\python.exe"
+) else (
+    set "PYTHON_EXE=python"
+)
+start "MedicScribe Backend" cmd /k "cd /d ""%BACKEND_DIR%"" && ""%PYTHON_EXE%"" main.py"
 
 timeout /t 2 /nobreak >nul
 
 echo Starting Vite Frontend (Port 5173)...
-start "MedicScribe Frontend" cmd /k "cd /d ""%~dp0frontend"" && npm run dev"
+start "MedicScribe Frontend" cmd /k "cd /d ""%FRONTEND_DIR%"" && npm run dev"
 
 timeout /t 3 /nobreak >nul
 

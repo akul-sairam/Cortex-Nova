@@ -19,10 +19,27 @@ cleanup() {
 
 trap cleanup SIGINT SIGTERM EXIT
 
+BACKEND_DIR="$SCRIPT_DIR/backend"
+if [ -d "$SCRIPT_DIR/edge-ems-ai/backend" ]; then
+    BACKEND_DIR="$SCRIPT_DIR/edge-ems-ai/backend"
+fi
+
+FRONTEND_DIR="$SCRIPT_DIR/frontend"
+if [ -d "$SCRIPT_DIR/edge-ems-ai/frontend" ]; then
+    FRONTEND_DIR="$SCRIPT_DIR/edge-ems-ai/frontend"
+fi
+
 # 1. Start Backend
 echo "Starting FastAPI Backend on http://127.0.0.1:8000..."
-cd "$SCRIPT_DIR/backend"
-python main.py &
+cd "$BACKEND_DIR"
+if [ -f "$SCRIPT_DIR/.venv/Scripts/python.exe" ]; then
+    PYTHON_BIN="$SCRIPT_DIR/.venv/Scripts/python.exe"
+elif [ -f "$SCRIPT_DIR/.venv/bin/python" ]; then
+    PYTHON_BIN="$SCRIPT_DIR/.venv/bin/python"
+else
+    PYTHON_BIN="python"
+fi
+"$PYTHON_BIN" main.py &
 BACKEND_PID=$!
 
 # Wait briefly for backend to initialize
@@ -30,7 +47,7 @@ sleep 2
 
 # 2. Start Frontend
 echo "Starting Vite Frontend on http://localhost:5173..."
-cd "$SCRIPT_DIR/frontend"
+cd "$FRONTEND_DIR"
 npm run dev &
 FRONTEND_PID=$!
 

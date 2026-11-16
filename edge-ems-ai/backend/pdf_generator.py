@@ -15,7 +15,7 @@ EDGE OPTIMIZATION NOTES:
 """
 
 import io
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional
 
 from reportlab.lib.pagesizes import letter
@@ -33,6 +33,22 @@ from reportlab.platypus import (
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
 from schemas import ClinicalExtraction, AuditBlock
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+def _format_local_time(ts_str: Optional[str], default_val: str = "Scene") -> str:
+    """Converts ISO 8601 UTC timestamp to IST time HH:MM:SS."""
+    if not ts_str:
+        return default_val
+    if "T" in ts_str:
+        try:
+            dt = datetime.fromisoformat(ts_str)
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(IST)
+            return dt.strftime("%H:%M:%S")
+        except Exception:
+            return ts_str.split("T")[-1][:8]
+    return ts_str
 
 
 def generate_handover_pdf(
@@ -210,7 +226,7 @@ def generate_handover_pdf(
         for v in clinical_data.vitals:
             bp_str = f"{v.bp_systolic}/{v.bp_diastolic}" if v.bp_systolic and v.bp_diastolic else "—"
             vitals_table_data.append([
-                Paragraph(v.timestamp.split("T")[-1][:8] if v.timestamp and "T" in v.timestamp else (v.timestamp or "Scene"), table_cell),
+                Paragraph(_format_local_time(v.timestamp, "Scene"), table_cell),
                 Paragraph(bp_str, table_cell),
                 Paragraph(str(v.heart_rate or "—"), table_cell),
                 Paragraph(str(v.respiratory_rate or "—"), table_cell),
@@ -247,7 +263,7 @@ def generate_handover_pdf(
         ]
         for m in clinical_data.medications:
             dose_str = f"{m.dose or ''} {m.unit or ''}".strip() or "Standard"
-            time_display = m.relative_time_phrase or (m.timestamp.split("T")[-1][:8] if m.timestamp and "T" in m.timestamp else "On scene")
+            time_display = m.relative_time_phrase or _format_local_time(m.timestamp, "On scene")
             meds_data.append([
                 Paragraph(f"<b>{m.name}</b>", table_cell),
                 Paragraph(dose_str, table_cell),
@@ -284,7 +300,7 @@ def generate_handover_pdf(
         ]
         for p in clinical_data.procedures:
             status_text = "SUCCESSFUL" if p.success else "ATTEMPTED"
-            time_display = p.relative_time_phrase or (p.timestamp.split("T")[-1][:8] if p.timestamp and "T" in p.timestamp else "Scene")
+            time_display = p.relative_time_phrase or _format_local_time(p.timestamp, "Scene")
             procs_data.append([
                 Paragraph(f"<b>{p.name}</b>", table_cell),
                 Paragraph(p.site or "Unspecified site", table_cell),
