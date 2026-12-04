@@ -72,4 +72,3 @@ fi
 
 # Wait for both processes
 wait
-

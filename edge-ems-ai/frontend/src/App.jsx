@@ -377,8 +377,12 @@ export default function App() {
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
           {/* Logo & Product Brand */}
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#ffe600] border-2.5 border-[#121826] shadow-neo-sm flex items-center justify-center text-[#121826]">
-              <Activity className="w-6 h-6 stroke-[3]" />
+            <div className="w-11 h-11 rounded-xl bg-[#ffe600] border-2.5 border-[#121826] shadow-neo-sm flex items-center justify-center">
+              <svg viewBox="0 0 24 24" fill="none" className="w-7 h-7" xmlns="http://www.w3.org/2000/svg">
+                {/* Medical Cross */}
+                <rect x="9" y="2" width="6" height="20" rx="1.5" fill="#121826"/>
+                <rect x="2" y="9" width="20" height="6" rx="1.5" fill="#121826"/>
+              </svg>
             </div>
             <div>
               <div className="flex items-center gap-2">
