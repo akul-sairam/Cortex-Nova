@@ -108,33 +108,16 @@ flowchart TD
 ## Project Structure
 
 ```
-Coders-Nova/
-├── backend/ (junction -> edge-ems-ai/backend)
-│   ├── main.py              # FastAPI application & REST endpoints
-│   ├── schemas.py           # Pydantic v2 models (Patient, Vitals, Meds, FHIR)
-│   ├── ai_engine.py         # faster-whisper INT8 & llama-cpp-python wrappers
-│   ├── normalizer.py        # EMS slang translation & relative time resolution
-│   ├── ledger.py            # SQLite cryptographic SHA-256 ledger engine
-│   ├── pdf_generator.py     # ReportLab clinical handover PDF compiler
-│   └── requirements.txt     # Python dependencies
-├── frontend/ (junction -> edge-ems-ai/frontend)
-│   ├── index.html           # HTML entry point with dark mode base styling
-│   ├── vite.config.js       # Vite bundler with localhost:8000 reverse proxy
-│   ├── tailwind.config.js   # Neobrutalist design tokens and drop shadows
-│   ├── src/
-│   │   ├── main.jsx         # React root
-│   │   ├── App.jsx          # Dashboard, Audio recorder, Patient History modal
-│   │   ├── Timeline.jsx     # Clinical handover sheet & vitals visualizer
-│   │   ├── api.js           # API communication layer
-│   │   └── index.css        # Custom Neobrutalism design rules
-├── docs/
-│   └── screenshots/         # High-resolution documentation screenshots
-│       ├── dashboard-dark.png
-│       ├── patient-history-modal.png
-│       ├── patient-history-search.png
-│       ├── clinical-report-view.png
-│       └── audit-trail-ledger.png
-└── models/                  # Local quantized model storage
+Cortex-Nova/
+├── edge-ems-ai/
+│   ├── backend/             # FastAPI application, AI pipeline, ledger, PDF generator
+│   ├── frontend/            # React/Vite dashboard
+│   ├── docs/                # Screenshots
+│   └── models/              # Local model utilities
+├── start.sh                 # Starts the edge-ems-ai backend and frontend
+├── start.bat
+├── docs/                    # Project screenshots
+└── models/                  # Local model utilities
 ```
 
 ---
@@ -168,8 +151,8 @@ Coders-Nova/
 
 ### 1. Backend Setup
 ```bash
-# Navigate to backend directory
-cd backend
+# Navigate to the application backend
+cd edge-ems-ai/backend
 
 # Install dependencies
 pip install -r requirements.txt
@@ -181,8 +164,8 @@ python main.py
 
 ### 2. Frontend Setup
 ```bash
-# In a new terminal, navigate to frontend directory
-cd frontend
+# In a new terminal, navigate to the application frontend
+cd edge-ems-ai/frontend
 
 # Install Node dependencies
 npm install
