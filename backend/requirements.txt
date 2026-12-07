@@ -11,8 +11,8 @@ faster-whisper>=1.0.0
 # For CPU prebuilt wheels: pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
 llama-cpp-python>=0.2.70
 
-# Tamper-Evident Medical Handover PDF Builder (Python 3.9+ compatible)
-reportlab<4.0.0
+# Tamper-Evident Medical Handover PDF Builder
+fpdf2>=2.7.9
 
 # Utility & Audio Handling
 soundfile>=0.12.1

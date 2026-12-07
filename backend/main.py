@@ -8,7 +8,7 @@ EDGE COMPUTING ARCHITECTURE & ASYNC DESIGN:
 
 2. Async I/O with asyncio.to_thread():
    - FastAPI routes are declared as `async def`. Heavy CPU-intensive AI inference
-     (faster-whisper CTranslate2 decoding, llama-cpp-python GBNF sampling, ReportLab PDF rendering)
+     (faster-whisper CTranslate2 decoding, llama-cpp-python GBNF sampling, fpdf2 rendering)
      is dispatched to worker threads via `asyncio.to_thread()`.
    - This ensures the FastAPI event loop is never blocked, keeping the UI snappy and responsive
      even while multi-second acoustic transcription is underway.
@@ -353,9 +353,9 @@ def _pdf_headers(
             "X-Ledger-Verification-Detail, X-Block-Index"
         ),
     }
+    headers["X-Block-Index"] = str(block.index) if block else ""
     if block:
         headers["X-Audit-Block-Index"] = str(block.index)
-        headers["X-Block-Index"] = str(block.index)
         if verified:
             headers["X-Block-Hash"] = block.block_hash
     return headers
@@ -458,7 +458,9 @@ async def download_pdf_by_encounter(
     Direct GET download for handover PDF by encounter ID.
     Enables native browser downloads, direct links, and preview without memory blob issues.
     """
-    block = ledger_instance.get_block_by_encounter_id(encounter_id)
+    block = await run_in_threadpool(
+        ledger_instance.get_block_by_encounter_id, encounter_id
+    )
     if not block:
         raise HTTPException(status_code=404, detail=f"No record found for encounter: {encounter_id}")
 

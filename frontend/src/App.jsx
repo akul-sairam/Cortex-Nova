@@ -275,11 +275,14 @@ export default function App() {
         clinicalResponse.clinical_data,
         clinicalResponse.audit_block,
         clinicalResponse.encounter_id,
-        clinicalResponse.clinical_data?.patient?.call_sign_or_unit || callSign,
+        clinicalResponse.call_sign ||
+          clinicalResponse.clinical_data?.patient?.call_sign_or_unit ||
+          callSign,
         {
           transcript: clinicalResponse.transcript,
           fhirBundle: clinicalResponse.fhir_bundle,
-          fhir_bundle_id: clinicalResponse.fhir_bundle?.id
+          fhir_bundle_id:
+            clinicalResponse.fhir_bundle_id || clinicalResponse.fhir_bundle?.id
         }
       );
       setPdfDownloaded(true);
@@ -326,6 +329,7 @@ export default function App() {
   };
 
   const handleDownloadHistoryPDF = async (patientItem) => {
+    if (downloadingHistoryId) return;
     setDownloadingHistoryId(patientItem.encounter_id);
     setHistoryPdfError(null);
     try {
@@ -333,7 +337,7 @@ export default function App() {
         patientItem.clinical_data,
         patientItem.audit_block,
         patientItem.encounter_id,
-        patientItem.patient?.call_sign_or_unit || callSign,
+        patientItem.call_sign || patientItem.patient?.call_sign_or_unit || callSign,
         {
           transcript: patientItem.transcript,
           fhir_bundle_id: patientItem.fhir_bundle_id
@@ -350,9 +354,10 @@ export default function App() {
     setClinicalResponse({
       success: true,
       encounter_id: patientItem.encounter_id,
-      transcript: patientItem.narrative_summary || '',
+      transcript: patientItem.transcript || patientItem.narrative_summary || '',
       clinical_data: patientItem.clinical_data,
       fhir_bundle: null,
+      fhir_bundle_id: patientItem.fhir_bundle_id,
       audit_block: patientItem.audit_block
     });
     setShowHistoryModal(false);
@@ -449,7 +454,7 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
         {/* Error Alert Box */}
         {errorMsg && (
-          <div className="neo-box-red p-4 text-white flex items-start justify-between gap-3 text-sm">
+          <div role="alert" className="neo-box-red p-4 text-white flex items-start justify-between gap-3 text-sm">
             <div className="flex items-start gap-2.5">
               <AlertCircle className="w-5 h-5 text-white shrink-0 mt-0.5 stroke-[2.5]" />
               <div>
@@ -934,7 +939,7 @@ export default function App() {
                       {/* Direct PDF Download Button */}
                       <button
                         onClick={() => handleDownloadHistoryPDF(item)}
-                        disabled={downloadingHistoryId === item.encounter_id}
+                        disabled={Boolean(downloadingHistoryId)}
                         className="neo-btn px-3.5 py-2 bg-[#00e599] hover:bg-[#05d58f] text-black text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-neo-sm disabled:opacity-60 cursor-pointer"
                         title="Download tamper-evident handover PDF for hospital handover"
                       >

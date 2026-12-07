@@ -1,39 +1,52 @@
-"""In-memory ReportLab generation for clinical handover PDFs."""
+"""In-memory fpdf2 generation for clinical handover PDFs."""
 
-import io
 import os
 import re
-from datetime import datetime, timezone, timedelta
+import unicodedata
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
-from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.pdfgen.canvas import Canvas
-from reportlab.platypus import (
-    SimpleDocTemplate,
-    Paragraph,
-    Spacer,
-    Table,
-    TableStyle,
-    KeepTogether,
-    HRFlowable,
-)
+from fpdf import FPDF
+from fpdf.enums import Align, WrapMode
+from fpdf.fonts import FontFace
 
-from schemas import ClinicalExtraction, AuditBlock
+from schemas import AuditBlock, ClinicalExtraction
 
-_UNICODE_FONT_AVAILABLE = False
+PAGE_WIDTH = 215.9
+PAGE_HEIGHT = 279.4
+MARGIN = 13
+CONTENT_WIDTH = PAGE_WIDTH - MARGIN * 2
+NAVY = (15, 23, 42)
+MUTED = (71, 85, 105)
+PALE = (241, 245, 249)
+BORDER = (203, 213, 225)
+RED = (185, 28, 28)
+AMBER = (146, 64, 14)
+GREEN = (22, 101, 52)
+ALERT_TINT = (254, 226, 226)
+ABNORMAL_TINT = (255, 247, 237)
+
+_CHAR_TRANSLATION = str.maketrans({
+    "°": " deg ",
+    "µ": "u",
+    "μ": "u",
+    "→": "->",
+    "≤": "<=",
+    "≥": ">=",
+    "±": "+/-",
+    "—": "-",
+    "–": "-",
+    "•": "|",
+    "\u00a0": " ",
+})
 
 
 def _local_timezone():
     timezone_name = os.getenv("MEDICSCRIBE_TIMEZONE", "Asia/Kolkata")
     try:
         return ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError:
+    except (ZoneInfoNotFoundError, ValueError):
         return timezone(timedelta(hours=5, minutes=30), name="IST")
 
 
@@ -42,8 +55,8 @@ def _format_local_time(ts_str: Optional[str], default_val: str = "Scene") -> str
         return default_val
     try:
         parsed = datetime.fromisoformat(ts_str.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return ts_str
+    except (AttributeError, TypeError, ValueError):
+        return str(ts_str)
 
     local_tz = _local_timezone()
     if parsed.tzinfo is None:
@@ -53,88 +66,142 @@ def _format_local_time(ts_str: Optional[str], default_val: str = "Scene") -> str
     offset = local_time.strftime("%z")
     if offset:
         offset = f"{offset[:3]}:{offset[3:]}"
-    return f"{local_time:%H:%M:%S} {zone_label} {offset}".strip()
-
-
-def _font_names() -> tuple[str, str]:
-    global _UNICODE_FONT_AVAILABLE
-    candidates = (
-        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-        ("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-         "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"),
-    )
-    for regular_path, bold_path in candidates:
-        if os.path.isfile(regular_path) and os.path.isfile(bold_path):
-            if "MedicscribeSans" not in pdfmetrics.getRegisteredFontNames():
-                pdfmetrics.registerFont(TTFont("MedicscribeSans", regular_path))
-                pdfmetrics.registerFont(TTFont("MedicscribeSans-Bold", bold_path))
-            _UNICODE_FONT_AVAILABLE = True
-            return "MedicscribeSans", "MedicscribeSans-Bold"
-    _UNICODE_FONT_AVAILABLE = False
-    return "Helvetica", "Helvetica-Bold"
+    return f"{local_time:%Y-%m-%d %H:%M:%S} {zone_label} {offset}".strip()
 
 
 def _safe_text(value: Any) -> str:
-    text = str(value)
-    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
-    if not _UNICODE_FONT_AVAILABLE:
-        text = text.translate(str.maketrans({
-            "°": " deg ", "µ": "u", "→": "->", "≤": "<=",
-            "≥": ">=", "±": "+/-", "—": "-", "–": "-",
-        }))
-    return escape(text)
+    text = str(value).translate(_CHAR_TRANSLATION)
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+    text = unicodedata.normalize("NFKC", text)
+    return text.encode("latin-1", errors="replace").decode("latin-1")
 
 
-def _plain_text(value: Any) -> str:
-    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(value))
+def _display_status(status: str) -> str:
+    if status == "VERIFIED":
+        return "VERIFIED"
+    if status == "TAMPER_DETECTED":
+        return "TAMPER ALERT"
+    return "PROVISIONAL"
 
 
-class _PageCountCanvas(Canvas):
-    def __init__(self, *args, encounter_id: str, generated_at: str,
-                 verification_status: str, verification_detail: str,
-                 regular_font: str, bold_font: str, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._page_states = []
-        self.encounter_id = encounter_id
+class HandoverPDF(FPDF):
+    def __init__(
+        self,
+        encounter_id: str,
+        generated_at: str,
+        verification_status: str,
+        fhir_bundle_id: Optional[str],
+    ):
+        super().__init__(orientation="P", unit="mm", format="letter")
+        self.encounter_id = _safe_text(encounter_id)
         self.generated_at = generated_at
         self.verification_status = verification_status
-        self.verification_detail = verification_detail
-        self.regular_font = regular_font
-        self.bold_font = bold_font
+        self.fhir_bundle_id = _safe_text(fhir_bundle_id or "Not supplied")
+        self.set_margins(MARGIN, 29, MARGIN)
+        self.set_auto_page_break(auto=True, margin=20)
+        self.set_compression(True)
+        self.alias_nb_pages()
 
-    def showPage(self):
-        self._page_states.append(dict(self.__dict__))
-        self._startPage()
+    def header(self):
+        status = _display_status(self.verification_status)
+        status_color = (
+            GREEN if status == "VERIFIED"
+            else RED if status == "TAMPER ALERT"
+            else AMBER
+        )
+        self.set_xy(MARGIN, 7)
+        self.set_font("Helvetica", "B", 9)
+        self.set_text_color(*NAVY)
+        badge_width = 34
+        self.cell(
+            CONTENT_WIDTH - badge_width - 4,
+            6,
+            "MedicScribe EMS | Clinical Handover",
+            markdown=False,
+        )
+        self.set_font("Helvetica", "B", 6.5)
+        self.set_text_color(255, 255, 255)
+        self.set_fill_color(*status_color)
+        self.cell(
+            badge_width,
+            6,
+            status,
+            align=Align.C,
+            fill=True,
+            markdown=False,
+        )
+        self.set_xy(MARGIN, 13)
+        self.set_font("Helvetica", "", 7)
+        self.set_text_color(*MUTED)
+        self.cell(
+            CONTENT_WIDTH,
+            4,
+            f"Encounter ID: {self.encounter_id}",
+            markdown=False,
+        )
+        self.set_draw_color(*BORDER)
+        self.line(MARGIN, 20, PAGE_WIDTH - MARGIN, 20)
+        self.set_y(29)
 
-    def save(self):
-        total_pages = len(self._page_states)
-        for state in self._page_states:
-            self.__dict__.update(state)
-            self._draw_running_matter(total_pages)
-            super().showPage()
-        super().save()
+    def footer(self):
+        status = _display_status(self.verification_status)
+        self.set_draw_color(*BORDER)
+        self.line(MARGIN, PAGE_HEIGHT - 17, PAGE_WIDTH - MARGIN, PAGE_HEIGHT - 17)
+        self.set_y(PAGE_HEIGHT - 14)
+        self.set_font("Helvetica", "", 6.5)
+        self.set_text_color(*MUTED)
+        self.cell(
+            CONTENT_WIDTH,
+            4,
+            (
+                f"Page {self.page_no()}/{{nb}} | Generated {self.generated_at} | "
+                f"FHIR Bundle ID: {self.fhir_bundle_id} | {status}"
+            ),
+            align=Align.C,
+            markdown=False,
+        )
 
-    def _draw_running_matter(self, total_pages: int):
-        width, height = letter
-        verified = self.verification_status == "VERIFIED"
-        status_color = colors.HexColor("#166534") if verified else colors.HexColor("#b91c1c")
-        self.saveState()
-        self.setFont(self.bold_font, 7)
-        self.setFillColor(colors.HexColor("#0f172a"))
-        self.drawString(36, height - 23, f"ENCOUNTER: {_plain_text(self.encounter_id)}")
-        self.setFont(self.regular_font, 7)
-        self.drawRightString(width - 36, height - 23, f"Generated: {self.generated_at}")
-        self.setStrokeColor(colors.HexColor("#cbd5e1"))
-        self.line(36, height - 30, width - 36, height - 30)
-        self.line(36, 39, width - 36, 39)
-        self.setFont(self.bold_font, 7)
-        self.setFillColor(status_color)
-        self.drawString(36, 26, f"LEDGER STATUS: {self.verification_status}")
-        self.setFont(self.regular_font, 7)
-        self.setFillColor(colors.HexColor("#475569"))
-        self.drawRightString(width - 36, 26, f"Page {self._pageNumber} of {total_pages}")
-        self.restoreState()
+
+def _section(pdf: HandoverPDF, title: str):
+    pdf.ln(3)
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.set_text_color(*NAVY)
+    pdf.set_fill_color(*PALE)
+    pdf.cell(CONTENT_WIDTH, 6, _safe_text(title), fill=True, markdown=False)
+    pdf.ln(7)
+
+
+def _table(
+    pdf: HandoverPDF,
+    headings: list[str],
+    rows: list[list[str]],
+    col_widths: list[float],
+    abnormal_rows: Optional[set[int]] = None,
+):
+    with pdf.table(
+        width=pdf.epw,
+        col_widths=col_widths,
+        headings_style=FontFace(
+            family="Helvetica",
+            emphasis="B",
+            size_pt=7,
+            color=(15, 23, 42),
+            fill_color=(226, 232, 240),
+        ),
+        line_height=4,
+        padding=(1.2, 1.4),
+        borders_layout="ALL",
+        repeat_headings=1,
+        markdown=False,
+        text_align=Align.L,
+        wrapmode=WrapMode.WORD,
+    ) as table:
+        table.row(headings)
+        for index, row in enumerate(rows):
+            style = None
+            if abnormal_rows and index in abnormal_rows:
+                style = FontFace(fill_color=ABNORMAL_TINT)
+            table.row(row, style=style)
 
 
 def generate_handover_pdf(
@@ -148,324 +215,279 @@ def generate_handover_pdf(
     verification_status: str = "PROVISIONAL_UNVERIFIED",
     verification_detail: str = "No ledger verification was performed.",
 ) -> bytes:
-    """Build a clinical handover report, clearly labelling its ledger status."""
-    buffer = io.BytesIO()
-    regular_font, bold_font = _font_names()
-    generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    doc = SimpleDocTemplate(
-        buffer,
-        pagesize=letter,
-        leftMargin=36,
-        rightMargin=36,
-        topMargin=48,
-        bottomMargin=48,
+    """Build a compact clinical handover report entirely in memory."""
+    generated_at = _format_local_time(
+        datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
+    pdf = HandoverPDF(
+        encounter_id,
+        generated_at,
+        verification_status,
+        fhir_bundle_id,
+    )
+    pdf.add_page()
 
-    styles = getSampleStyleSheet()
-    navy = colors.HexColor("#0f172a")
-    blue = colors.HexColor("#0284c7")
-    muted = colors.HexColor("#64748b")
-    border = colors.HexColor("#cbd5e1")
-    red = colors.HexColor("#b91c1c")
-    regular = regular_font
-    bold = bold_font
-    title_style = ParagraphStyle(
-        "HandoverTitle", parent=styles["Normal"], fontName=bold,
-        fontSize=17, leading=21, textColor=navy,
-    )
-    subtitle_style = ParagraphStyle(
-        "HandoverSubtitle", parent=styles["Normal"], fontName=bold,
-        fontSize=9, leading=12, textColor=blue,
-    )
-    body_style = ParagraphStyle(
-        "HandoverBody", parent=styles["Normal"], fontName=regular,
-        fontSize=8.5, leading=11, textColor=navy,
-        wordWrap="CJK", splitLongWords=1,
-    )
-    cell_style = ParagraphStyle(
-        "HandoverCell", parent=body_style, fontSize=7.5, leading=9.5,
-    )
-    cell_bold = ParagraphStyle(
-        "HandoverCellBold", parent=cell_style, fontName=bold,
-    )
-    hash_style = ParagraphStyle(
-        "HandoverHash", parent=cell_style, fontName="Courier",
-        fontSize=6.5, leading=8, wordWrap="CJK", splitLongWords=1,
-    )
-    heading_style = ParagraphStyle(
-        "HandoverHeading", parent=styles["Normal"], fontName=bold,
-        fontSize=10.5, leading=13, textColor=navy, spaceAfter=4,
-    )
-    meta_style = ParagraphStyle(
-        "HandoverMeta", parent=styles["Normal"], fontName=regular,
-        fontSize=7.5, leading=9.5, textColor=muted,
-        wordWrap="CJK", splitLongWords=1,
-    )
+    if verification_status == "TAMPER_DETECTED":
+        banner = "TAMPER ALERT: LEDGER INTEGRITY CHECK FAILED"
+        banner_color = RED
+        banner_detail = verification_detail
+    elif verification_status != "VERIFIED":
+        banner = "PROVISIONAL / UNVERIFIED EXPORT"
+        banner_color = AMBER
+        banner_detail = (
+            "Not verified against ledger. " + verification_detail
+        )
+    else:
+        banner = "VERIFIED LEDGER RECORD"
+        banner_color = GREEN
+        banner_detail = verification_detail
 
-    def para(value: Any, style=cell_style) -> Paragraph:
-        return Paragraph(_safe_text(value), style)
-
-    def markup_para(value: Any, style=body_style) -> Paragraph:
-        return Paragraph(value, style)
-
-    def append_section(title: str, content):
-        heading = Paragraph(_safe_text(title), heading_style)
-        if isinstance(content, Table):
-            story.append(KeepTogether([heading, content]))
-        else:
-            heading.keepWithNext = 1
-            story.extend([heading, content])
-        story.append(Spacer(1, 8))
-
-    story = [
-        Table(
-            [[
-                Paragraph("EMERGENCY MEDICAL SERVICES", subtitle_style),
-                Paragraph("CLINICAL HANDOVER SUMMARY", title_style),
-            ]],
-            colWidths=[200, 340],
-            style=TableStyle([
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("ALIGN", (1, 0), (1, 0), "RIGHT"),
-            ]),
-        ),
-        Spacer(1, 4),
-        HRFlowable(width="100%", thickness=1.5, color=blue, spaceAfter=8),
-    ]
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_fill_color(*banner_color)
+    pdf.cell(CONTENT_WIDTH, 6, _safe_text(banner), fill=True, markdown=False)
+    pdf.ln(6)
+    pdf.set_font("Helvetica", "", 7)
+    pdf.multi_cell(
+        CONTENT_WIDTH,
+        4,
+        _safe_text(banner_detail),
+        fill=True,
+        markdown=False,
+        wrapmode=WrapMode.WORD,
+    )
+    pdf.set_text_color(*NAVY)
+    pdf.ln(2)
 
     patient = clinical_data.patient
     unit = call_sign or patient.call_sign_or_unit or "Medic Unit"
-    demographics = Table([
-        [
-            markup_para(f"<b>Age:</b> {_safe_text(patient.age if patient.age is not None else 'Unspecified')}", body_style),
-            markup_para(f"<b>Gender:</b> {_safe_text(patient.gender or 'Unspecified')}", body_style),
-            markup_para(f"<b>Call Sign:</b> {_safe_text(unit)}", body_style),
-            markup_para("<b>Status:</b> FIELD TRANSFERRED", body_style),
-        ],
-        [
-            markup_para(
-                f"<b>Encounter:</b> {_safe_text(encounter_id)}"
-                f" &nbsp;&nbsp; <b>Chief Complaint / Impression:</b> "
-                f"{_safe_text(patient.chief_complaint or 'Acute emergency on scene')}",
-                body_style,
-            ),
-            "", "", "",
-        ],
-    ], colWidths=[120, 120, 150, 150])
-    demographics.setStyle(TableStyle([
-        ("SPAN", (0, 1), (-1, 1)),
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
-        ("BOX", (0, 0), (-1, -1), 0.75, border),
-        ("INNERGRID", (0, 0), (-1, -1), 0.4, border),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-        ("LEFTPADDING", (0, 0), (-1, -1), 7),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-    ]))
-    story.extend([demographics, Spacer(1, 7)])
+    metadata_rows = [
+        ["Encounter ID", encounter_id],
+        ["Responding Unit / Call Sign", unit],
+        ["Age", patient.age if patient.age is not None else "Unspecified"],
+        ["Gender", patient.gender or "Unspecified"],
+        ["Chief Complaint", patient.chief_complaint or "Acute emergency on scene"],
+        ["Transfer Status", "FIELD TRANSFERRED"],
+        ["FHIR Bundle ID", fhir_bundle_id or "Not supplied"],
+    ]
+    _section(pdf, "INCIDENT & PATIENT METADATA")
+    _table(
+        pdf,
+        ["Field", "Details"],
+        [[_safe_text(key), _safe_text(value)] for key, value in metadata_rows],
+        [0.34, 0.66],
+    )
 
     if clinical_data.flags_or_allergies:
-        alerts = markup_para(
-            "<b>CRITICAL ALERTS &amp; ALLERGIES:</b> "
-            + "; ".join(_safe_text(alert) for alert in clinical_data.flags_or_allergies),
-            body_style,
+        pdf.ln(3)
+        pdf.set_font("Helvetica", "B", 8)
+        pdf.set_text_color(*RED)
+        pdf.set_fill_color(*ALERT_TINT)
+        pdf.multi_cell(
+            CONTENT_WIDTH,
+            4.5,
+            _safe_text(
+                "CRITICAL ALERTS / ALLERGIES: "
+                + "; ".join(clinical_data.flags_or_allergies)
+            ),
+            border=1,
+            fill=True,
+            markdown=False,
+            wrapmode=WrapMode.WORD,
         )
-        alert_table = Table([[alerts]], colWidths=[540], style=TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#fef2f2")),
-            ("BOX", (0, 0), (-1, -1), 1.5, red),
-            ("TOPPADDING", (0, 0), (-1, -1), 7),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-        ]))
-        story.extend([alert_table, Spacer(1, 8)])
+        pdf.set_text_color(*NAVY)
 
-    if verification_status != "VERIFIED":
-        warning_title = (
-            "TAMPER ALERT: LEDGER INTEGRITY CHECK FAILED"
-            if verification_status == "TAMPER_DETECTED"
-            else "PROVISIONAL / UNVERIFIED EXPORT"
+    _section(pdf, "PHYSIOLOGICAL VITALS")
+    vital_headings = [
+        "Time", "BP", "HR", "RR", "SpO2", "GCS", "Glucose",
+    ]
+    vital_rows = []
+    abnormal_vitals = set()
+    for index, vital in enumerate(clinical_data.vitals):
+        bp = (
+            f"{vital.bp_systolic}/{vital.bp_diastolic}"
+            if vital.bp_systolic is not None and vital.bp_diastolic is not None
+            else "-"
         )
-        warning_color = red if verification_status == "TAMPER_DETECTED" else colors.HexColor("#92400e")
-        warning = Table(
-            [[markup_para(
-                f"<b>{_safe_text(warning_title)}</b><br/>"
-                + _safe_text(verification_detail),
-                ParagraphStyle(
-                    "TamperWarning", parent=body_style, fontName=bold,
-                    textColor=colors.white, fontSize=9, leading=12,
-                ),
-            )]],
-            colWidths=[540],
-            style=TableStyle([
-                ("BACKGROUND", (0, 0), (-1, -1), warning_color),
-                ("BOX", (0, 0), (-1, -1), 1.5, warning_color),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                ("LEFTPADDING", (0, 0), (-1, -1), 9),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 9),
-            ]),
-        )
-        story.extend([warning, Spacer(1, 8)])
-
-    if clinical_data.vitals:
-        headers = ["Timestamp", "BP (mmHg)", "HR (bpm)", "RR (/min)", "SpO2", "GCS", "BGL (mg/dL)"]
-        rows = [[para(value, cell_bold) for value in headers]]
-        for vital in clinical_data.vitals:
-            bp = f"{vital.bp_systolic}/{vital.bp_diastolic}" if (
-                vital.bp_systolic is not None and vital.bp_diastolic is not None
-            ) else "—"
-            if vital.bp_systolic is not None:
-                bp += " [LOW]" if vital.bp_systolic < 90 else (" [HIGH]" if vital.bp_systolic >= 180 else "")
-            hr = f"{vital.heart_rate if vital.heart_rate is not None else '—'}"
-            hr += " [LOW]" if vital.heart_rate is not None and vital.heart_rate < 50 else (
-                " [HIGH]" if vital.heart_rate is not None and vital.heart_rate > 120 else ""
+        if vital.bp_systolic is not None:
+            bp += " [LOW]" if vital.bp_systolic < 90 else (
+                " [HIGH]" if vital.bp_systolic >= 180 else ""
             )
-            rr = f"{vital.respiratory_rate if vital.respiratory_rate is not None else '—'}"
-            rr += " [LOW]" if vital.respiratory_rate is not None and vital.respiratory_rate < 10 else (
-                " [HIGH]" if vital.respiratory_rate is not None and vital.respiratory_rate > 24 else ""
-            )
-            spo2 = f"{vital.spo2}%" if vital.spo2 is not None else "—"
-            if vital.spo2 is not None and vital.spo2 < 90:
-                spo2 += " [LOW]"
-            gcs = f"{vital.gcs}/15" if vital.gcs is not None else "—"
-            if vital.gcs is not None and vital.gcs <= 8:
-                gcs += " [CRIT]"
-            glucose = str(vital.blood_glucose) if vital.blood_glucose is not None else "—"
-            if vital.blood_glucose is not None and vital.blood_glucose < 70:
-                glucose += " [LOW]"
-            elif vital.blood_glucose is not None and vital.blood_glucose > 250:
-                glucose += " [HIGH]"
-            rows.append([
-                para(_format_local_time(vital.timestamp, "Scene")),
-                para(bp), para(hr), para(rr), para(spo2), para(gcs), para(glucose),
-            ])
-        table = Table(rows, colWidths=[100, 75, 58, 58, 70, 65, 114], repeatRows=1)
-        table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
-            ("BOX", (0, 0), (-1, -1), 0.75, border),
-            ("INNERGRID", (0, 0), (-1, -1), 0.4, border),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ]))
-        append_section("PHYSIOLOGICAL VITAL SIGNS", table)
+        hr = str(vital.heart_rate) if vital.heart_rate is not None else "-"
+        hr += " [LOW]" if vital.heart_rate is not None and vital.heart_rate < 50 else (
+            " [HIGH]" if vital.heart_rate is not None and vital.heart_rate > 120 else ""
+        )
+        rr = str(vital.respiratory_rate) if vital.respiratory_rate is not None else "-"
+        rr += " [LOW]" if vital.respiratory_rate is not None and vital.respiratory_rate < 10 else (
+            " [HIGH]" if vital.respiratory_rate is not None and vital.respiratory_rate > 24 else ""
+        )
+        spo2 = f"{vital.spo2}%" if vital.spo2 is not None else "-"
+        if vital.spo2 is not None and vital.spo2 < 90:
+            spo2 += " [LOW]"
+        gcs = f"{vital.gcs}/15" if vital.gcs is not None else "-"
+        if vital.gcs is not None and vital.gcs <= 8:
+            gcs += " [CRIT]"
+        glucose = str(vital.blood_glucose) if vital.blood_glucose is not None else "-"
+        if vital.blood_glucose is not None and vital.blood_glucose < 70:
+            glucose += " [LOW]"
+        elif vital.blood_glucose is not None and vital.blood_glucose > 250:
+            glucose += " [HIGH]"
+        if any(tag in (bp, hr, rr, spo2, gcs, glucose) for tag in ("[LOW]", "[HIGH]", "[CRIT]")):
+            abnormal_vitals.add(index)
+        vital_rows.append([
+            _safe_text(_format_local_time(vital.timestamp, "Scene")),
+            _safe_text(bp),
+            _safe_text(hr),
+            _safe_text(rr),
+            _safe_text(spo2),
+            _safe_text(gcs),
+            _safe_text(glucose),
+        ])
+    if vital_rows:
+        _table(
+            pdf,
+            vital_headings,
+            vital_rows,
+            [0.22, 0.15, 0.12, 0.12, 0.13, 0.11, 0.15],
+            abnormal_vitals,
+        )
     else:
-        append_section("PHYSIOLOGICAL VITAL SIGNS", para("No discrete vitals recorded in verbal notes.", meta_style))
+        pdf.set_font("Helvetica", "", 8)
+        pdf.multi_cell(
+            CONTENT_WIDTH, 4.5, "No discrete vitals recorded.",
+            markdown=False,
+        )
 
-    if clinical_data.medications:
-        rows = [[para(v, cell_bold) for v in (
-            "Clinical Medication", "Dose & Unit", "Route", "Spoken Phrasing", "Admin Time"
-        )]]
-        for medication in clinical_data.medications:
-            dose = f"{medication.dose or ''} {medication.unit or ''}".strip() or "Standard"
-            rows.append([
-                markup_para(f"<b>{_safe_text(medication.name)}</b>", cell_style),
-                para(dose), para(medication.route or "IV Push"),
-                para(f"'{medication.raw_term}'" if medication.raw_term else "—"),
-                para(medication.relative_time_phrase or _format_local_time(medication.timestamp, "On scene")),
-            ])
-        table = Table(rows, colWidths=[135, 85, 75, 125, 120], repeatRows=1)
-        table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
-            ("BOX", (0, 0), (-1, -1), 0.75, border),
-            ("INNERGRID", (0, 0), (-1, -1), 0.4, border),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ]))
-        append_section("MEDICATIONS & FLUIDS ADMINISTERED", table)
+    _section(pdf, "MEDICATIONS & FLUIDS")
+    medication_rows = []
+    for medication in clinical_data.medications:
+        dose = f"{medication.dose or ''} {medication.unit or ''}".strip() or "Standard"
+        medication_rows.append([
+            _safe_text(medication.name),
+            _safe_text(dose),
+            _safe_text(medication.route or "IV Push"),
+            _safe_text(medication.raw_term or "-"),
+            _safe_text(
+                medication.relative_time_phrase
+                or _format_local_time(medication.timestamp, "On scene")
+            ),
+        ])
+    if medication_rows:
+        _table(
+            pdf,
+            ["Medication", "Dose / Unit", "Route", "Spoken Term", "Time"],
+            medication_rows,
+            [0.25, 0.17, 0.16, 0.22, 0.20],
+        )
     else:
-        append_section("MEDICATIONS & FLUIDS ADMINISTERED", para("No medications administered during this recording.", meta_style))
+        pdf.set_font("Helvetica", "", 8)
+        pdf.multi_cell(
+            CONTENT_WIDTH, 4.5, "No medications administered.",
+            markdown=False,
+        )
 
-    if clinical_data.procedures:
-        rows = [[para(v, cell_bold) for v in (
-            "Procedure Performed", "Anatomical Site / Size", "Result", "Technical Details", "Time"
-        )]]
-        for procedure in clinical_data.procedures:
-            rows.append([
-                markup_para(f"<b>{_safe_text(procedure.name)}</b>", cell_style),
-                para(procedure.site or "Unspecified site"),
-                para("SUCCESSFUL" if procedure.success else "ATTEMPTED", cell_bold),
-                para(procedure.details or procedure.raw_term or "—"),
-                para(procedure.relative_time_phrase or _format_local_time(procedure.timestamp, "Scene")),
-            ])
-        table = Table(rows, colWidths=[125, 105, 75, 135, 100], repeatRows=1)
-        table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
-            ("BOX", (0, 0), (-1, -1), 0.75, border),
-            ("INNERGRID", (0, 0), (-1, -1), 0.4, border),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ]))
-        append_section("INTERVENTIONS & PROCEDURES", table)
+    _section(pdf, "PROCEDURES & INTERVENTIONS")
+    procedure_rows = []
+    for procedure in clinical_data.procedures:
+        procedure_rows.append([
+            _safe_text(procedure.name),
+            _safe_text(procedure.site or "Unspecified"),
+            "SUCCESSFUL" if procedure.success else "ATTEMPTED",
+            _safe_text(procedure.details or procedure.raw_term or "-"),
+            _safe_text(
+                procedure.relative_time_phrase
+                or _format_local_time(procedure.timestamp, "Scene")
+            ),
+        ])
+    if procedure_rows:
+        _table(
+            pdf,
+            ["Procedure", "Site / Size", "Result", "Details", "Time"],
+            procedure_rows,
+            [0.22, 0.18, 0.15, 0.27, 0.18],
+        )
     else:
-        append_section("INTERVENTIONS & PROCEDURES", para("No invasive procedures recorded.", meta_style))
+        pdf.set_font("Helvetica", "", 8)
+        pdf.multi_cell(
+            CONTENT_WIDTH, 4.5, "No procedures recorded.",
+            markdown=False,
+        )
 
-    narrative_style = ParagraphStyle(
-        "HandoverNarrative", parent=body_style,
-        backColor=colors.HexColor("#f8fafc"),
-        borderColor=border, borderWidth=0.5, borderPadding=7,
+    _section(pdf, "OBJECTIVE CLINICAL NARRATIVE")
+    pdf.set_font("Helvetica", "", 8)
+    pdf.set_fill_color(*PALE)
+    pdf.multi_cell(
+        CONTENT_WIDTH,
+        4.5,
+        _safe_text(clinical_data.narrative_summary or "No narrative dictated."),
+        border=1,
+        fill=True,
+        markdown=False,
+        wrapmode=WrapMode.WORD,
     )
-    append_section(
-        "OBJECTIVE CLINICAL NARRATIVE",
-        para(clinical_data.narrative_summary or "No narrative dictated.", narrative_style),
-    )
-
-    seal_status = (
-        "VERIFIED & SEALED" if verification_status == "VERIFIED"
-        else "PROVISIONAL / UNVERIFIED EXPORT (Not matched against verified ledger)"
-    )
-    hash_content = (
-        f"<b>BLOCK SEAL HASH:</b><br/>{_safe_text(audit_block.block_hash)}<br/>"
-        f"<b>PAYLOAD HASH:</b><br/>{_safe_text(audit_block.payload_hash)}<br/>"
-        f"<b>PREVIOUS BLOCK HASH:</b><br/>{_safe_text(audit_block.prev_hash)}<br/>"
-        if verification_status == "VERIFIED" and audit_block else
-        "<b>HASHES:</b> Not presented as verified."
-    )
-    seal_meta = (
-        f"<b>Ledger block:</b> #{audit_block.index}<br/>" if audit_block else ""
-    ) + (
-        f"<b>FHIR Bundle ID:</b> {_safe_text(fhir_bundle_id)}<br/>" if fhir_bundle_id else ""
-    ) + (
-        f"<b>Timestamp:</b> {_safe_text(audit_block.timestamp)}<br/>" if audit_block else ""
-    ) + f"<b>Status:</b> {_safe_text(seal_status)}<br/><br/>{_safe_text(verification_detail)}"
-    seal = Table([
-        [markup_para("<b>CRYPTOGRAPHIC AUDIT SEAL</b>", cell_bold),
-         markup_para(f"<b>{_safe_text(verification_status)}</b>", cell_bold)],
-        [markup_para(hash_content, hash_style), markup_para(seal_meta, cell_style)],
-    ], colWidths=[360, 180], style=TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f1f5f9")),
-        ("BOX", (0, 0), (-1, -1), 1, colors.HexColor("#475569")),
-        ("LINEBELOW", (0, 0), (-1, 0), 0.5, border),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-    ]))
-    story.extend([KeepTogether([Paragraph("AUDIT & PROVENANCE", heading_style), seal])])
 
     if include_transcript and transcript:
-        transcript_heading = Paragraph(
-            "SOURCE DICTATION / FIELD NOTE TRANSCRIPT", heading_style
-        )
-        transcript_heading.keepWithNext = 1
-        story.extend([Spacer(1, 12), transcript_heading, para(transcript, narrative_style)])
-
-    def canvas_factory(*args, **kwargs):
-        return _PageCountCanvas(
-            *args,
-            encounter_id=encounter_id,
-            generated_at=generated_at,
-            verification_status=verification_status,
-            verification_detail=verification_detail,
-            regular_font=regular_font,
-            bold_font=bold_font,
-            **kwargs,
+        _section(pdf, "SOURCE TRANSCRIPT / FIELD NOTE APPENDIX")
+        pdf.set_font("Courier", "", 7)
+        pdf.multi_cell(
+            CONTENT_WIDTH,
+            3.8,
+            _safe_text(transcript),
+            border=1,
+            markdown=False,
+            wrapmode=WrapMode.WORD,
         )
 
-    doc.build(story, canvasmaker=canvas_factory)
-    return buffer.getvalue()
+    _section(pdf, "CRYPTOGRAPHIC AUDIT SEAL")
+    pdf.set_font("Helvetica", "B", 8)
+    if verification_status == "VERIFIED":
+        seal_status = "VERIFIED"
+    elif verification_status == "TAMPER_DETECTED":
+        seal_status = "TAMPER ALERT"
+    else:
+        seal_status = "PROVISIONAL / UNVERIFIED EXPORT (Not verified against ledger)"
+    pdf.cell(CONTENT_WIDTH, 5, f"Verification Status: {seal_status}", markdown=False)
+    pdf.ln(5)
+    pdf.set_font("Courier", "", 6.5)
+    verified = verification_status == "VERIFIED" and audit_block is not None
+    unverified_value = "UNVERIFIED - NOT PRESENTED AS A VALID SEAL"
+    seal_values = [
+        ("Block Index", str(audit_block.index) if audit_block else "Not verified"),
+        (
+            "Block Hash",
+            audit_block.block_hash if verified else unverified_value,
+        ),
+        (
+            "Payload Hash",
+            audit_block.payload_hash if verified else unverified_value,
+        ),
+        (
+            "Previous Hash",
+            audit_block.prev_hash if verified else unverified_value,
+        ),
+        (
+            "Ledger Timestamp",
+            audit_block.timestamp if verified else "Unverified",
+        ),
+    ]
+    for label, value in seal_values:
+        pdf.set_font("Helvetica", "B", 7)
+        pdf.cell(28, 4, _safe_text(label) + ":", markdown=False)
+        pdf.set_font("Courier", "", 6.5)
+        pdf.multi_cell(
+            CONTENT_WIDTH - 28,
+            3.5,
+            _safe_text(value),
+            markdown=False,
+            wrapmode=WrapMode.CHAR,
+        )
+    pdf.set_font("Helvetica", "", 7)
+    pdf.multi_cell(
+        CONTENT_WIDTH,
+        4,
+        _safe_text(verification_detail),
+        markdown=False,
+        wrapmode=WrapMode.WORD,
+    )
+
+    return bytes(pdf.output())
