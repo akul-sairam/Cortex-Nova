@@ -20,14 +20,7 @@ cleanup() {
 trap cleanup SIGINT SIGTERM EXIT
 
 BACKEND_DIR="$SCRIPT_DIR/backend"
-if [ -d "$SCRIPT_DIR/edge-ems-ai/backend" ]; then
-    BACKEND_DIR="$SCRIPT_DIR/edge-ems-ai/backend"
-fi
-
 FRONTEND_DIR="$SCRIPT_DIR/frontend"
-if [ -d "$SCRIPT_DIR/edge-ems-ai/frontend" ]; then
-    FRONTEND_DIR="$SCRIPT_DIR/edge-ems-ai/frontend"
-fi
 
 # 1. Start Backend
 echo "Starting FastAPI Backend on http://127.0.0.1:8000..."

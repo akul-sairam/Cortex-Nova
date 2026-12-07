@@ -2,8 +2,8 @@
 setlocal
 title MedicScribe EMS Launcher
 set "PROJECT_DIR=%~dp0"
-set "BACKEND_DIR=%PROJECT_DIR%edge-ems-ai\backend"
-set "FRONTEND_DIR=%PROJECT_DIR%edge-ems-ai\frontend"
+set "BACKEND_DIR=%PROJECT_DIR%backend"
+set "FRONTEND_DIR=%PROJECT_DIR%frontend"
 
 echo ==================================================
 echo  Starting MedicScribe EMS - Edge EMS AI System
@@ -20,15 +20,14 @@ if not exist "%FRONTEND_DIR%\package.json" (
     pause
     exit /b 1
 )
+
 echo Starting FastAPI Backend (Port 8000)...
 if exist "%PROJECT_DIR%.venv\Scripts\python.exe" (
     set "PYTHON_EXE=%PROJECT_DIR%.venv\Scripts\python.exe"
-) else if exist "%PROJECT_DIR%edge-ems-ai\.venv\Scripts\python.exe" (
-    set "PYTHON_EXE=%PROJECT_DIR%edge-ems-ai\.venv\Scripts\python.exe"
 ) else (
     set "PYTHON_EXE=python"
 )
-if not exist "%PROJECT_DIR%.venv\Scripts\python.exe" if not exist "%PROJECT_DIR%edge-ems-ai\.venv\Scripts\python.exe" (
+if not exist "%PROJECT_DIR%.venv\Scripts\python.exe" (
     where python >nul 2>nul
     if errorlevel 1 (
         echo ERROR: Python was not found. Install Python or create a project virtual environment.

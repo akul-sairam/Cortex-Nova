@@ -109,15 +109,12 @@ flowchart TD
 
 ```
 Cortex-Nova/
-├── edge-ems-ai/
-│   ├── backend/             # FastAPI application, AI pipeline, ledger, PDF generator
-│   ├── frontend/            # React/Vite dashboard
-│   ├── docs/                # Screenshots
-│   └── models/              # Local model utilities
-├── start.sh                 # Starts the edge-ems-ai backend and frontend
-├── start.bat
+├── backend/                 # FastAPI app, AI pipeline, ledger, PDF generator
+├── frontend/                # React/Vite dashboard
 ├── docs/                    # Project screenshots
-└── models/                  # Local model utilities
+├── models/                  # Local model utilities
+├── start.sh                 # Starts the backend and frontend
+├── start.bat
 ```
 
 ---
@@ -151,8 +148,8 @@ Cortex-Nova/
 
 ### 1. Backend Setup
 ```bash
-# Navigate to the application backend
-cd edge-ems-ai/backend
+# Navigate to the backend
+cd backend
 
 # Install dependencies
 pip install -r requirements.txt
@@ -164,8 +161,8 @@ python main.py
 
 ### 2. Frontend Setup
 ```bash
-# In a new terminal, navigate to the application frontend
-cd edge-ems-ai/frontend
+# In a new terminal, navigate to the frontend
+cd frontend
 
 # Install Node dependencies
 npm install

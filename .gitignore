@@ -57,9 +57,7 @@ models/models--*
 # ==============================================================================
 node_modules/
 frontend/node_modules/
-edge-ems-ai/frontend/node_modules/
 frontend/dist/
-edge-ems-ai/frontend/dist/
 dist/
 dist-ssr/
 *.local
