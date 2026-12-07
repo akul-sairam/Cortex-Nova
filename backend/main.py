@@ -28,6 +28,8 @@ import io
 import time
 import uuid
 import asyncio
+import re
+import sqlite3
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
 
@@ -35,12 +37,14 @@ from pydantic import BaseModel
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.concurrency import run_in_threadpool
 
 # Project modules
 from schemas import (
     ClinicalExtraction,
     FHIRLiteBundle,
     AuditBlock,
+    GeneratePDFRequest,
     LedgerVerificationResult,
     ProcessNoteRequest,
     ProcessNoteResponse,
@@ -217,6 +221,7 @@ async def process_audio_pipeline(
     # Step 6: Immutable Cryptographic Ledger Chaining
     ledger_payload = {
         "encounter_id": enc_id,
+        "call_sign": call_sign,
         "transcript": transcript,
         "clinical_data": normalized_clinical.model_dump(),
         "fhir_bundle_id": fhir_bundle.id,
@@ -285,6 +290,7 @@ async def process_text_pipeline(
     # Step 4: Cryptographic Ledger Chaining
     ledger_payload = {
         "encounter_id": enc_id,
+        "call_sign": request.call_sign,
         "transcript": request.text,
         "clinical_data": normalized_clinical.model_dump(),
         "fhir_bundle_id": fhir_bundle.id,
@@ -318,11 +324,77 @@ async def process_text_pipeline(
 # 6. DOCUMENT GENERATION: TAMPER-EVIDENT PDF
 # ============================================================================
 
-class GeneratePDFRequest(BaseModel):
-    clinical_data: ClinicalExtraction
-    audit_block: AuditBlock
-    encounter_id: str
-    call_sign: Optional[str] = "Medic 1"
+def _pdf_filename(encounter_id: str, block_index: Optional[int] = None) -> str:
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", encounter_id).strip("._") or "incident"
+    suffix = f"_block_{block_index}" if block_index is not None else ""
+    return f"handover_{safe_id}{suffix}.pdf"
+
+
+def _pdf_headers(
+    filename: str,
+    block: Optional[AuditBlock],
+    verified: bool,
+    detail: str,
+    verification_status: Optional[str] = None
+) -> Dict[str, str]:
+    safe_detail = re.sub(r"[\r\n]", " ", detail)[:500]
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "no-store",
+        "Pragma": "no-cache",
+        "X-Ledger-Verified": str(verified).lower(),
+        "X-Ledger-Verification-Status": verification_status or (
+            "VERIFIED" if verified else "PROVISIONAL_UNVERIFIED"
+        ),
+        "X-Ledger-Verification-Detail": safe_detail,
+        "Access-Control-Expose-Headers": (
+            "Content-Disposition, X-Audit-Block-Index, X-Block-Hash, "
+            "X-Ledger-Verified, X-Ledger-Verification-Status, "
+            "X-Ledger-Verification-Detail, X-Block-Index"
+        ),
+    }
+    if block:
+        headers["X-Audit-Block-Index"] = str(block.index)
+        headers["X-Block-Index"] = str(block.index)
+        if verified:
+            headers["X-Block-Hash"] = block.block_hash
+    return headers
+
+
+async def _verify_pdf_block(
+    block: Optional[AuditBlock],
+    clinical_data: ClinicalExtraction,
+    call_sign: Optional[str] = None,
+    encounter_id: Optional[str] = None,
+    fhir_bundle_id: Optional[str] = None,
+    transcript: Optional[str] = None
+) -> tuple[bool, str]:
+    if not block:
+        return False, "No ledger block supplied; this is a standalone export."
+    try:
+        chain_result = await run_in_threadpool(ledger_instance.verify_integrity)
+        stored = await run_in_threadpool(ledger_instance.get_block_by_encounter_id, block.encounter_id)
+        if not chain_result.is_valid:
+            return False, chain_result.message
+        if stored is None or stored.index != block.index or stored.model_dump() != block.model_dump():
+            return False, "Supplied audit block does not match the current ledger record."
+        if encounter_id and encounter_id != stored.encounter_id:
+            return False, "Encounter ID does not match the supplied ledger block."
+        stored_clinical = stored.payload.get("clinical_data")
+        if stored_clinical != clinical_data.model_dump():
+            return False, "Clinical data does not match the verified ledger payload."
+        stored_call_sign = stored.payload.get("call_sign") or (
+            stored_clinical.get("patient", {}).get("call_sign_or_unit")
+        )
+        if call_sign and stored_call_sign and call_sign != stored_call_sign:
+            return False, "Call sign does not match the verified ledger payload."
+        if fhir_bundle_id and fhir_bundle_id != stored.payload.get("fhir_bundle_id"):
+            return False, "FHIR Bundle ID does not match the verified ledger payload."
+        if transcript and transcript != stored.payload.get("transcript"):
+            return False, "Transcript does not match the verified ledger payload."
+        return True, "Clinical data and audit block match a verified ledger chain."
+    except (ValueError, TypeError, sqlite3.Error) as exc:
+        return False, f"Ledger verification could not validate the supplied block: {exc}"
 
 @app.post("/api/generate-pdf", tags=["PDF"])
 async def generate_pdf_endpoint(
@@ -333,33 +405,55 @@ async def generate_pdf_endpoint(
     Streams binary PDF directly to the client with the SHA-256 seal stamped.
     """
     try:
-        pdf_bytes = await asyncio.to_thread(
+        audit_block = req.audit_block
+        encounter_id = req.encounter_id or (
+            audit_block.encounter_id if audit_block else req.clinical_data.patient.incident_id
+        ) or "UNASSIGNED"
+        requested_call_sign = req.call_sign or req.clinical_data.patient.call_sign_or_unit
+        verified, detail = await _verify_pdf_block(
+            audit_block,
+            req.clinical_data,
+            requested_call_sign,
+            encounter_id,
+            req.fhir_bundle_id,
+            req.transcript
+        )
+        pdf_bytes = await run_in_threadpool(
             generate_handover_pdf,
             clinical_data=req.clinical_data,
-            audit_block=req.audit_block,
-            encounter_id=req.encounter_id,
-            call_sign=req.call_sign
+            audit_block=audit_block,
+            encounter_id=encounter_id,
+            call_sign=requested_call_sign,
+            fhir_bundle_id=req.fhir_bundle_id or (
+                audit_block.payload.get("fhir_bundle_id") if audit_block else None
+            ),
+            transcript=req.transcript or (
+                audit_block.payload.get("transcript") if audit_block else None
+            ),
+            verification_status="VERIFIED" if verified else "PROVISIONAL_UNVERIFIED",
+            verification_detail=detail
         )
-
-        filename = f"handover_{req.encounter_id}_{req.audit_block.index}.pdf"
 
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
-            headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
-                "Content-Length": str(len(pdf_bytes)),
-                "Access-Control-Expose-Headers": "Content-Disposition, X-Audit-Block-Index, X-Block-Hash",
-                "X-Audit-Block-Index": str(req.audit_block.index),
-                "X-Block-Hash": req.audit_block.block_hash
-            }
+            headers=_pdf_headers(
+                _pdf_filename(encounter_id, audit_block.index if audit_block else None),
+                audit_block,
+                verified,
+                detail
+            )
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"PDF generation failed: {str(e)}")
 
 
 @app.get("/api/download-pdf/{encounter_id}", tags=["PDF"])
-async def download_pdf_by_encounter(encounter_id: str) -> Response:
+async def download_pdf_by_encounter(
+    encounter_id: str,
+    inline: bool = False,
+    include_transcript: bool = True
+) -> Response:
     """
     Direct GET download for handover PDF by encounter ID.
     Enables native browser downloads, direct links, and preview without memory blob issues.
@@ -371,28 +465,53 @@ async def download_pdf_by_encounter(encounter_id: str) -> Response:
     try:
         raw_clinical = block.payload.get("clinical_data", {})
         clinical_data = ClinicalExtraction.model_validate(raw_clinical)
-        call_sign = clinical_data.patient.call_sign_or_unit or "Medic 1"
+        call_sign = (
+            block.payload.get("call_sign")
+            or clinical_data.patient.call_sign_or_unit
+            or "Medic 1"
+        )
+        try:
+            chain_result = await run_in_threadpool(ledger_instance.verify_integrity)
+            verified = chain_result.is_valid
+            detail = chain_result.message
+            if verified:
+                verified_block = await run_in_threadpool(
+                    ledger_instance.get_block_by_encounter_id, encounter_id
+                )
+                if verified_block is None or verified_block.model_dump() != block.model_dump():
+                    verified = False
+                    detail = "Retrieved block changed during ledger verification."
+        except (ValueError, TypeError, sqlite3.Error) as exc:
+            verified = False
+            detail = f"Ledger verification failed: {exc}"
+        if verified and block.payload.get("clinical_data") != clinical_data.model_dump():
+            verified = False
+            detail = "Stored clinical data does not match the ledger block payload."
 
-        pdf_bytes = await asyncio.to_thread(
+        pdf_bytes = await run_in_threadpool(
             generate_handover_pdf,
             clinical_data=clinical_data,
             audit_block=block,
             encounter_id=encounter_id,
-            call_sign=call_sign
+            call_sign=call_sign,
+            fhir_bundle_id=block.payload.get("fhir_bundle_id"),
+            transcript=block.payload.get("transcript") if include_transcript else None,
+            include_transcript=include_transcript,
+            verification_status="VERIFIED" if verified else "TAMPER_DETECTED",
+            verification_detail=detail
         )
 
-        filename = f"handover_{encounter_id}_{block.index}.pdf"
-
+        headers = _pdf_headers(_pdf_filename(encounter_id, block.index), block, verified, detail)
+        if not verified:
+            headers["X-Ledger-Verification-Status"] = "TAMPER_DETECTED"
+        headers["Content-Disposition"] = (
+            f'{"inline" if inline else "attachment"}; '
+            f'filename="{_pdf_filename(encounter_id, block.index)}"'
+        )
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
-            headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
-                "Content-Length": str(len(pdf_bytes)),
-                "Access-Control-Expose-Headers": "Content-Disposition, X-Audit-Block-Index, X-Block-Hash",
-                "X-Audit-Block-Index": str(block.index),
-                "X-Block-Hash": block.block_hash
-            }
+            headers=headers
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"PDF compilation failed: {str(e)}")
@@ -416,6 +535,8 @@ class PatientHistorySummary(BaseModel):
     download_url: str
     clinical_data: Dict[str, Any]
     audit_block: Dict[str, Any]
+    transcript: Optional[str] = None
+    fhir_bundle_id: Optional[str] = None
 
 @app.get("/api/patient-history", response_model=List[PatientHistorySummary], tags=["History"])
 async def get_patient_history(limit: int = 100) -> List[PatientHistorySummary]:
@@ -426,11 +547,15 @@ async def get_patient_history(limit: int = 100) -> List[PatientHistorySummary]:
     """
     blocks = await asyncio.to_thread(ledger_instance.get_history, limit=limit)
     summaries = []
+    seen_encounters = set()
 
     for block in blocks:
         # Skip Genesis block
         if block.index == 0 or block.encounter_id == "GENESIS":
             continue
+        if block.encounter_id in seen_encounters:
+            continue
+        seen_encounters.add(block.encounter_id)
 
         payload = block.payload
         clinical_data = payload.get("clinical_data", {})
@@ -467,7 +592,9 @@ async def get_patient_history(limit: int = 100) -> List[PatientHistorySummary]:
             narrative_summary=narrative,
             download_url=f"/api/download-pdf/{block.encounter_id}",
             clinical_data=clinical_data,
-            audit_block=block.model_dump()
+            audit_block=block.model_dump(),
+            transcript=payload.get("transcript"),
+            fhir_bundle_id=payload.get("fhir_bundle_id")
         ))
 
     return summaries

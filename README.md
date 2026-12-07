@@ -109,12 +109,41 @@ flowchart TD
 
 ```
 Cortex-Nova/
-├── backend/                 # FastAPI app, AI pipeline, ledger, PDF generator
-├── frontend/                # React/Vite dashboard
-├── docs/                    # Project screenshots
-├── models/                  # Local model utilities
-├── start.sh                 # Starts the backend and frontend
-├── start.bat
+├── backend/
+│   ├── ai_engine.py         # Speech recognition and structured extraction
+│   ├── ledger.py            # Cryptographic audit ledger
+│   ├── main.py              # FastAPI application and API endpoints
+│   ├── normalizer.py        # Clinical terminology and timestamp normalization
+│   ├── pdf_generator.py     # Clinical handover PDF generation
+│   ├── requirements.txt     # Python dependencies
+│   └── schemas.py           # Clinical data schemas
+├── docs/
+│   └── screenshots/
+│       ├── audit-trail-ledger.png
+│       ├── clinical-report-view.png
+│       ├── dashboard-dark.png
+│       ├── patient-history-modal.png
+│       └── patient-history-search.png
+├── frontend/
+│   ├── src/
+│   │   ├── App.jsx          # Main dashboard
+│   │   ├── api.js           # Backend API client
+│   │   ├── index.css        # Application styles
+│   │   ├── main.jsx         # React entry point
+│   │   └── Timeline.jsx     # Encounter timeline
+│   ├── index.html           # Vite HTML entry point
+│   ├── package.json         # Frontend dependencies and scripts
+│   ├── package-lock.json    # Locked frontend dependency versions
+│   ├── postcss.config.js    # PostCSS configuration
+│   ├── tailwind.config.js   # Tailwind CSS configuration
+│   └── vite.config.js       # Vite configuration
+├── models/
+│   ├── download_models.py   # Local model download utility
+│   └── README.md            # Model setup notes
+├── .gitignore
+├── README.md
+├── start.bat                # Windows startup script
+└── start.sh                 # Linux/macOS startup script
 ```
 
 ---

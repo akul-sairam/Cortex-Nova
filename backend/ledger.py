@@ -29,7 +29,10 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from schemas import AuditBlock, LedgerVerificationResult
 
-DEFAULT_DB_PATH = os.path.join(os.path.dirname(__file__), "ems_audit_ledger.db")
+DEFAULT_DB_PATH = os.getenv(
+    "MEDICSCRIBE_LEDGER_PATH",
+    os.path.join(os.path.dirname(__file__), "ems_audit_ledger.db")
+)
 
 
 class CryptographicLedger:
@@ -264,7 +267,7 @@ class CryptographicLedger:
 
     def get_block_by_encounter_id(self, encounter_id: str) -> Optional[AuditBlock]:
         """
-        Retrieves a sealed block by encounter identifier.
+        Retrieves the latest sealed block by encounter identifier.
         """
         conn = self._get_connection()
         try:

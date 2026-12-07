@@ -253,6 +253,15 @@ class ProcessNoteResponse(BaseModel):
     )
 
 
+class GeneratePDFRequest(BaseModel):
+    clinical_data: ClinicalExtraction
+    audit_block: Optional[AuditBlock] = None
+    encounter_id: Optional[str] = None
+    call_sign: Optional[str] = None
+    fhir_bundle_id: Optional[str] = None
+    transcript: Optional[str] = None
+
+
 class TranscribeResponse(BaseModel):
     """
     Response model for direct audio speech-to-text.

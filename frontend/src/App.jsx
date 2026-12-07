@@ -29,7 +29,8 @@ import {
   downloadHandoverPDF,
   fetchLedger,
   fetchPatientHistory,
-  verifyLedgerChain
+  verifyLedgerChain,
+  getHandoverPDFPreviewUrl
 } from './api';
 
 import Timeline from './Timeline';
@@ -70,6 +71,7 @@ export default function App() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historySearchQuery, setHistorySearchQuery] = useState('');
   const [downloadingHistoryId, setDownloadingHistoryId] = useState(null);
+  const [historyPdfError, setHistoryPdfError] = useState(null);
 
   // Audio Recording Refs
   const mediaRecorderRef = useRef(null);
@@ -273,7 +275,12 @@ export default function App() {
         clinicalResponse.clinical_data,
         clinicalResponse.audit_block,
         clinicalResponse.encounter_id,
-        callSign
+        clinicalResponse.clinical_data?.patient?.call_sign_or_unit || callSign,
+        {
+          transcript: clinicalResponse.transcript,
+          fhirBundle: clinicalResponse.fhir_bundle,
+          fhir_bundle_id: clinicalResponse.fhir_bundle?.id
+        }
       );
       setPdfDownloaded(true);
       setTimeout(() => setPdfDownloaded(false), 3500);
@@ -320,15 +327,20 @@ export default function App() {
 
   const handleDownloadHistoryPDF = async (patientItem) => {
     setDownloadingHistoryId(patientItem.encounter_id);
+    setHistoryPdfError(null);
     try {
       await downloadHandoverPDF(
         patientItem.clinical_data,
         patientItem.audit_block,
         patientItem.encounter_id,
-        patientItem.patient?.call_sign_or_unit || callSign
+        patientItem.patient?.call_sign_or_unit || callSign,
+        {
+          transcript: patientItem.transcript,
+          fhir_bundle_id: patientItem.fhir_bundle_id
+        }
       );
     } catch (e) {
-      setErrorMsg("Failed to download patient handover PDF: " + (e.message || e));
+      setHistoryPdfError("Failed to download patient handover PDF: " + (e.message || e));
     } finally {
       setDownloadingHistoryId(null);
     }
@@ -834,6 +846,11 @@ export default function App() {
 
             {/* Patient Cards List */}
             <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 flex-1 bg-[#faf8f2] dark:bg-[#0c1017]">
+              {historyPdfError && (
+                <div role="alert" className="rounded-lg border-2 border-red-700 bg-red-100 p-3 text-xs font-bold text-red-900">
+                  {historyPdfError}
+                </div>
+              )}
               {loadingHistory ? (
                 <div className="p-12 text-center space-y-3">
                   <RefreshCw className="w-8 h-8 animate-spin mx-auto text-[#00e599]" />
@@ -936,7 +953,7 @@ export default function App() {
 
                       {/* Direct Print / New Tab Preview */}
                       <a
-                        href={item.download_url}
+                        href={getHandoverPDFPreviewUrl(item.encounter_id)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="neo-btn p-2 bg-slate-100 dark:bg-[#1a2232] hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 flex items-center justify-center cursor-pointer"
