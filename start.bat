@@ -8,10 +8,7 @@ echo ==================================================
 echo.
 
 set "BACKEND_DIR=%~dp0backend"
-if exist "%~dp0edge-ems-ai\backend" set "BACKEND_DIR=%~dp0edge-ems-ai\backend"
-
 set "FRONTEND_DIR=%~dp0frontend"
-if exist "%~dp0edge-ems-ai\frontend" set "FRONTEND_DIR=%~dp0edge-ems-ai\frontend"
 
 echo Starting FastAPI Backend (Port 8000)...
 if exist "%~dp0.venv\Scripts\python.exe" (
@@ -36,6 +33,6 @@ echo ==================================================
 echo  Application is running!
 echo  - Frontend: http://localhost:5173
 echo  - Backend API: http://localhost:8000/docs
+echo  - Android App: android-app\ (run with adb reverse tcp:8000 tcp:8000)
 echo ==================================================
 echo.
-

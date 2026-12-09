@@ -19,7 +19,8 @@ import {
   FolderClock,
   Search,
   ExternalLink,
-  Eye
+  Eye,
+  Cpu
 } from 'lucide-react';
 
 import {
@@ -34,6 +35,47 @@ import {
 
 import Timeline from './Timeline';
 
+const DISPATCH_PRESETS = [
+  {
+    id: 'stemi',
+    label: 'STEMI / Chest Pain',
+    unit: 'Medic 4',
+    text:
+      'Medic 4 on scene. 65-year-old male with severe chest pain and penicillin allergy. ' +
+      'Administered 324 mg aspirin orally and 0.4 sublingual nitro 5 mins ago. ' +
+      'Started 18g IV in left AC, 12-lead ECG completed. Normal saline wide open. ' +
+      'Vitals: BP 140/90, HR 88, SpO2 96%, RR 18, GCS 15.'
+  },
+  {
+    id: 'overdose',
+    label: 'Opioid Overdose',
+    unit: 'Rescue 2',
+    text:
+      'Rescue 2 on scene. 34-year-old male unresponsive with suspected opioid overdose. ' +
+      'Administered 2 mg naloxone intranasal 3 mins ago and performed BVM ventilation. ' +
+      'Patient denied chest pain after arousal. Vitals: BP 112/74, HR 96, SpO2 94%, RR 14, GCS 13.'
+  },
+  {
+    id: 'anaphylaxis',
+    label: 'Anaphylaxis / Resp',
+    unit: 'Medic 7',
+    text:
+      'Medic 7 on scene. 28-year-old female with anaphylaxis and shortness of breath. ' +
+      'Administered 0.3 mg epinephrine IM and 2.5 mg albuterol nebulized at 10:15 AM. ' +
+      'Morphine was withheld. Vitals: BP 88/54, HR 128, SpO2 89%, RR 28, GCS 15.'
+  },
+  {
+    id: 'audit',
+    label: 'Negation & Audit Demo',
+    unit: 'Medic 9',
+    text:
+      'Starting the patient record at 5:10 PM. At 5:12 PM paracetamol 500 mg orally was administered for fever. ' +
+      'Considered morphine 4 mg IV, but it was not administered. Planned to administer 4 mg ondansetron. ' +
+      'At approximately 5:20 PM, wound dressing was performed. At 5:35 PM, the medic confirmed the wound dressing entry. ' +
+      'Patient denied dizziness but reported ongoing nausea. BP 126/78, HR 84, SpO2 98%.'
+  }
+];
+
 export default function App() {
   // Application State
   const [health, setHealth] = useState(null);
@@ -43,6 +85,7 @@ export default function App() {
   const [processingStage, setProcessingStage] = useState('');
   const [noteText, setNoteText] = useState('');
   const [callSign, setCallSign] = useState('Medic 4');
+  const [encounterId, setEncounterId] = useState('');
   const [currentTime, setCurrentTime] = useState('');
 
   // Dark Mode State (Persisted in localStorage, respects system default)
@@ -219,11 +262,11 @@ export default function App() {
 
   const handleProcessAudioBlob = async (blob) => {
     setProcessing(true);
-    setProcessingStage('Transcribing on-scene voice dictation...');
+    setProcessingStage('Decoding audio -> Silero VAD + Whisper INT8 ASR -> Field-to-Record JSON...');
     setErrorMsg(null);
 
     try {
-      const resp = await processClinicalAudio(blob, null, callSign);
+      const resp = await processClinicalAudio(blob, encounterId || null, callSign);
       setClinicalResponse(resp);
       setNoteText(resp.transcript);
       await loadHealth();
@@ -246,11 +289,11 @@ export default function App() {
     }
 
     setProcessing(true);
-    setProcessingStage('Extracting clinical record & standardizing medications...');
+    setProcessingStage('Running Field-to-Record Text-to-JSON -> HL7 FHIR -> SHA-256 Ledger...');
     setErrorMsg(null);
 
     try {
-      const resp = await processClinicalText(text, null, callSign);
+      const resp = await processClinicalText(text, encounterId || null, callSign);
       setClinicalResponse(resp);
       await loadHealth();
     } catch (err) {
@@ -338,7 +381,7 @@ export default function App() {
     setClinicalResponse({
       success: true,
       encounter_id: patientItem.encounter_id,
-      transcript: patientItem.narrative_summary || '',
+      transcript: patientItem.transcript || patientItem.narrative_summary || '',
       clinical_data: patientItem.clinical_data,
       fhir_bundle: null,
       audit_block: patientItem.audit_block
@@ -400,8 +443,28 @@ export default function App() {
           </div>
 
           {/* Clean Clinician Status, Incident Controls & Top-Right Dark Mode Switch */}
-          <div className="flex items-center gap-2.5">
-            <div className="neo-badge bg-[#faf8f2] dark:bg-[#0f141d] px-3 py-1.5 flex items-center gap-1.5 font-mono text-xs text-slate-700 dark:text-slate-300">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              className={`neo-badge px-2.5 py-1.5 flex items-center gap-1.5 font-mono text-[10px] ${
+                health?.status === 'online'
+                  ? 'bg-[#00e599]/20 text-[#121826] dark:text-[#00e599]'
+                  : 'bg-[#ff4d4d]/20 text-[#ff4d4d]'
+              }`}
+              title={
+                health
+                  ? `ASR: ${health.asr_engine} | Text-to-JSON: ${health.text_to_json_engine} | Block #${health.ledger_block_height}`
+                  : 'Checking Edge Gateway...'
+              }
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              <span>
+                {health?.status === 'online'
+                  ? `EDGE ON • ${health.whisper_model || 'ASR'} + NLP`
+                  : 'EDGE OFFLINE'}
+              </span>
+            </div>
+
+            <div className="neo-badge bg-[#faf8f2] dark:bg-[#0b0f17] px-3 py-1.5 flex items-center gap-1.5 font-mono text-xs text-slate-700 dark:text-slate-300">
               <Clock className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" />
               <span>{currentTime || 'SCENE TIME'}</span>
             </div>
@@ -465,20 +528,32 @@ export default function App() {
           {/* LEFT: Voice Dictation Controller (5 cols) */}
           <div className="lg:col-span-5 neo-box p-6 flex flex-col justify-between bg-white dark:bg-[#151c28]">
             <div>
-              <div className="flex items-center justify-between mb-3 pb-3 border-b-2 border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pb-3 border-b-2 border-slate-200 dark:border-slate-800">
                 <span className="text-xs font-black uppercase tracking-wider text-[#121826] dark:text-white font-mono flex items-center gap-1.5">
                   <Volume2 className="w-4 h-4 stroke-[2.5]" />
                   VOICE DICTATION
                 </span>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-400">UNIT:</span>
-                  <input
-                    type="text"
-                    value={callSign}
-                    onChange={(e) => setCallSign(e.target.value)}
-                    className="w-24 px-2 py-0.5 rounded border-2 border-black font-mono font-bold text-xs bg-[#ffe600] text-black text-center focus:outline-none shadow-neo-sm"
-                    placeholder="Medic 4"
-                  />
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] font-mono font-bold text-slate-600 dark:text-slate-400">UNIT:</span>
+                    <input
+                      type="text"
+                      value={callSign}
+                      onChange={(e) => setCallSign(e.target.value)}
+                      className="w-20 px-2 py-0.5 rounded border-2 border-black font-mono font-bold text-xs bg-[#ffe600] text-black text-center focus:outline-none shadow-neo-sm"
+                      placeholder="Medic 4"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] font-mono font-bold text-slate-600 dark:text-slate-400">ID:</span>
+                    <input
+                      type="text"
+                      value={encounterId}
+                      onChange={(e) => setEncounterId(e.target.value)}
+                      className="w-28 px-2 py-0.5 rounded border-2 border-[#121826] dark:border-[#2d3a50] font-mono font-bold text-xs bg-[#faf8f2] dark:bg-[#0b0f17] text-center focus:outline-none"
+                      placeholder="AUTO-ID"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -575,6 +650,26 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Quick Dispatch Presets */}
+              <div className="flex flex-wrap items-center gap-1.5 mb-2.5">
+                <span className="text-[10px] font-mono font-black text-slate-500 dark:text-slate-400 mr-1">
+                  PRESETS:
+                </span>
+                {DISPATCH_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setNoteText(preset.text);
+                      setCallSign(preset.unit);
+                    }}
+                    className="px-2 py-1 rounded-md border border-[#121826] dark:border-[#2d3a50] bg-[#faf8f2] dark:bg-[#0b0f17] hover:bg-[#ffe600] hover:text-black text-[10px] font-bold font-mono text-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
               {/* Note Textarea */}
               <div className="relative">
                 <textarea
@@ -609,8 +704,10 @@ export default function App() {
         <div className="space-y-4">
           <Timeline
             data={clinicalResponse?.clinical_data}
+            transcript={clinicalResponse?.transcript}
             fhirBundle={clinicalResponse?.fhir_bundle}
-            auditBlock={clinicalResponse?.audit_block}
+            edgeMetrics={clinicalResponse?.edge_metrics}
+            processingTimeMs={clinicalResponse?.processing_time_ms}
             onDownloadPDF={handleDownloadPDF}
             downloadingPDF={downloadingPDF}
             pdfDownloaded={pdfDownloaded}

@@ -1,0 +1,298 @@
+"""Threaded streaming STT pipeline: Audio -> Silero VAD -> Offline ASR -> Callbacks."""
+
+from __future__ import annotations
+
+import queue
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+
+from stt_engine.asr import OfflineASR
+from stt_engine.audio import (
+    MicrophoneStream,
+    decode_audio_bytes_to_mono_float32,
+    iter_audio_frames,
+    iter_wav_frames,
+    load_wav_mono_float32,
+)
+from stt_engine.config import EngineConfig
+from stt_engine.vad import SileroVAD, SpeechSegmenter
+
+
+@dataclass(slots=True)
+class TranscriptionEvent:
+    """Real-time partial or final transcription event."""
+
+    type: Literal["partial", "final"]
+    text: str
+    utterance_id: int
+    latency_ms: float
+    audio_duration_s: float
+    rtf: float
+
+
+@dataclass(slots=True)
+class _ASRJob:
+    utterance_id: int
+    is_final: bool
+    audio: np.ndarray
+
+
+class STTPipeline:
+    """Orchestrates low-latency offline speech-to-text on CPU."""
+
+    def __init__(
+        self,
+        config: EngineConfig | None = None,
+        on_event: Callable[[TranscriptionEvent], None] | None = None,
+    ) -> None:
+        self.config = config or EngineConfig()
+        self.on_event = on_event
+
+        self.vad = SileroVAD(
+            model_path=self.config.resolved_vad_path(),
+            sample_rate=self.config.sample_rate,
+        )
+        self.segmenter = SpeechSegmenter(
+            vad=self.vad,
+            sample_rate=self.config.sample_rate,
+            frame_samples=self.config.frame_samples,
+            threshold=self.config.vad_threshold,
+            neg_threshold=self.config.vad_neg_threshold,
+            pre_roll_ms=self.config.pre_roll_ms,
+            silence_hangover_ms=self.config.silence_hangover_ms,
+            min_speech_ms=self.config.min_speech_ms,
+            max_speech_ms=self.config.max_speech_ms,
+        )
+        self.asr = OfflineASR(
+            model_dir=self.config.resolved_asr_dir(),
+            compute_type=self.config.compute_type,
+            cpu_threads=self.config.cpu_threads,
+            num_workers=self.config.num_workers,
+            beam_size=self.config.beam_size,
+        )
+
+        self._job_queue: queue.Queue[_ASRJob | None] = queue.Queue(maxsize=16)
+        self._utterance_id = 0
+        self._last_partial_time = 0.0
+        self._last_partial_text = ""
+        self._stream_worker: threading.Thread | None = None
+
+    def _enqueue_job(self, job: _ASRJob) -> None:
+        """Enqueue an ASR job, dropping stale partial jobs if CPU is behind."""
+        if not job.is_final and self._job_queue.full():
+            return
+        if job.is_final and self._job_queue.full():
+            # Drain non-final jobs to make room for the final utterance.
+            kept: list[_ASRJob | None] = []
+            while not self._job_queue.empty():
+                try:
+                    item = self._job_queue.get_nowait()
+                    if item is None or item.is_final:
+                        kept.append(item)
+                except queue.Empty:
+                    break
+            for item in kept:
+                try:
+                    self._job_queue.put_nowait(item)
+                except queue.Full:
+                    break
+        try:
+            self._job_queue.put_nowait(job)
+        except queue.Full:
+            pass
+
+    def _asr_worker(self, collected: list[TranscriptionEvent] | None = None) -> None:
+        while True:
+            job = self._job_queue.get()
+            if job is None:
+                self._job_queue.task_done()
+                break
+            try:
+                # Skip stale partial if another job is already waiting for same utterance.
+                if not job.is_final and not self._job_queue.empty():
+                    continue
+
+                # Use beam_size=1 for fast interim partials, full beam_size for accurate finals.
+                result = self.asr.transcribe(
+                    job.audio,
+                    sample_rate=self.config.sample_rate,
+                    beam_size=None if job.is_final else 1,
+                )
+                if not result.text:
+                    continue
+
+                if not job.is_final:
+                    if result.text == self._last_partial_text:
+                        continue
+                    self._last_partial_text = result.text
+
+                event = TranscriptionEvent(
+                    type="final" if job.is_final else "partial",
+                    text=result.text,
+                    utterance_id=job.utterance_id,
+                    latency_ms=result.latency_ms,
+                    audio_duration_s=result.audio_duration_s,
+                    rtf=result.rtf,
+                )
+                if collected is not None:
+                    collected.append(event)
+                if self.on_event is not None:
+                    self.on_event(event)
+            finally:
+                self._job_queue.task_done()
+
+    def _handle_frame(self, frame: np.ndarray) -> None:
+        seg_event = self.segmenter.process_frame(frame)
+        if seg_event is None:
+            return
+
+        if seg_event.kind == "speech_start":
+            self._utterance_id += 1
+            self._last_partial_time = time.monotonic()
+            self._last_partial_text = ""
+            return
+
+        if seg_event.kind == "speech_active":
+            if not self.config.enable_partials:
+                return
+            now = time.monotonic()
+            elapsed_ms = (now - self._last_partial_time) * 1000.0
+            if (
+                elapsed_ms >= self.config.partial_interval_ms
+                and seg_event.duration_ms >= self.config.min_partial_audio_ms
+            ):
+                self._last_partial_time = now
+                self._enqueue_job(
+                    _ASRJob(
+                        utterance_id=self._utterance_id,
+                        is_final=False,
+                        audio=seg_event.audio,
+                    )
+                )
+            return
+
+        if seg_event.kind == "speech_end":
+            self._last_partial_text = ""
+            self._enqueue_job(
+                _ASRJob(
+                    utterance_id=self._utterance_id,
+                    is_final=True,
+                    audio=seg_event.audio,
+                )
+            )
+
+    def _flush_tail(self) -> None:
+        tail = self.segmenter.flush()
+        if tail is not None:
+            self._enqueue_job(
+                _ASRJob(
+                    utterance_id=self._utterance_id,
+                    is_final=True,
+                    audio=tail.audio,
+                )
+            )
+
+    def run_microphone(self, stop_event: threading.Event | None = None) -> None:
+        """Capture live microphone audio and emit transcription events until stopped."""
+        stop = stop_event or threading.Event()
+        self.segmenter.reset()
+        worker = threading.Thread(target=self._asr_worker, daemon=True)
+        worker.start()
+
+        mic = MicrophoneStream(
+            sample_rate=self.config.sample_rate,
+            frame_samples=self.config.frame_samples,
+            device=self.config.device,
+        )
+        try:
+            with mic:
+                while not stop.is_set():
+                    frame = mic.read_frame(timeout=0.1)
+                    if frame is not None:
+                        self._handle_frame(frame)
+        finally:
+            self._flush_tail()
+            self._job_queue.put(None)
+            worker.join(timeout=10.0)
+
+    def run_audio_array(
+        self,
+        audio: np.ndarray,
+        realtime: bool = False,
+        finals_only: bool = True,
+    ) -> list[TranscriptionEvent]:
+        """Process an in-memory 1D float32 mono audio buffer through VAD + ASR."""
+        events: list[TranscriptionEvent] = []
+        self.segmenter.reset()
+        prev_partials = self.config.enable_partials
+        if finals_only:
+            self.config.enable_partials = False
+        worker = threading.Thread(target=self._asr_worker, args=(events,), daemon=True)
+        worker.start()
+
+        try:
+            for frame in iter_audio_frames(
+                audio,
+                sample_rate=self.config.sample_rate,
+                frame_samples=self.config.frame_samples,
+                realtime=realtime,
+            ):
+                self._handle_frame(frame)
+
+            self._flush_tail()
+        finally:
+            self._job_queue.put(None)
+            worker.join(timeout=30.0)
+            self.config.enable_partials = prev_partials
+
+        return events
+
+    def run_audio_bytes(
+        self,
+        audio_bytes: bytes,
+        filename: str | None = None,
+    ) -> tuple[list[TranscriptionEvent], dict[str, Any]]:
+        """Decode and transcribe in-memory audio bytes (WAV/WebM/Ogg/M4A/MP4/3GP) without disk I/O."""
+        audio, container_fmt = decode_audio_bytes_to_mono_float32(
+            audio_bytes,
+            target_sr=self.config.sample_rate,
+            filename=filename,
+        )
+        duration_s = audio.size / float(self.config.sample_rate) if audio.size else 0.0
+        events = self.run_audio_array(audio, realtime=False, finals_only=True)
+        return events, {
+            "audio_duration_s": duration_s,
+            "container_format": container_fmt,
+            "total_samples": int(audio.size),
+        }
+
+    def run_wav(self, wav_path: Path, realtime: bool = False) -> list[TranscriptionEvent]:
+        """Process a WAV file through the full VAD + ASR pipeline."""
+        audio = load_wav_mono_float32(wav_path, target_sr=self.config.sample_rate)
+        return self.run_audio_array(audio, realtime=realtime, finals_only=False)
+
+    def start_stream_session(self) -> None:
+        """Start an external-frame streaming session (e.g., from WebSocket audio)."""
+        if self._stream_worker is not None and self._stream_worker.is_alive():
+            return
+        self.segmenter.reset()
+        self._stream_worker = threading.Thread(target=self._asr_worker, daemon=True)
+        self._stream_worker.start()
+
+    def push_audio_frame(self, frame: np.ndarray) -> None:
+        """Push a 512-sample 16 kHz float32 mono frame into the active stream session."""
+        self._handle_frame(frame)
+
+    def stop_stream_session(self) -> None:
+        """Flush any active utterance and stop the external-frame worker."""
+        self._flush_tail()
+        if self._stream_worker is not None:
+            self._job_queue.put(None)
+            self._stream_worker.join(timeout=10.0)
+            self._stream_worker = None

@@ -4,15 +4,14 @@ schemas.py - Data Contracts and Pydantic Models for Offline Edge EMS AI
 EDGE OPTIMIZATION NOTES:
 1. Pydantic v2 Core:
    - Uses Rust-based pydantic-core underneath for near-instant serialization
-     and deserialization, saving precious CPU clock cycles on constrained edge devices.
-2. Grammar-Based Sampling (GBNF) Integration:
-   - ClinicalExtraction.model_json_schema() is used to derive strict context-free
-     grammars for llama-cpp-python. This restricts the Small Language Model (SLM)
-     sampling distribution to only emit tokens that satisfy this exact JSON schema,
-     eliminating JSON syntax errors, markdown fences, and hallucinations.
+     and deserialization on constrained edge hardware.
+2. Field-to-Record + GBNF Unified Schema:
+   - Preserves backward compatibility with existing SQLite SHA-256 ledger records
+     while exposing Field-to-Record clinical event statuses (ADMINISTERED,
+     NOT_ADMINISTERED, PLANNED, WITHHELD, UNCERTAIN), observations, warnings,
+     character-offset traceability, and procedure confirmation timestamps.
 3. FHIR-lite Compatibility:
-   - Represents HL7 FHIR (Fast Healthcare Interoperability Resources) Release 4
-     in a lightweight format optimized for bandwidth-constrained field handovers.
+   - Represents HL7 FHIR Release 4 resources in a compact bundle format.
 """
 
 from typing import List, Optional, Dict, Any
@@ -22,13 +21,13 @@ from pydantic import BaseModel, Field, ConfigDict
 
 
 # ============================================================================
-# 1. CLINICAL EXTRACTION SCHEMAS (SLM TARGETS VIA GBNF)
+# 1. CLINICAL EXTRACTION SCHEMAS (TEXT-TO-JSON & GBNF TARGETS)
 # ============================================================================
 
 class MedicationEntry(BaseModel):
     """
-    Represents an administered medication or intravenous fluid during EMS care.
-    Captures both verbatim transcript terms and normalized clinical standards.
+    Represents a medication or intravenous fluid event extracted from EMS notes.
+    Captures clinical normalization, administration status, warnings, and source spans.
     """
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -54,16 +53,38 @@ class MedicationEntry(BaseModel):
     )
     timestamp: Optional[str] = Field(
         None,
-        description="Resolved ISO 8601 timestamp (e.g., 2026-10-29T21:45:00Z) or HH:MM"
+        description="Resolved ISO 8601 timestamp or explicit clock time"
     )
     relative_time_phrase: Optional[str] = Field(
         None,
-        description="Raw relative temporal phrase if spoken (e.g., '2 minutes ago', 'on arrival', 'prior to contact')"
+        description="Raw temporal phrase if spoken (e.g., '2 minutes ago', '10:48 AM', 'on arrival')"
     )
     notes: Optional[str] = Field(
         None,
         description="Clinical indications or observations (e.g., 'given for anaphylaxis', 'cardiac arrest protocol')"
     )
+    status: str = Field(
+        "ADMINISTERED",
+        description="Administration certainty status: ADMINISTERED, NOT_ADMINISTERED, PLANNED, WITHHELD, UNCERTAIN, NEEDS_REVIEW"
+    )
+    reason: Optional[str] = Field(
+        None,
+        description="Clinical reason/indication extracted from transcript (e.g., 'severe pain', 'fever')"
+    )
+    warnings: List[str] = Field(
+        default_factory=list,
+        description="Deterministic data-completeness warnings (e.g., MISSING_DOSE, MISSING_ROUTE, MISSING_EVENT_TIME)"
+    )
+    review_status: str = Field(
+        "PENDING",
+        description="Clinician review state (PENDING, VERIFIED)"
+    )
+    source_text: Optional[str] = Field(
+        None,
+        description="Verbatim source segment text from transcript"
+    )
+    source_start: Optional[int] = Field(None, description="Start character offset in source transcript")
+    source_end: Optional[int] = Field(None, description="End character offset in source transcript")
 
 
 class ProcedureEntry(BaseModel):
@@ -74,15 +95,15 @@ class ProcedureEntry(BaseModel):
 
     name: str = Field(
         ...,
-        description="Standardized clinical procedure name (e.g., 'Endotracheal Intubation', '12-Lead ECG', 'Intravenous Access', 'Bag-Valve-Mask Ventilation', 'Defibrillation')"
+        description="Standardized clinical procedure name (e.g., 'Endotracheal Intubation', '12-Lead ECG', 'Intravenous Access')"
     )
     raw_term: Optional[str] = Field(
         None,
-        description="Verbatim spoken EMS phrasing (e.g., 'tubed', 'started 18g iv', 'shocked at 200j', '12-lead')"
+        description="Verbatim spoken EMS phrasing (e.g., 'tubed', 'started 18g iv', '12-lead')"
     )
     site: Optional[str] = Field(
         None,
-        description="Anatomical location or device size (e.g., 'Left antecubital fossa', 'Right chest 2nd intercostal', 'Size 7.5 ETT 22cm')"
+        description="Anatomical location or device size (e.g., 'Left antecubital fossa', 'Right chest 2nd intercostal')"
     )
     success: Optional[bool] = Field(
         True,
@@ -90,16 +111,56 @@ class ProcedureEntry(BaseModel):
     )
     timestamp: Optional[str] = Field(
         None,
-        description="Resolved ISO 8601 timestamp or HH:MM"
+        description="Resolved ISO 8601 timestamp or clock time"
     )
     relative_time_phrase: Optional[str] = Field(
         None,
-        description="Original temporal reference (e.g., 'just now', '3 mins ago')"
+        description="Original temporal reference (e.g., 'just now', '3 mins ago', 'approximately 5:20 PM')"
     )
     details: Optional[str] = Field(
         None,
-        description="Technical details, confirmation steps (e.g., 'Confirmed with waveform capnography and bilateral breath sounds')"
+        description="Technical details and confirmation steps"
     )
+    status: str = Field(
+        "PERFORMED",
+        description="Procedure execution status: PERFORMED or NEEDS_REVIEW"
+    )
+    confirmation_time: Optional[str] = Field(
+        None,
+        description="Separate timestamp when procedure entry was confirmed/verified"
+    )
+    confirmation_source_text: Optional[str] = Field(
+        None,
+        description="Verbatim confirmation sentence from transcript"
+    )
+    warnings: List[str] = Field(
+        default_factory=list,
+        description="Procedure completeness or ambiguity warnings"
+    )
+    review_status: str = Field(
+        "PENDING",
+        description="Clinician review state"
+    )
+    source_text: Optional[str] = Field(None, description="Verbatim source segment text")
+    source_start: Optional[int] = Field(None, description="Start character offset in source transcript")
+    source_end: Optional[int] = Field(None, description="End character offset in source transcript")
+
+
+class ClinicalObservation(BaseModel):
+    """
+    Represents a clinical symptom or observation with negation/uncertainty scoping.
+    """
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    observation_id: str = Field(..., description="Unique observation sequence ID (e.g., observation_001)")
+    observation: str = Field(..., description="Observed symptom or clinical sign")
+    status: str = Field("PRESENT", description="PRESENT, NEGATED, or UNCERTAIN")
+    event_time: Optional[str] = Field(None, description="Observed clock or relative timestamp")
+    source_text: Optional[str] = Field(None, description="Verbatim containing clause")
+    observation_source_start: Optional[int] = Field(None, description="Start char offset of observation span")
+    observation_source_end: Optional[int] = Field(None, description="End char offset of observation span")
+    warnings: List[str] = Field(default_factory=list, description="Observation warnings")
+    review_status: str = Field("PENDING", description="Clinician review state")
 
 
 class VitalSigns(BaseModel):
@@ -130,12 +191,13 @@ class PatientDemographics(BaseModel):
     chief_complaint: Optional[str] = Field(None, description="Primary clinical presentation or dispatch reason")
     call_sign_or_unit: Optional[str] = Field(None, description="EMS unit callsign (e.g., Medic 12, Rescue 4)")
     incident_id: Optional[str] = Field(None, description="CAD or Incident dispatch identifier")
+    transfer_status: str = Field("FIELD TRANSFERRED", description="Current patient transfer / handover status")
 
 
 class ClinicalExtraction(BaseModel):
     """
-    Master schema passed to GBNF Grammar Generator for Small Language Model inference.
-    Strictly structures raw paramedic transcripts into validated EMS fields.
+    Master clinical handover record schema produced by Field-to-Record Text-to-JSON
+    and optional GBNF-constrained SLM extraction.
     """
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -149,11 +211,15 @@ class ClinicalExtraction(BaseModel):
     )
     medications: List[MedicationEntry] = Field(
         default_factory=list,
-        description="Administered medications and fluids"
+        description="Medication administration and fluid events (including negated/planned)"
     )
     procedures: List[ProcedureEntry] = Field(
         default_factory=list,
         description="Medical interventions and clinical procedures"
+    )
+    observations: List[ClinicalObservation] = Field(
+        default_factory=list,
+        description="Clinical symptoms and observations with PRESENT/NEGATED/UNCERTAIN polarity"
     )
     narrative_summary: str = Field(
         "",
@@ -163,6 +229,22 @@ class ClinicalExtraction(BaseModel):
         default_factory=list,
         description="Critical clinical alerts, allergies, or safety warnings"
     )
+    record_start_time: Optional[str] = Field(
+        None,
+        description="Extracted record start timestamp from Field-to-Record metadata"
+    )
+    processing_status: str = Field(
+        "COMPLETED",
+        description="Field-to-Record processing completion status"
+    )
+    extraction_warnings: List[str] = Field(
+        default_factory=list,
+        description="Document-level extraction warnings (e.g., MISSING_RECORD_START_TIME)"
+    )
+    structured_events_json: Optional[Dict[str, Any]] = Field(
+        None,
+        description="Raw canonical Field-to-Record traceable event JSON output"
+    )
 
 
 # ============================================================================
@@ -170,9 +252,7 @@ class ClinicalExtraction(BaseModel):
 # ============================================================================
 
 class FHIRLiteResource(BaseModel):
-    """
-    Base generic resource wrapper for HL7 FHIR Lite resources.
-    """
+    """Base generic resource wrapper for HL7 FHIR Lite resources."""
     resourceType: str
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     meta: Optional[Dict[str, Any]] = None
@@ -182,7 +262,7 @@ class FHIRLiteResource(BaseModel):
 class FHIRLiteBundle(BaseModel):
     """
     HL7 FHIR Document Bundle aggregating patient, encounter, observations,
-    procedures, and medication administrations into a single edge exchange payload.
+    procedures, allergies, and medication administrations.
     """
     resourceType: str = "Bundle"
     id: str = Field(default_factory=lambda: f"bundle-{uuid.uuid4().hex[:12]}")
@@ -199,7 +279,6 @@ class FHIRLiteBundle(BaseModel):
 class AuditBlock(BaseModel):
     """
     Represents an immutable, tamper-evident block in the SHA-256 cryptographic chain.
-    Prevents post-incident record alteration in EMS liability contexts.
     """
     index: int = Field(..., description="Sequential block height in the ledger (0 = Genesis)")
     timestamp: str = Field(..., description="UTC ISO-8601 timestamp when block was sealed")
@@ -211,9 +290,7 @@ class AuditBlock(BaseModel):
 
 
 class LedgerVerificationResult(BaseModel):
-    """
-    Cryptographic verification report for audit and legal compliance.
-    """
+    """Cryptographic verification report for audit and legal compliance."""
     is_valid: bool
     total_blocks: int
     latest_block_hash: str
@@ -227,19 +304,14 @@ class LedgerVerificationResult(BaseModel):
 # ============================================================================
 
 class ProcessNoteRequest(BaseModel):
-    """
-    Request model for processing raw typed or dictated text notes.
-    """
+    """Request model for processing raw typed or dictated text notes."""
     text: str = Field(..., description="Raw transcript or written notes from EMS personnel")
     encounter_id: Optional[str] = Field(None, description="Optional incident identifier")
     call_sign: Optional[str] = Field("Medic 1", description="Responding EMS unit callsign")
 
 
 class ProcessNoteResponse(BaseModel):
-    """
-    Unified response holding raw transcript, structured data, FHIR-lite bundle,
-    and the cryptographic audit seal.
-    """
+    """Unified response holding raw transcript, structured data, FHIR-lite bundle, and audit seal."""
     success: bool
     encounter_id: str
     transcript: str
@@ -249,17 +321,16 @@ class ProcessNoteResponse(BaseModel):
     processing_time_ms: float
     edge_metrics: Dict[str, Any] = Field(
         default_factory=dict,
-        description="Edge compute statistics (ASR duration, SLM token rate, RAM usage)"
+        description="Edge compute statistics (ASR duration, Text-to-JSON timing, engine ids)"
     )
 
 
 class TranscribeResponse(BaseModel):
-    """
-    Response model for direct audio speech-to-text.
-    """
+    """Response model for direct audio speech-to-text."""
     success: bool
     transcript: str
     language: str
     duration_seconds: float
     segments: List[Dict[str, Any]] = Field(default_factory=list)
     processing_time_ms: float
+    metadata: Dict[str, Any] = Field(default_factory=dict)

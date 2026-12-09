@@ -8,7 +8,6 @@ echo "=================================================="
 echo " Starting MedicScribe EMS • Edge EMS AI System"
 echo "=================================================="
 
-# Function to clean up background processes on exit
 cleanup() {
     echo ""
     echo "Stopping servers..."
@@ -20,14 +19,7 @@ cleanup() {
 trap cleanup SIGINT SIGTERM EXIT
 
 BACKEND_DIR="$SCRIPT_DIR/backend"
-if [ -d "$SCRIPT_DIR/edge-ems-ai/backend" ]; then
-    BACKEND_DIR="$SCRIPT_DIR/edge-ems-ai/backend"
-fi
-
 FRONTEND_DIR="$SCRIPT_DIR/frontend"
-if [ -d "$SCRIPT_DIR/edge-ems-ai/frontend" ]; then
-    FRONTEND_DIR="$SCRIPT_DIR/edge-ems-ai/frontend"
-fi
 
 # 1. Start Backend
 echo "Starting FastAPI Backend on http://127.0.0.1:8000..."
@@ -42,7 +34,6 @@ fi
 "$PYTHON_BIN" main.py &
 BACKEND_PID=$!
 
-# Wait briefly for backend to initialize
 sleep 2
 
 # 2. Start Frontend
@@ -51,13 +42,13 @@ cd "$FRONTEND_DIR"
 npm run dev &
 FRONTEND_PID=$!
 
-# 3. Automatically open browser
 sleep 2
 echo ""
 echo "=================================================="
 echo " Application is running!"
 echo " Frontend:    http://localhost:5173"
 echo " Backend API: http://localhost:8000/docs"
+echo " Android App: android-app/ (adb reverse tcp:8000 tcp:8000)"
 echo " Press Ctrl+C in this terminal to stop all servers."
 echo "=================================================="
 echo ""
@@ -70,5 +61,4 @@ elif command -v open &> /dev/null; then
     open http://localhost:5173 2>/dev/null || true
 fi
 
-# Wait for both processes
 wait

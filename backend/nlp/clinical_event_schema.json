@@ -1,0 +1,339 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Field-to-Record clinical transcript",
+  "type": "object",
+  "required": [
+    "record_metadata",
+    "source_text",
+    "events",
+    "observations",
+    "processing_status"
+  ],
+  "properties": {
+    "record_metadata": {
+      "type": "object",
+      "required": [
+        "record_start_time",
+        "source_text",
+        "source_start",
+        "source_end",
+        "warnings"
+      ],
+      "properties": {
+        "record_start_time": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_start": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source_end": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "source_text": {
+      "type": "string"
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "event_id",
+              "event_type",
+              "event_time",
+              "medication",
+              "dose",
+              "route",
+              "reason",
+              "status",
+              "source_text",
+              "source_start",
+              "source_end",
+              "warnings",
+              "review_status"
+            ],
+            "properties": {
+              "event_id": {
+                "type": "string"
+              },
+              "event_type": {
+                "const": "medication_administration"
+              },
+              "event_time": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "medication": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "source_text",
+                  "source_start",
+                  "source_end"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "source_text": {
+                    "type": "string"
+                  },
+                  "source_start": {
+                    "type": "integer"
+                  },
+                  "source_end": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "dose": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "route": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "ADMINISTERED",
+                  "NOT_ADMINISTERED",
+                  "PLANNED",
+                  "WITHHELD",
+                  "UNCERTAIN",
+                  "NEEDS_REVIEW"
+                ]
+              },
+              "source_text": {
+                "type": "string"
+              },
+              "source_start": {
+                "type": "integer"
+              },
+              "source_end": {
+                "type": "integer"
+              },
+              "warnings": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "review_status": {
+                "const": "PENDING"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "event_id",
+              "event_type",
+              "event_time",
+              "procedure",
+              "status",
+              "confirmation_time",
+              "source_text",
+              "source_start",
+              "source_end",
+              "warnings",
+              "review_status"
+            ],
+            "properties": {
+              "event_id": {
+                "type": "string"
+              },
+              "event_type": {
+                "const": "procedure"
+              },
+              "event_time": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "procedure": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "source_text",
+                  "source_start",
+                  "source_end"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "source_text": {
+                    "type": "string"
+                  },
+                  "source_start": {
+                    "type": "integer"
+                  },
+                  "source_end": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "status": {
+                "enum": [
+                  "PERFORMED",
+                  "NEEDS_REVIEW"
+                ]
+              },
+              "confirmation_time": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "confirmation_source_text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "confirmation_source_start": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "confirmation_source_end": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "source_text": {
+                "type": "string"
+              },
+              "source_start": {
+                "type": "integer"
+              },
+              "source_end": {
+                "type": "integer"
+              },
+              "warnings": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "review_status": {
+                "const": "PENDING"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "observation_id",
+          "event_type",
+          "observation",
+          "status",
+          "event_time",
+          "source_text",
+          "source_start",
+          "source_end",
+          "review_status"
+        ],
+        "properties": {
+          "observation_id": {
+            "type": "string"
+          },
+          "event_type": {
+            "const": "clinical_observation"
+          },
+          "observation": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PRESENT",
+              "NEGATED",
+              "UNCERTAIN"
+            ]
+          },
+          "event_time": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_text": {
+            "type": "string"
+          },
+          "source_start": {
+            "type": "integer"
+          },
+          "source_end": {
+            "type": "integer"
+          },
+          "observation_source_start": {
+            "type": "integer"
+          },
+          "observation_source_end": {
+            "type": "integer"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "review_status": {
+            "const": "PENDING"
+          }
+        }
+      }
+    },
+    "processing_status": {
+      "enum": [
+        "COMPLETED",
+        "NO_SOURCE_TEXT"
+      ]
+    }
+  }
+}

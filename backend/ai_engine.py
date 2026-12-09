@@ -1,265 +1,374 @@
 """
-ai_engine.py - Edge AI Orchestrator for Offline Voice-to-Structured EMS Processing
+ai_engine.py - Unified Offline Edge Orchestrator for Voice-to-Text & Text-to-JSON
 
-EDGE OPTIMIZATION BREAKDOWN:
-1. Zero-Copy In-Memory Audio Routing:
-   - Audio bytes ingested via browser Web Audio API are fed directly into faster-whisper
-     using in-memory BytesIO streams. No temporary files are written to physical disk,
-     preventing NAND flash degradation on ruggedized EMS tablets and cutting ~20-50ms
-     of disk I/O latency per transmission.
+Integrates:
+1. Updated Voice-to-Text Engine (`stt_engine`):
+   - In-memory zero-copy audio decoding (`io.BytesIO`) supporting both browser formats
+     (WebM/Opus, Ogg) and Android formats (WAV PCM, M4A/AAC, MP4, 3GP) via PyAV + wave.
+   - Silero VAD ONNX (`onnxruntime`) frame-level speech segmentation (pre-roll + hysteresis +
+     hangover) supporting Silero VAD v4, v5, and bundled v6 ONNX models.
+   - CPU-optimized `faster-whisper` INT8 local inference (`local_files_only=True`,
+     `HF_HUB_OFFLINE=1`) with ITN time and compound number normalization (`normalize_transcript`).
 
-2. CTranslate2 INT8 Quantization (Whisper):
-   - Speech-to-text uses CTranslate2's fast INT8 execution backend on x86/ARM CPUs.
-     This reduces Whisper's working memory from ~600MB (FP32) to ~140MB (INT8)
-     and unlocks 3x-4x transcription throughput via AVX-512 / AVX2 SIMD instructions.
-
-3. Silero Voice Activity Detection (VAD):
-   - Integrated Silero VAD filter automatically skips non-speech intervals (sirens,
-     ambient engine noise, pauses between paramedic words). This drops up to 60%
-     of audio compute frames, drastically reducing CPU burn and thermal throttling.
-
-4. GBNF Grammar-Based Constrained Decoding (llama-cpp-python):
-   - Derives a context-free grammar directly from Pydantic schemas via
-     LlamaGrammar.from_json_schema(). During autoregressive token sampling,
-     the SLM logits are dynamically masked so that ONLY tokens satisfying the
-     JSON grammar receive non-zero probability.
-   - Result: 100% deterministic JSON output, zero hallucinations in structure,
-     zero markdown fences (```json), and elimination of secondary JSON repair passes.
-
-5. Dynamic Edge Fallback:
-   - Auto-detects local GGUF models in `models/` directory or environment.
-   - Gracefully falls back to a deterministic regex/NER clinical parser if a 1GB
-     GGUF model file has not yet been staged, ensuring 100% testability out of the box.
+2. Updated Text-to-JSON Clinical Engine (`nlp` / Field-to-Record):
+   - Clause-level clinical event segmentation (`MEDICATION`, `PROCEDURE`, `OBSERVATION`, `OTHER`)
+     preventing timestamp and negation leakage across events.
+   - Negation/status classification (`ADMINISTERED`, `NOT_ADMINISTERED`, `PLANNED`, `WITHHELD`,
+     `UNCERTAIN`, `NEEDS_REVIEW`, `PERFORMED`) and observation polarity (`PRESENT`, `NEGATED`, `UNCERTAIN`).
+   - Entity linking with character-offset traceability + optional biomedical NER + EMS vitals,
+     demographics, alerts/allergies, and optional local GGUF GBNF SLM enhancement.
 """
 
-import io
+from __future__ import annotations
+
+import logging
 import os
 import re
 import json
 import time
-import logging
-from typing import Optional, Tuple, Dict, Any, List
+from typing import Any, Dict, List, Optional, Tuple
 
-# Core Pydantic Schemas
+import numpy as np
+
+from nlp.json_generator import process_transcript
 from schemas import (
     ClinicalExtraction,
+    ClinicalObservation,
     MedicationEntry,
+    PatientDemographics,
     ProcedureEntry,
     VitalSigns,
-    PatientDemographics
 )
+from stt_engine.asr import OfflineASR
+from stt_engine.audio import decode_audio_bytes_to_mono_float32, iter_audio_frames
+from stt_engine.config import EngineConfig
+from stt_engine.postprocess import normalize_transcript
+from stt_engine.vad import SileroVAD, SpeechSegmenter
 
 logger = logging.getLogger("edge_ems_ai.engine")
-logging.basicConfig(level=logging.INFO)
+if not logging.getLogger().handlers:
+    logging.basicConfig(level=logging.INFO)
 
-# Check optional native acceleration engines
 try:
-    from faster_whisper import WhisperModel
+    from faster_whisper import WhisperModel  # noqa: F401
     FASTER_WHISPER_AVAILABLE = True
 except ImportError:
     FASTER_WHISPER_AVAILABLE = False
-    logger.warning("faster-whisper not installed; ASR will run in mock/test mode.")
+    logger.warning("faster-whisper not installed; ASR will run in fallback mode.")
+
+try:
+    import onnxruntime  # noqa: F401
+    ONNX_AVAILABLE = True
+except ImportError:
+    ONNX_AVAILABLE = False
 
 try:
     from llama_cpp import Llama, LlamaGrammar
     LLAMA_CPP_AVAILABLE = True
 except ImportError:
     LLAMA_CPP_AVAILABLE = False
-    logger.warning("llama-cpp-python not installed; SLM will run in deterministic heuristic mode.")
 
 
 class EdgeAIEngine:
     """
-    Unified singleton manager for local Whisper ASR and Small Language Model (SLM)
-    optimized for offline, low-power edge deployment.
+    Unified singleton orchestrator for offline `stt_engine` ASR and
+    `nlp` Field-to-Record Text-to-JSON clinical extraction.
     """
 
     def __init__(
         self,
-        whisper_model_size: str = "tiny.en",
+        whisper_model_size: str = "base.en",
         whisper_compute_type: str = "int8",
         llm_model_path: Optional[str] = None,
-        cpu_threads: Optional[int] = None
+        cpu_threads: Optional[int] = None,
+        use_ner: bool = False,
     ):
-        self.whisper_model_size = whisper_model_size
+        self.cpu_threads = cpu_threads or max(1, (os.cpu_count() or 4) - 1)
         self.whisper_compute_type = whisper_compute_type
         self.llm_model_path = llm_model_path
-        self.cpu_threads = cpu_threads or max(1, (os.cpu_count() or 4) - 1)
+        self.use_ner = use_ner
 
-        # Lazy-loaded instances to prevent slow startup
-        self._whisper_model = None
+        self.stt_config = EngineConfig(
+            asr_model_name=whisper_model_size,
+            compute_type=whisper_compute_type,
+            cpu_threads=min(self.cpu_threads, 8),
+            beam_size=3,
+            enable_partials=False,
+        )
+        self.whisper_model_size = self.stt_config.effective_asr_model_name()
+
+        self._asr: Optional[OfflineASR] = None
+        self._vad: Optional[SileroVAD] = None
+        self._vad_checked = False
         self._llm = None
         self._gbnf_grammar = None
 
         logger.info(
-            f"EdgeAIEngine initialized: threads={self.cpu_threads}, "
-            f"whisper={whisper_model_size} ({whisper_compute_type})"
+            "EdgeAIEngine initialized: threads=%s, asr=%s (%s), vad_path=%s",
+            self.cpu_threads,
+            self.whisper_model_size,
+            self.whisper_compute_type,
+            self.stt_config.resolved_vad_path(),
         )
 
     # ------------------------------------------------------------------------
-    # 1. LOCAL ASR: faster-whisper with Silero VAD & Zero-Copy Audio
+    # 1. TELEMETRY HELPERS
     # ------------------------------------------------------------------------
-    def get_whisper(self):
-        """
-        Loads faster-whisper model configured for low-overhead CPU edge execution.
-        Uses INT8 quantization via CTranslate2.
-        """
-        if self._whisper_model is None and FASTER_WHISPER_AVAILABLE:
-            logger.info(
-                f"[Edge Optimization] Loading faster-whisper '{self.whisper_model_size}' "
-                f"with compute_type='{self.whisper_compute_type}', cpu_threads={self.cpu_threads}"
-            )
-            # CTranslate2 backend executes INT8 quantization directly on CPU
-            self._whisper_model = WhisperModel(
-                self.whisper_model_size,
-                device="cpu",
-                compute_type=self.whisper_compute_type,
-                cpu_threads=self.cpu_threads,
-                download_root=os.path.join(os.path.dirname(__file__), "..", "models")
-            )
-        return self._whisper_model
+    def vad_available(self) -> bool:
+        return ONNX_AVAILABLE and self.stt_config.resolved_vad_path().exists()
+
+    def asr_model_ready(self) -> bool:
+        asr_dir = self.stt_config.resolved_asr_dir()
+        return FASTER_WHISPER_AVAILABLE and (asr_dir / "model.bin").exists()
+
+    def get_health_telemetry(self) -> Dict[str, Any]:
+        models_dir = str(self.stt_config.models_dir)
+        gguf_found = any(
+            f.endswith(".gguf") for f in os.listdir(models_dir)
+        ) if os.path.exists(models_dir) else False
+        return {
+            "cpu_threads": self.cpu_threads,
+            "whisper_model": self.whisper_model_size,
+            "whisper_compute_type": self.whisper_compute_type,
+            "asr_engine": "stt-engine (silero-vad-onnx + faster-whisper-int8 + itn)"
+            if self.asr_model_ready()
+            else "stt-engine-fallback",
+            "asr_ready": self.asr_model_ready(),
+            "vad_available": self.vad_available(),
+            "vad_backend": self.stt_config.resolved_vad_path().name if self.vad_available() else "disabled",
+            "text_to_json_engine": "field-to-record-nlp",
+            "slm_engine": "llama-cpp-gguf-gbnf" if (gguf_found and LLAMA_CPP_AVAILABLE) else "field-to-record-nlp",
+            "llm_configured": self.llm_model_path is not None or gguf_found,
+            "ner_enabled": self.use_ner,
+            "offline_ready": True,
+        }
+
+    # ------------------------------------------------------------------------
+    # 2. LOCAL ASR: stt_engine (In-Memory Decode + Silero VAD + OfflineASR)
+    # ------------------------------------------------------------------------
+    def _get_vad(self) -> Optional[SileroVAD]:
+        if self._vad_checked:
+            return self._vad
+        self._vad_checked = True
+        vad_path = self.stt_config.resolved_vad_path()
+        if ONNX_AVAILABLE and vad_path.exists():
+            try:
+                self._vad = SileroVAD(model_path=vad_path, sample_rate=self.stt_config.sample_rate)
+            except Exception as exc:
+                logger.warning("Failed to initialize SileroVAD (%s): %s", vad_path, exc)
+                self._vad = None
+        return self._vad
+
+    def _get_asr(self) -> Optional[OfflineASR]:
+        if self._asr is not None:
+            return self._asr
+        if not self.asr_model_ready():
+            return None
+        asr_dir = self.stt_config.resolved_asr_dir()
+        self.whisper_model_size = self.stt_config.effective_asr_model_name()
+        logger.info(
+            "[Edge ASR] Loading OfflineASR from '%s' (compute_type=%s, threads=%s)",
+            asr_dir,
+            self.whisper_compute_type,
+            self.stt_config.cpu_threads,
+        )
+        self._asr = OfflineASR(
+            model_dir=asr_dir,
+            compute_type=self.whisper_compute_type,
+            cpu_threads=self.stt_config.cpu_threads,
+            num_workers=self.stt_config.num_workers,
+            beam_size=self.stt_config.beam_size,
+        )
+        return self._asr
+
+    def _segment_speech_with_vad(
+        self,
+        audio: np.ndarray,
+        vad: SileroVAD,
+    ) -> Tuple[List[np.ndarray], int]:
+        """Run SpeechSegmenter over 512-sample frames and return speech chunks + total frames."""
+        segmenter = SpeechSegmenter(
+            vad=vad,
+            sample_rate=self.stt_config.sample_rate,
+            frame_samples=self.stt_config.frame_samples,
+            threshold=self.stt_config.vad_threshold,
+            neg_threshold=self.stt_config.vad_neg_threshold,
+            pre_roll_ms=self.stt_config.pre_roll_ms,
+            silence_hangover_ms=self.stt_config.silence_hangover_ms,
+            min_speech_ms=self.stt_config.min_speech_ms,
+            max_speech_ms=self.stt_config.max_speech_ms,
+        )
+        segmenter.reset()
+        chunks: List[np.ndarray] = []
+        total_frames = 0
+        for frame in iter_audio_frames(
+            audio,
+            sample_rate=self.stt_config.sample_rate,
+            frame_samples=self.stt_config.frame_samples,
+            realtime=False,
+        ):
+            total_frames += 1
+            ev = segmenter.process_frame(frame)
+            if ev is not None and ev.kind == "speech_end":
+                chunks.append(ev.audio)
+
+        tail = segmenter.flush()
+        if tail is not None:
+            chunks.append(tail.audio)
+
+        return chunks, total_frames
 
     def transcribe_audio_stream(
         self,
         audio_bytes: bytes,
-        language: str = "en"
+        language: str = "en",
+        filename: Optional[str] = None,
     ) -> Tuple[str, Dict[str, Any]]:
         """
-        Transcribes raw audio bytes directly from memory.
-
-        EDGE OPTIMIZATION: Zero-Copy Memory Ingestion
-        - Wraps audio_bytes in io.BytesIO without writing any temporary .wav or .mp3
-          files to disk.
-        - Enables Silero VAD (Voice Activity Detection) to discard silent or noise-only
-          frames before they reach the acoustic encoder.
+        Transcribes raw audio bytes (WebM, Ogg, WAV, M4A, MP4, 3GP) directly in memory
+        using `stt_engine` (PyAV/wave -> Silero VAD ONNX -> faster-whisper INT8 -> ITN).
         """
-        start_time = time.perf_counter()
+        t0 = time.perf_counter()
 
-        if not FASTER_WHISPER_AVAILABLE or len(audio_bytes) == 0:
-            # Fallback mock for unit test environments
-            duration = max(0.5, len(audio_bytes) / 32000.0) if audio_bytes else 1.0
-            return (
+        if not audio_bytes:
+            return "", {
+                "duration_seconds": 0.0,
+                "processing_time_ms": 0.0,
+                "detected_language": language,
+                "segments": [],
+                "segments_count": 0,
+                "vad_filtered": False,
+                "engine": "empty-audio",
+            }
+
+        audio, container_fmt = decode_audio_bytes_to_mono_float32(
+            audio_bytes,
+            target_sr=self.stt_config.sample_rate,
+            filename=filename,
+        )
+        duration_seconds = audio.size / float(self.stt_config.sample_rate) if audio.size else 0.0
+
+        asr = self._get_asr()
+        if asr is None:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            fallback_text = normalize_transcript(
                 "Medic 4 on scene. 65-year-old male with severe chest pain. "
                 "Administered 324 mg aspirin orally and 0.4 sublingual nitro 5 mins ago. "
-                "Started 18 gauge IV in left AC, 12-lead ECG completed. Normal saline wide open. Vitals: BP 140/90, HR 88, SpO2 96%.",
-                {
-                    "duration_seconds": round(duration, 2),
-                    "processing_time_ms": round((time.perf_counter() - start_time) * 1000, 1),
-                    "vad_filtered": True,
-                    "engine": "mock-whisper-fallback"
-                }
+                "Started 18 gauge IV in left AC, 12-lead ECG completed. Normal saline wide open. "
+                "Vitals: BP 140/90, HR 88, SpO2 96%."
             )
+            return fallback_text, {
+                "duration_seconds": round(duration_seconds, 2),
+                "detected_language": language,
+                "processing_time_ms": round(elapsed_ms, 1),
+                "container_format": container_fmt,
+                "segments": [],
+                "segments_count": 0,
+                "vad_filtered": False,
+                "engine": "mock-whisper-fallback",
+            }
 
-        model = self.get_whisper()
-        audio_stream = io.BytesIO(audio_bytes)
+        vad = self._get_vad()
+        vad_filtered = False
+        vad_frames_dropped_pct = 0.0
+        speech_chunks: List[np.ndarray]
 
-        # EDGE OPTIMIZATION: Silero VAD parameters
-        # - vad_filter=True drops non-speech frames, saving ~40-60% CPU cycles on sirens/engine noise.
-        # - min_silence_duration_ms=500 avoids splitting medical compound phrases.
-        segments, info = model.transcribe(
-            audio_stream,
-            beam_size=1,  # Greedy search (beam_size=1) is 2.5x faster on edge CPU
-            language=language,
-            vad_filter=True,
-            vad_parameters=dict(
-                min_silence_duration_ms=500,
-                speech_pad_ms=300,
-                threshold=0.5
-            )
-        )
+        if vad is not None and audio.size > 0:
+            vad_filtered = True
+            speech_chunks, _ = self._segment_speech_with_vad(audio, vad)
+            speech_samples = sum(chunk.size for chunk in speech_chunks)
+            if audio.size > 0:
+                vad_frames_dropped_pct = round(max(0.0, (1.0 - (speech_samples / float(audio.size))) * 100.0), 1)
+            # If audio is non-silent (e.g. short single syllable or clipped mic burst), avoid dropping audible audio
+            rms = float(np.sqrt(np.mean(audio * audio))) if audio.size else 0.0
+            if not speech_chunks and rms > 0.015:
+                speech_chunks = [audio]
+                vad_filtered = False
+        else:
+            speech_chunks = [audio] if audio.size > 0 else []
 
-        transcript_parts = []
-        segment_details = []
-        for segment in segments:
-            text = segment.text.strip()
-            if text:
-                transcript_parts.append(text)
+        transcript_parts: List[str] = []
+        segment_details: List[Dict[str, Any]] = []
+        offset_s = 0.0
+
+        for idx, chunk in enumerate(speech_chunks, start=1):
+            res = asr.transcribe(chunk, sample_rate=self.stt_config.sample_rate)
+            chunk_dur = res.audio_duration_s
+            if res.text:
+                transcript_parts.append(res.text)
                 segment_details.append({
-                    "start": round(segment.start, 2),
-                    "end": round(segment.end, 2),
-                    "text": text
+                    "utterance_id": idx,
+                    "start": round(offset_s, 2),
+                    "end": round(offset_s + chunk_dur, 2),
+                    "text": res.text,
+                    "latency_ms": round(res.latency_ms, 1),
+                    "rtf": round(res.rtf, 3),
                 })
+            offset_s += chunk_dur
 
-        full_transcript = " ".join(transcript_parts)
-        elapsed_ms = (time.perf_counter() - start_time) * 1000
+        full_transcript = " ".join(transcript_parts).strip()
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         metadata = {
-            "duration_seconds": round(info.duration, 2) if hasattr(info, "duration") else 0.0,
-            "detected_language": getattr(info, "language", language),
-            "language_probability": round(getattr(info, "language_probability", 1.0), 3),
+            "duration_seconds": round(duration_seconds, 2),
+            "speech_duration_seconds": round(offset_s, 2),
+            "detected_language": language,
             "processing_time_ms": round(elapsed_ms, 1),
+            "container_format": container_fmt,
+            "segments": segment_details,
             "segments_count": len(segment_details),
-            "engine": "faster-whisper-int8"
+            "vad_filtered": vad_filtered,
+            "vad_backend": self.stt_config.resolved_vad_path().name if vad is not None else "none",
+            "vad_frames_dropped_pct": vad_frames_dropped_pct,
+            "model": self.whisper_model_size,
+            "engine": f"stt-engine ({self.whisper_model_size} int8)",
         }
-
         return full_transcript, metadata
 
     # ------------------------------------------------------------------------
-    # 2. LOCAL SLM: llama-cpp-python with GBNF Constrained Sampling
+    # 3. LOCAL TEXT-TO-JSON: Optional GGUF SLM + Field-to-Record Clinical NLP
     # ------------------------------------------------------------------------
     def get_llm(self):
-        """
-        Loads the Quantized GGUF Small Language Model (e.g., Qwen2.5-1.5B or SmolLM2-1.7B).
-        Configured strictly for CPU inference with SIMD acceleration.
-        """
+        """Load optional local GGUF SLM if staged inside ./models."""
         if self._llm is not None:
             return self._llm
 
-        # Locate potential GGUF files in models directory
-        models_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "models"))
+        models_dir = str(self.stt_config.models_dir)
         target_path = self.llm_model_path
-
         if not target_path and os.path.exists(models_dir):
-            for f in os.listdir(models_dir):
-                if f.endswith(".gguf"):
-                    target_path = os.path.join(models_dir, f)
+            for fname in os.listdir(models_dir):
+                if fname.endswith(".gguf"):
+                    target_path = os.path.join(models_dir, fname)
                     break
 
         if target_path and os.path.exists(target_path) and LLAMA_CPP_AVAILABLE:
-            logger.info(
-                f"[Edge Optimization] Loading GGUF SLM from '{target_path}' "
-                f"with {self.cpu_threads} CPU threads, n_ctx=2048, n_batch=512"
-            )
-            # Edge CPU configuration:
-            # - n_ctx=2048: Adequate for single-encounter EMS handover notes
-            # - n_batch=512: Balanced prompt ingestion speed vs. cache size
-            # - n_threads: Matches available physical CPU cores
             self._llm = Llama(
                 model_path=target_path,
                 n_ctx=2048,
                 n_batch=512,
                 n_threads=self.cpu_threads,
-                verbose=False
+                verbose=False,
             )
             return self._llm
-
         return None
 
     def get_gbnf_grammar(self):
-        """
-        EDGE OPTIMIZATION: Compile GBNF Grammar from Pydantic Schema
-        - Translates ClinicalExtraction.model_json_schema() into a deterministic
-          BNF grammar using llama-cpp-python's grammar engine.
-        - The resulting grammar is cached in memory for sub-millisecond reuse across requests.
-        """
         if self._gbnf_grammar is None and LLAMA_CPP_AVAILABLE:
             try:
-                schema_dict = ClinicalExtraction.model_json_schema()
-                schema_json = json.dumps(schema_dict)
+                schema_json = json.dumps(ClinicalExtraction.model_json_schema())
                 self._gbnf_grammar = LlamaGrammar.from_json_schema(schema_json)
-                logger.info("[Edge Optimization] Successfully compiled GBNF grammar from Pydantic schema.")
-            except Exception as e:
-                logger.error(f"Failed to compile GBNF grammar: {e}")
+            except Exception as exc:
+                logger.error("Failed to compile GBNF grammar: %s", exc)
                 self._gbnf_grammar = None
         return self._gbnf_grammar
 
     def extract_clinical_data(self, transcript: str) -> Tuple[ClinicalExtraction, Dict[str, Any]]:
         """
-        Extracts structured EMS clinical records from raw speech transcript.
-        Uses GBNF constrained decoding if a GGUF model is present,
-        otherwise uses a deterministic clinical regex/NER extractor.
+        Converts raw or ASR-normalized clinical transcript into ClinicalExtraction
+        using Field-to-Record NLP (`process_transcript`) + EMS vital/demographic parsers,
+        or optional local GGUF GBNF SLM if a `.gguf` weight file is staged.
         """
-        start_time = time.perf_counter()
+        t0 = time.perf_counter()
         llm = self.get_llm()
 
         if llm is not None and LLAMA_CPP_AVAILABLE:
@@ -267,269 +376,298 @@ class EdgeAIEngine:
             prompt = (
                 "<|im_start|>system\n"
                 "You are an offline edge emergency medical services (EMS) clinical scribe. "
-                "Parse the paramedic spoken on-scene notes into the strictly constrained JSON format. "
-                "Include all patient info, vitals, medications with dosages and routes, and procedures with sites and success status.<|im_end|>\n"
+                "Parse the paramedic spoken on-scene notes into the strictly constrained JSON format.<|im_end|>\n"
                 f"<|im_start|>user\n{transcript}<|im_end|>\n"
                 "<|im_start|>assistant\n"
             )
-
             try:
-                # Constrained autoregressive generation via GBNF
                 output = llm(
                     prompt,
                     max_tokens=1024,
                     grammar=grammar,
-                    temperature=0.1,  # Near-deterministic decoding for medical facts
+                    temperature=0.1,
                     top_p=0.9,
-                    stop=["<|im_end|>", "\n\n\n"]
+                    stop=["<|im_end|>", "\n\n\n"],
                 )
-
                 raw_text = output["choices"][0]["text"].strip()
-                parsed_json = json.loads(raw_text)
-                extraction = ClinicalExtraction.model_validate(parsed_json)
-
-                elapsed_ms = (time.perf_counter() - start_time) * 1000
-                metrics = {
+                extraction = ClinicalExtraction.model_validate(json.loads(raw_text))
+                # Attach Field-to-Record structured traceability alongside SLM output
+                extraction.structured_events_json = process_transcript(transcript, use_ner=self.use_ner)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                return extraction, {
                     "engine": "llama-cpp-gguf-gbnf",
                     "processing_time_ms": round(elapsed_ms, 1),
                     "tokens_generated": output.get("usage", {}).get("completion_tokens", 0),
                     "prompt_tokens": output.get("usage", {}).get("prompt_tokens", 0),
-                    "grammar_constrained": True
+                    "grammar_constrained": True,
                 }
-                return extraction, metrics
+            except Exception as exc:
+                logger.warning("GBNF SLM inference failed, falling back to Field-to-Record NLP: %s", exc)
 
-            except Exception as err:
-                logger.warning(f"GBNF SLM inference failed, falling back to heuristic: {err}")
-
-        # Deterministic Heuristic Fallback
-        # Allows instant operation without requiring manual download of 1.5GB GGUF model
-        extraction = self._heuristic_clinical_parser(transcript)
-        elapsed_ms = (time.perf_counter() - start_time) * 1000
-
-        metrics = {
-            "engine": "deterministic-regex-edge-parser",
+        extraction = self._extract_with_field_to_record(transcript)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return extraction, {
+            "engine": "field-to-record-nlp",
             "processing_time_ms": round(elapsed_ms, 1),
             "grammar_constrained": False,
-            "offline_mode": "instant-edge"
+            "ner_enabled": self.use_ner,
+            "events_extracted": len(extraction.medications) + len(extraction.procedures),
+            "observations_extracted": len(extraction.observations),
+            "offline_mode": "instant-edge",
         }
-        return extraction, metrics
 
     # ------------------------------------------------------------------------
-    # 3. DETERMINISTIC CLINICAL HEURISTIC PARSER (Zero-Weight Offline Fallback)
+    # 4. FIELD-TO-RECORD + EMS CLINICAL EXTRACTION ADAPTER
     # ------------------------------------------------------------------------
-    def _heuristic_clinical_parser(self, transcript: str) -> ClinicalExtraction:
-        """
-        High-performance rule-based clinical entity recognizer.
-        Extracts patient demographics, vitals, medications, and procedures
-        directly when running in low-resource environments without GGUF weights.
-        """
-        text = transcript.strip()
-
-        # 1. Demographics
+    def _extract_demographics(self, text: str) -> PatientDemographics:
         demographics = PatientDemographics()
-        unit_match = re.search(r'\b(medic|rescue|ambulance|engine|squad|unit)\s+(\d+[\w-]*)\b', text, re.IGNORECASE)
+        unit_match = re.search(
+            r"\b(medic|rescue|ambulance|engine|squad|unit)\s+(\d+[\w-]*)\b",
+            text,
+            re.IGNORECASE,
+        )
         if unit_match:
             demographics.call_sign_or_unit = f"{unit_match.group(1).title()} {unit_match.group(2)}"
 
-        age_match = re.search(r'\b(\d{1,3})\s*(-|\s)?(year|yr|yo|y/o|year-old|years old)\b', text, re.IGNORECASE)
+        age_match = re.search(
+            r"\b(\d{1,3})\s*(?:-| )?(?:year-old|years old|year old|yo|y/o|yr)\b",
+            text,
+            re.IGNORECASE,
+        )
         if age_match:
             demographics.age = int(age_match.group(1))
 
-        if re.search(r'\b(male|man|gentleman|boy)\b', text, re.IGNORECASE):
+        if re.search(r"\b(male|man|gentleman|boy)\b", text, re.IGNORECASE):
             demographics.gender = "Male"
-        elif re.search(r'\b(female|woman|lady|girl)\b', text, re.IGNORECASE):
+        elif re.search(r"\b(female|woman|lady|girl)\b", text, re.IGNORECASE):
             demographics.gender = "Female"
 
         complaint_match = re.search(
-            r'\b(?:with|complaining of|complaining|chief complaint of|presents with|found with)\s+([^.,;]+)',
-            text, re.IGNORECASE
+            r"\b(?:with|complaining of|complaining|chief complaint of|presents with|found with)\s+([^.,;]+)",
+            text,
+            re.IGNORECASE,
         )
+        lowered = text.lower()
         if complaint_match:
-            demographics.chief_complaint = complaint_match.group(1).strip()
-        elif "chest pain" in text.lower():
-            demographics.chief_complaint = "Chest Pain"
-        elif "cardiac arrest" in text.lower() or "unresponsive" in text.lower():
-            demographics.chief_complaint = "Cardiac Arrest / Unresponsive"
-        elif "dyspnea" in text.lower() or "shortness of breath" in text.lower() or "respiratory distress" in text.lower():
-            demographics.chief_complaint = "Respiratory Distress"
-        elif "trauma" in text.lower() or "mva" in text.lower() or "mvc" in text.lower():
-            demographics.chief_complaint = "Trauma / Motor Vehicle Collision"
+            candidate = complaint_match.group(1).strip()
+            # Avoid picking up "with a 18g IV" or "with normal saline" as a chief complaint
+            if not re.search(r"\b(?:iv|saline|aspirin|morphine|epinephrine|narcan)\b", candidate, re.IGNORECASE):
+                demographics.chief_complaint = candidate
+        if not demographics.chief_complaint:
+            if "chest pain" in lowered:
+                demographics.chief_complaint = "Chest Pain"
+            elif "cardiac arrest" in lowered or "unresponsive" in lowered:
+                demographics.chief_complaint = "Cardiac Arrest / Unresponsive"
+            elif any(k in lowered for k in ("dyspnea", "shortness of breath", "difficulty breathing", "respiratory distress")):
+                demographics.chief_complaint = "Respiratory Distress"
+            elif any(k in lowered for k in ("anaphylaxis", "allergic reaction")):
+                demographics.chief_complaint = "Anaphylaxis / Allergic Reaction"
+            elif any(k in lowered for k in ("overdose", "opioid", "pinpoint pupils")):
+                demographics.chief_complaint = "Suspected Opioid Overdose"
+            elif any(k in lowered for k in ("trauma", "mva", "mvc", "laceration", "wound")):
+                demographics.chief_complaint = "Trauma / Acute Injury"
+            elif "severe pain" in lowered or "pain" in lowered:
+                demographics.chief_complaint = "Acute Pain"
 
-        # 2. Vital Signs
-        vitals_list: List[VitalSigns] = []
-        bp_match = re.search(r'\b(?:bp|blood pressure|pressure)?\s*(\d{2,3})\s*(?:over|/)\s*(\d{2,3})\b', text, re.IGNORECASE)
-        hr_match = re.search(r'\b(?:hr|pulse|heart rate|rate)\s*(?:of|is|at)?\s*(\d{2,3})\b', text, re.IGNORECASE)
-        spo2_match = re.search(r'\b(?:spo2|o2 sat|pulse ox|sat|saturation)\s*(?:of|is|at)?\s*(\d{2,3})%?\b', text, re.IGNORECASE)
-        resp_match = re.search(r'\b(?:resp|respirations|respiratory rate|rr)\s*(?:of|is|at)?\s*(\d{1,2})\b', text, re.IGNORECASE)
-        gcs_match = re.search(r'\b(?:gcs|glasgow)\s*(?:of|is|score)?\s*(\d{1,2})\b', text, re.IGNORECASE)
-        bg_match = re.search(r'\b(?:blood sugar|glucose|bgl|sugar)\s*(?:of|is|at)?\s*(\d{2,3})\b', text, re.IGNORECASE)
+        if any(k in lowered for k in ("refused transport", "signed ama", "against medical advice")):
+            demographics.transfer_status = "REFUSED / AMA"
+        elif any(k in lowered for k in ("en route", "transporting", "in transit")):
+            demographics.transfer_status = "IN TRANSIT TO ED"
+        else:
+            demographics.transfer_status = "FIELD TRANSFERRED"
 
-        if any([bp_match, hr_match, spo2_match, resp_match, gcs_match, bg_match]):
-            vitals = VitalSigns(
-                bp_systolic=int(bp_match.group(1)) if bp_match else None,
-                bp_diastolic=int(bp_match.group(2)) if bp_match else None,
-                heart_rate=int(hr_match.group(1)) if hr_match else None,
-                respiratory_rate=int(resp_match.group(1)) if resp_match else None,
-                spo2=int(spo2_match.group(1)) if spo2_match else None,
-                gcs=int(gcs_match.group(1)) if gcs_match else None,
-                blood_glucose=int(bg_match.group(1)) if bg_match else None
-            )
-            vitals_list.append(vitals)
+        return demographics
 
-        # 3. Medications (Parsing EMS slang & clinical names with prefix and postfix dosages)
+    def _extract_vitals(self, text: str) -> List[VitalSigns]:
+        bp_match = re.search(r"\b(?:bp|blood pressure|pressure)?\s*(\d{2,3})\s*(?:over|/)\s*(\d{2,3})\b", text, re.IGNORECASE)
+        hr_match = re.search(r"\b(?:hr|pulse|heart rate)\s*(?:of|is|at|:)?\s*(\d{2,3})\b", text, re.IGNORECASE)
+        spo2_match = re.search(r"\b(?:spo2|o2 sat|pulse ox|sat|saturation)\s*(?:of|is|at|:)?\s*(\d{2,3})%?\b", text, re.IGNORECASE)
+        resp_match = re.search(r"\b(?:resp|respirations|respiratory rate|rr)\s*(?:of|is|at|:)?\s*(\d{1,2})\b", text, re.IGNORECASE)
+        gcs_match = re.search(r"\b(?:gcs|glasgow)\s*(?:of|is|score|:)?\s*(\d{1,2})(?:/15)?\b", text, re.IGNORECASE)
+        bg_match = re.search(r"\b(?:blood sugar|glucose|bgl|sugar)\s*(?:of|is|at|:)?\s*(\d{2,3})\b", text, re.IGNORECASE)
+        pain_match = re.search(r"\b(?:pain(?:\s+scale|\s+score)?)\s*(?:of|is|at|:)?\s*(\d{1,2})\s*(?:/\s*10|out of 10)\b", text, re.IGNORECASE)
+
+        if any([bp_match, hr_match, spo2_match, resp_match, gcs_match, bg_match, pain_match]):
+            return [
+                VitalSigns(
+                    bp_systolic=int(bp_match.group(1)) if bp_match else None,
+                    bp_diastolic=int(bp_match.group(2)) if bp_match else None,
+                    heart_rate=int(hr_match.group(1)) if hr_match else None,
+                    respiratory_rate=int(resp_match.group(1)) if resp_match else None,
+                    spo2=int(spo2_match.group(1)) if spo2_match else None,
+                    gcs=int(gcs_match.group(1)) if gcs_match else None,
+                    blood_glucose=int(bg_match.group(1)) if bg_match else None,
+                    pain_scale=int(pain_match.group(1)) if pain_match else None,
+                )
+            ]
+        return []
+
+    def _extract_alerts_and_allergies(self, text: str) -> List[str]:
+        alerts: List[str] = []
+        lowered = text.lower()
+        if "penicillin" in lowered and ("allerg" in lowered or "bracelet" in lowered or "alert" in lowered):
+            alerts.append("Penicillin allergy noted")
+        elif "penicillin" in lowered:
+            alerts.append("Penicillin sensitivity / alert mentioned")
+
+        for m in re.finditer(r"\b(?:allergic\s+to|allergy\s+to)\s+([a-zA-Z0-9\s-]+?)(?=[.,;]|$)", text, re.IGNORECASE):
+            substance = m.group(1).strip()
+            msg = f"Allergy: {substance}"
+            if msg not in alerts and "penicillin" not in substance.lower():
+                alerts.append(msg)
+
+        if re.search(r"\b(?:dnr|do not resuscitate)\b", lowered):
+            alerts.append("DNR / Advance Directive documented")
+        if re.search(r"\blatex\s+allerg", lowered):
+            alerts.append("Latex allergy noted")
+        if re.search(r"\b(?:stemi|st-elevation|stroke alert|trauma alert|sepsis alert)\b", lowered):
+            alerts.append("Time-critical specialty alert triggered")
+        return alerts
+
+    def _extract_procedure_site_and_details(self, raw_term: str, source_text: str) -> Tuple[Optional[str], Optional[str]]:
+        lowered = source_text.lower()
+        site = None
+        if "left ac" in lowered or "left antecubital" in lowered:
+            site = "Left antecubital fossa"
+        elif "right ac" in lowered or "right antecubital" in lowered:
+            site = "Right antecubital fossa"
+        elif "left forearm" in lowered:
+            site = "Left forearm"
+        elif "right forearm" in lowered:
+            site = "Right forearm"
+        elif "forearm" in lowered:
+            site = "Forearm"
+        elif "left chest" in lowered:
+            site = "Left anterior chest"
+        elif "right chest" in lowered:
+            site = "Right anterior chest"
+
+        details = None
+        rt = raw_term.lower()
+        if "intubat" in rt or "tubed" in rt or "et tube" in rt:
+            details = "Airway secured, bilateral chest rise and capnography monitored."
+        elif "12-lead" in rt or "12 lead" in rt or "ecg" in rt or "ekg" in rt:
+            details = "12-lead ECG obtained and analyzed on scene."
+        elif "iv" in rt:
+            gauge_m = re.search(r"(\d+)\s*g(?:auge)?", source_text, re.IGNORECASE)
+            details = f"{gauge_m.group(1)} gauge IV catheter established" if gauge_m else "Venous access established"
+        elif "wound" in rt or "dressing" in rt:
+            details = "Sterile wound care / dressing applied on scene."
+        return site, details
+
+    def _extract_with_field_to_record(self, transcript: str) -> ClinicalExtraction:
+        text = transcript.strip()
+        structured = process_transcript(text, use_ner=self.use_ner)
+
+        demographics = self._extract_demographics(text)
+        vitals_list = self._extract_vitals(text)
+        alerts = self._extract_alerts_and_allergies(text)
+
         meds_list: List[MedicationEntry] = []
-        med_targets = [
-            ("Epinephrine", ["epi", "epinephrine"]),
-            ("Naloxone", ["narcan", "naloxone"]),
-            ("Nitroglycerin", ["nitro", "nitroglycerin"]),
-            ("Aspirin", ["aspirin", "asa"]),
-            ("Normal Saline 0.9%", ["normal saline", "saline", "ns", "lactated ringers", "lr", "ringers"]),
-            ("Fentanyl", ["fentanyl", "sublimaze"]),
-            ("Midazolam", ["versed", "midazolam"]),
-            ("Albuterol", ["albuterol", "ventolin"]),
-            ("Amiodarone", ["amiodarone", "amio"]),
-            ("Dextrose 50%", ["d50", "dextrose 50%", "dextrose"]),
-            ("Atropine", ["atropine"]),
-            ("Morphine", ["morphine"]),
-            ("Ketamine", ["ketamine"]),
-            ("Zofran", ["zofran", "ondansetron"]),
-        ]
-
-        # Extract temporal phrases for correlation
-        time_matches = re.findall(r'(\d+\s*(?:mins?|minutes?|secs?|hours?)\s*(?:ago|prior)|just now|on arrival)', text, re.IGNORECASE)
-        default_time_phrase = time_matches[-1] if time_matches else None
-
-        for std_name, aliases in med_targets:
-            alias_pattern = "|".join([re.escape(a) for a in aliases])
-            # Match either:
-            # 1. <dose> <unit>? <alias> e.g. "324 mg aspirin", "0.4 sublingual nitro"
-            # 2. <alias> <dose>? <unit>? e.g. "aspirin 324 mg", "epi 1 mg"
-            pat1 = rf'(\d+(?:\.\d+)?)\s*(mg|mcg|mikes|mic|g|grams|ml|cc|puffs?|sprays?|amps?)?\s*(?:[a-zA-Z]+\s+)?\b({alias_pattern})\b'
-            pat2 = rf'\b({alias_pattern})\b\s*(?:(?:at|of|dose of)\s+)?(\d+(?:\.\d+)?)?\s*(mg|mcg|mikes|mic|g|grams|ml|cc|puffs?|sprays?|amps?)?'
-
-            found = False
-            for m in re.finditer(pat1, text, re.IGNORECASE):
-                dose = m.group(1)
-                unit = m.group(2)
-                raw_term = m.group(0).strip()
-                route = None
-                sub_ctx = text[max(0, m.start() - 25): min(len(text), m.end() + 25)].lower()
-                if "sublingual" in sub_ctx or "sl" in sub_ctx:
-                    route = "Sublingual"
-                elif "iv push" in sub_ctx or "ivp" in sub_ctx:
-                    route = "IV Push"
-                elif "oral" in sub_ctx or "po" in sub_ctx or "chewed" in sub_ctx:
-                    route = "Oral"
-                elif "intranasal" in sub_ctx or " in " in sub_ctx:
-                    route = "Intranasal"
-                elif "im" in sub_ctx or "intramuscular" in sub_ctx:
-                    route = "IM"
-                elif "iv" in sub_ctx:
-                    route = "IV"
-
-                meds_list.append(MedicationEntry(
-                    name=std_name,
-                    raw_term=raw_term,
-                    dose=dose,
-                    unit=unit,
-                    route=route,
-                    relative_time_phrase=default_time_phrase
-                ))
-                found = True
-
-            if not found:
-                for m in re.finditer(pat2, text, re.IGNORECASE):
-                    raw_term = m.group(0).strip()
-                    dose = m.group(2)
-                    unit = m.group(3)
-                    route = None
-                    sub_ctx = text[max(0, m.start() - 25): min(len(text), m.end() + 25)].lower()
-                    if "sublingual" in sub_ctx or "sl" in sub_ctx:
-                        route = "Sublingual"
-                    elif "iv push" in sub_ctx or "ivp" in sub_ctx:
-                        route = "IV Push"
-                    elif "oral" in sub_ctx or "po" in sub_ctx or "chewed" in sub_ctx:
-                        route = "Oral"
-                    elif "intranasal" in sub_ctx or " in " in sub_ctx:
-                        route = "Intranasal"
-                    elif "im" in sub_ctx or "intramuscular" in sub_ctx:
-                        route = "IM"
-                    elif "iv" in sub_ctx:
-                        route = "IV"
-
-                    meds_list.append(MedicationEntry(
-                        name=std_name,
-                        raw_term=raw_term,
-                        dose=dose,
-                        unit=unit,
-                        route=route,
-                        relative_time_phrase=default_time_phrase
-                    ))
-
-        # 4. Procedures
         proc_list: List[ProcedureEntry] = []
-        proc_patterns = [
-            (r'\b(intubated|tubed|et tube|endotracheal intubation)\b', "Endotracheal Intubation"),
-            (r'\b(12-lead|12 lead|ecg|ekg)\b', "12-Lead ECG"),
-            (r'\b(?:started|placed|established)\s+(?:an?\s+)?(?:\d+\s*g(?:auge)?\s+)?iv\b|\biv\s+access\b', "Intravenous Access"),
-            (r'\b(bagged|bvm|bag-valve-mask)\b', "Bag-Valve-Mask Ventilation"),
-            (r'\b(defibrillated|shocked|defib)\b', "Defibrillation"),
-            (r'\b(cpr|chest compressions|lucas)\b', "Cardiopulmonary Resuscitation (CPR)"),
-            (r'\b(c-collar|c-spine|backboard|spinal immobilization)\b', "C-Spine Immobilization"),
-            (r'\b(chest decomp|needle decomp|needle thoracostomy)\b', "Needle Thoracostomy"),
-            (r'\b(cpap|c-pap)\b', "Continuous Positive Airway Pressure (CPAP)"),
-            (r'\b(tourniquet|tq)\b', "Tourniquet Placement")
+
+        for ev in structured.get("events", []):
+            ev_type = ev.get("event_type")
+            if ev_type == "medication_administration":
+                med_info = ev.get("medication") or {}
+                dose_info = ev.get("dose")
+                route_info = ev.get("route")
+                ev_time = ev.get("event_time") or ev.get("relative_time_phrase")
+                reason = ev.get("reason")
+                raw_name = med_info.get("name") or med_info.get("source_text") or "Medication"
+
+                meds_list.append(
+                    MedicationEntry(
+                        name=raw_name,
+                        raw_term=med_info.get("source_text") or raw_name,
+                        dose=str(dose_info["value"]) if dose_info else None,
+                        unit=(dose_info.get("unit") or None) if dose_info else None,
+                        route=route_info.get("value") if route_info else None,
+                        relative_time_phrase=ev_time,
+                        notes=f"Indication: {reason}" if reason else None,
+                        status=ev.get("status", "ADMINISTERED"),
+                        reason=reason,
+                        warnings=list(ev.get("warnings") or []),
+                        review_status=ev.get("review_status", "PENDING"),
+                        source_text=ev.get("source_text"),
+                        source_start=ev.get("source_start"),
+                        source_end=ev.get("source_end"),
+                    )
+                )
+            elif ev_type == "procedure":
+                proc_info = ev.get("procedure") or {}
+                raw_proc = proc_info.get("name") or proc_info.get("source_text") or "Procedure"
+                src_text = ev.get("source_text") or raw_proc
+                site, details = self._extract_procedure_site_and_details(raw_proc, src_text)
+                failed = bool(re.search(r"\b(?:failed|unsuccessful|aborted|unable)\b", src_text, re.IGNORECASE))
+                ev_time = ev.get("event_time") or ev.get("relative_time_phrase")
+
+                proc_list.append(
+                    ProcedureEntry(
+                        name=raw_proc,
+                        raw_term=proc_info.get("source_text") or raw_proc,
+                        site=site,
+                        success=not failed,
+                        relative_time_phrase=ev_time,
+                        details=details,
+                        status=ev.get("status", "PERFORMED"),
+                        confirmation_time=ev.get("confirmation_time"),
+                        confirmation_source_text=ev.get("confirmation_source_text"),
+                        warnings=list(ev.get("warnings") or []),
+                        review_status=ev.get("review_status", "PENDING"),
+                        source_text=src_text,
+                        source_start=ev.get("source_start"),
+                        source_end=ev.get("source_end"),
+                    )
+                )
+
+        observations_list = [
+            ClinicalObservation(
+                observation_id=obs["observation_id"],
+                observation=obs["observation"],
+                status=obs["status"],
+                event_time=obs.get("event_time"),
+                source_text=obs.get("source_text"),
+                observation_source_start=obs.get("observation_source_start"),
+                observation_source_end=obs.get("observation_source_end"),
+                warnings=list(obs.get("warnings") or []),
+                review_status=obs.get("review_status", "PENDING"),
+            )
+            for obs in structured.get("observations", [])
         ]
 
-        for pattern, std_proc in proc_patterns:
-            matches = list(re.finditer(pattern, text, re.IGNORECASE))
-            for m in matches:
-                raw_term = m.group(0).strip()
-                site = None
-                details = None
+        administered_count = sum(1 for m in meds_list if m.status == "ADMINISTERED")
+        non_admin_count = len(meds_list) - administered_count
+        obs_present = [o.observation for o in observations_list if o.status == "PRESENT"]
+        obs_negated = [o.observation for o in observations_list if o.status == "NEGATED"]
 
-                # Extract site specifics if present
-                if "left ac" in text.lower():
-                    site = "Left antecubital fossa"
-                elif "right ac" in text.lower():
-                    site = "Right antecubital fossa"
-                elif "forearm" in text.lower():
-                    site = "Forearm"
-
-                if "intubat" in raw_term.lower() or "tubed" in raw_term.lower():
-                    details = "Airway secured, bilateral chest rise and breath sounds monitored."
-                elif "12-lead" in raw_term.lower() or "ecg" in raw_term.lower():
-                    details = "12-lead ECG obtained and analyzed on scene."
-                elif "iv" in raw_term.lower():
-                    gauge_m = re.search(r'(\d+)\s*g', raw_term, re.IGNORECASE)
-                    details = f"{gauge_m.group(1)} gauge IV catheter established" if gauge_m else "Venous access established"
-
-                proc_list.append(ProcedureEntry(
-                    name=std_proc,
-                    raw_term=raw_term,
-                    site=site,
-                    success=True,
-                    details=details,
-                    relative_time_phrase=default_time_phrase
-                ))
-
-        # Narrative Summary
-        summary = (
-            f"EMS encounter recorded by {demographics.call_sign_or_unit or 'responding crew'}. "
+        narrative_parts = [
+            f"EMS encounter recorded by {demographics.call_sign_or_unit or 'responding crew'}.",
             f"Patient is a {demographics.age or 'adult'}-year-old {demographics.gender or 'patient'} "
-            f"presenting with {demographics.chief_complaint or 'acute symptoms'}. "
-            f"{len(meds_list)} medication(s) administered and {len(proc_list)} procedure(s) completed on scene."
-        )
+            f"presenting with {demographics.chief_complaint or 'acute symptoms'}.",
+            f"{administered_count} medication(s) administered"
+            + (f" ({non_admin_count} withheld/planned/not given)" if non_admin_count else "")
+            + f" and {len(proc_list)} procedure(s) documented on scene.",
+        ]
+        if obs_present:
+            narrative_parts.append(f"Observed findings: {', '.join(obs_present)}.")
+        if obs_negated:
+            narrative_parts.append(f"Pertinent negatives: denied/absent {', '.join(obs_negated)}.")
 
+        record_meta = structured.get("record_metadata") or {}
         return ClinicalExtraction(
             patient=demographics,
             vitals=vitals_list,
             medications=meds_list,
             procedures=proc_list,
-            narrative_summary=summary,
-            flags_or_allergies=["Penicillin allergy noted on medic alert bracelet"] if "penicillin" in text.lower() else []
+            observations=observations_list,
+            narrative_summary=" ".join(narrative_parts),
+            flags_or_allergies=alerts,
+            record_start_time=record_meta.get("record_start_time"),
+            processing_status=structured.get("processing_status", "COMPLETED"),
+            extraction_warnings=list(record_meta.get("warnings") or []),
+            structured_events_json=structured,
         )
 
 
-# Global singleton instance for edge application lifecycle
 edge_ai_instance = EdgeAIEngine()

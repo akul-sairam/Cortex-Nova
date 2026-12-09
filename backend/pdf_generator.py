@@ -181,15 +181,20 @@ def generate_handover_pdf(
     # 2. PATIENT DEMOGRAPHICS & CHIEF COMPLAINT
     # ------------------------------------------------------------------------
     pt = clinical_data.patient
+    transfer_label = pt.transfer_status or "FIELD TRANSFERRED"
     pt_data = [
         [
             Paragraph(f"<b>Age:</b> {pt.age if pt.age else 'Unspecified'}", body_style),
             Paragraph(f"<b>Gender:</b> {pt.gender if pt.gender else 'Unspecified'}", body_style),
             Paragraph(f"<b>Call Sign:</b> {pt.call_sign_or_unit or call_sign}", body_style),
-            Paragraph(f"<b>Status:</b> FIELD TRANSFERRED", table_cell_bold)
+            Paragraph(f"<b>Status:</b> {transfer_label}", table_cell_bold)
         ],
         [
-            Paragraph(f"<b>Chief Complaint / Impression:</b> {pt.chief_complaint or 'Acute emergency on scene'}", body_style),
+            Paragraph(
+                f"<b>Chief Complaint / Impression:</b> {pt.chief_complaint or 'Acute emergency on scene'}"
+                + (f" &nbsp;|&nbsp; <b>Record Start:</b> {clinical_data.record_start_time}" if clinical_data.record_start_time else ""),
+                body_style
+            ),
             "", "", ""
         ]
     ]
@@ -248,30 +253,33 @@ def generate_handover_pdf(
     story.append(Spacer(1, 10))
 
     # ------------------------------------------------------------------------
-    # 4. MEDICATIONS ADMINISTERED
+    # 4. MEDICATIONS ADMINISTERED & STATUS
     # ------------------------------------------------------------------------
-    story.append(Paragraph("MEDICATIONS & FLUIDS ADMINISTERED", section_heading))
+    story.append(Paragraph("MEDICATIONS & FLUIDS", section_heading))
     if clinical_data.medications:
         meds_data = [
             [
                 Paragraph("Clinical Medication", table_cell_bold),
                 Paragraph("Dose & Unit", table_cell_bold),
                 Paragraph("Route", table_cell_bold),
-                Paragraph("Spoken Phrasing", table_cell_bold),
-                Paragraph("Admin Time", table_cell_bold)
+                Paragraph("Status / Indication", table_cell_bold),
+                Paragraph("Time", table_cell_bold)
             ]
         ]
         for m in clinical_data.medications:
-            dose_str = f"{m.dose or ''} {m.unit or ''}".strip() or "Standard"
+            dose_str = f"{m.dose or ''} {m.unit or ''}".strip() or "Unspecified"
             time_display = m.relative_time_phrase or _format_local_time(m.timestamp, "On scene")
+            status_label = (m.status or "ADMINISTERED").replace("_", " ")
+            if m.reason:
+                status_label = f"{status_label}<br/><i>For: {m.reason}</i>"
             meds_data.append([
-                Paragraph(f"<b>{m.name}</b>", table_cell),
+                Paragraph(f"<b>{m.name}</b>" + (f"<br/><i>'{m.raw_term}'</i>" if m.raw_term else ""), table_cell),
                 Paragraph(dose_str, table_cell),
-                Paragraph(m.route or "IV Push", table_cell),
-                Paragraph(f"<i>'{m.raw_term}'</i>" if m.raw_term else "—", table_cell),
+                Paragraph(m.route or "Unspecified", table_cell),
+                Paragraph(status_label, table_cell),
                 Paragraph(time_display, table_cell)
             ])
-        m_table = Table(meds_data, colWidths=[150, 90, 100, 110, 90])
+        m_table = Table(meds_data, colWidths=[145, 80, 95, 130, 90])
         m_table.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
             ('BOX', (0, 0), (-1, -1), 1, BORDER_COLOR),
@@ -281,7 +289,7 @@ def generate_handover_pdf(
         ]))
         story.append(m_table)
     else:
-        story.append(Paragraph("<i>No medications administered during this recording.</i>", meta_style))
+        story.append(Paragraph("<i>No medications documented during this recording.</i>", meta_style))
     story.append(Spacer(1, 10))
 
     # ------------------------------------------------------------------------
@@ -299,8 +307,10 @@ def generate_handover_pdf(
             ]
         ]
         for p in clinical_data.procedures:
-            status_text = "SUCCESSFUL" if p.success else "ATTEMPTED"
+            status_text = (p.status or ("PERFORMED" if p.success else "ATTEMPTED")).replace("_", " ")
             time_display = p.relative_time_phrase or _format_local_time(p.timestamp, "Scene")
+            if p.confirmation_time:
+                time_display = f"{time_display}<br/><i>Conf: {p.confirmation_time}</i>"
             procs_data.append([
                 Paragraph(f"<b>{p.name}</b>", table_cell),
                 Paragraph(p.site or "Unspecified site", table_cell),
@@ -320,6 +330,35 @@ def generate_handover_pdf(
     else:
         story.append(Paragraph("<i>No invasive procedures recorded.</i>", meta_style))
     story.append(Spacer(1, 10))
+
+    # ------------------------------------------------------------------------
+    # 5b. CLINICAL OBSERVATIONS (PRESENT / NEGATED / UNCERTAIN)
+    # ------------------------------------------------------------------------
+    if getattr(clinical_data, "observations", None):
+        story.append(Paragraph("CLINICAL OBSERVATIONS & SYMPTOMS", section_heading))
+        obs_data = [
+            [
+                Paragraph("Observation", table_cell_bold),
+                Paragraph("Polarity / Status", table_cell_bold),
+                Paragraph("Time", table_cell_bold),
+            ]
+        ]
+        for obs in clinical_data.observations:
+            obs_data.append([
+                Paragraph(f"<b>{obs.observation}</b>", table_cell),
+                Paragraph(obs.status, table_cell_bold),
+                Paragraph(obs.event_time or "Scene", table_cell),
+            ])
+        o_table = Table(obs_data, colWidths=[280, 140, 120])
+        o_table.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
+            ('BOX', (0, 0), (-1, -1), 1, BORDER_COLOR),
+            ('INNERGRID', (0, 0), (-1, -1), 0.5, BORDER_COLOR),
+            ('TOPPADDING', (0, 0), (-1, -1), 4),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ]))
+        story.append(o_table)
+        story.append(Spacer(1, 10))
 
     # ------------------------------------------------------------------------
     # 6. CLINICAL NARRATIVE & ALERTS

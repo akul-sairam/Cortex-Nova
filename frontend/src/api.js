@@ -1,30 +1,24 @@
 /**
- * api.js - Client HTTP abstraction layer for Edge EMS AI Backend
+ * api.js - Client HTTP abstraction layer for MedicScribe EMS Offline Edge Backend
  */
 
 const API_BASE = '/api';
 
-/**
- * Fetch edge system health and telemetry
- */
 export async function fetchHealth() {
   const res = await fetch(`${API_BASE}/health`);
   if (!res.ok) throw new Error(`Health check failed: ${res.statusText}`);
   return await res.json();
 }
 
-/**
- * Process typed paramedic clinical notes end-to-end
- */
 export async function processClinicalText(text, encounterId = null, callSign = 'Medic 1') {
   const res = await fetch(`${API_BASE}/process-text`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       text,
-      encounter_id: encounterId,
-      call_sign: callSign
-    })
+      encounter_id: encounterId?.trim() || null,
+      call_sign: callSign?.trim() || 'Medic 1',
+    }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -33,18 +27,15 @@ export async function processClinicalText(text, encounterId = null, callSign = '
   return await res.json();
 }
 
-/**
- * Process recorded audio blob end-to-end (ASR -> SLM -> Normalizer -> Ledger)
- */
 export async function processClinicalAudio(audioBlob, encounterId = null, callSign = 'Medic 1') {
   const formData = new FormData();
   formData.append('file', audioBlob, 'ems_audio.webm');
-  if (encounterId) formData.append('encounter_id', encounterId);
-  if (callSign) formData.append('call_sign', callSign);
+  if (encounterId?.trim()) formData.append('encounter_id', encounterId.trim());
+  if (callSign?.trim()) formData.append('call_sign', callSign.trim());
 
   const res = await fetch(`${API_BASE}/process-audio`, {
     method: 'POST',
-    body: formData
+    body: formData,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -53,34 +44,50 @@ export async function processClinicalAudio(audioBlob, encounterId = null, callSi
   return await res.json();
 }
 
+function triggerBlobDownload(blob, filename) {
+  const pdfBlob = new Blob([blob], { type: 'application/pdf' });
+  const downloadUrl = window.URL.createObjectURL(pdfBlob);
+  const a = document.createElement('a');
+  a.style.display = 'none';
+  a.href = downloadUrl;
+  a.download = filename;
+  a.target = '_blank';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    try {
+      window.URL.revokeObjectURL(downloadUrl);
+      a.remove();
+    } catch {
+      // Ignore cleanup race
+    }
+  }, 30000);
+}
+
 /**
- * Generate and download tamper-evident clinical handover PDF
+ * Resilient handover PDF download:
+ * 1. Tries GET /api/download-pdf/{encounter_id} and verifies application/pdf
+ * 2. Falls back automatically to POST /api/generate-pdf if 404 or missing
  */
 export async function downloadHandoverPDF(clinicalData, auditBlock, encounterId, callSign = 'Medic 1') {
   const encId = encounterId || auditBlock?.encounter_id;
   const blockIdx = auditBlock?.index ?? '0';
   const defaultFilename = `handover_${encId || 'incident'}_block_${blockIdx}.pdf`;
 
-  // Strategy 1: Native browser download via direct GET link (zero blob revocation risk)
   if (encId) {
     try {
-      const downloadLink = document.createElement('a');
-      downloadLink.style.display = 'none';
-      downloadLink.href = `${API_BASE}/download-pdf/${encodeURIComponent(encId)}`;
-      downloadLink.setAttribute('download', defaultFilename);
-      downloadLink.setAttribute('target', '_blank');
-      document.body.appendChild(downloadLink);
-      downloadLink.click();
-      setTimeout(() => {
-        try { downloadLink.remove(); } catch (e) {}
-      }, 2000);
-      return { success: true, method: 'direct_get' };
+      const getRes = await fetch(`${API_BASE}/download-pdf/${encodeURIComponent(encId)}`);
+      const ctype = (getRes.headers.get('content-type') || '').toLowerCase();
+      if (getRes.ok && ctype.includes('application/pdf')) {
+        const blob = await getRes.blob();
+        triggerBlobDownload(blob, defaultFilename);
+        return { success: true, method: 'direct_get' };
+      }
     } catch (e) {
-      console.warn("Direct GET download failed, falling back to POST blob:", e);
+      console.warn('Direct GET PDF download failed, falling back to POST:', e);
     }
   }
 
-  // Strategy 2: Robust in-memory POST blob download with delayed URL revocation
   const res = await fetch(`${API_BASE}/generate-pdf`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -88,57 +95,31 @@ export async function downloadHandoverPDF(clinicalData, auditBlock, encounterId,
       clinical_data: clinicalData,
       audit_block: auditBlock,
       encounter_id: encId,
-      call_sign: callSign
-    })
+      call_sign: callSign,
+    }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || 'Failed to generate PDF.');
   }
-  
+
   const blob = await res.blob();
-  const pdfBlob = new Blob([blob], { type: 'application/pdf' });
-  const downloadUrl = window.URL.createObjectURL(pdfBlob);
-  const a = document.createElement('a');
-  a.style.display = 'none';
-  a.href = downloadUrl;
-  a.download = defaultFilename;
-  a.target = '_blank';
-  document.body.appendChild(a);
-  a.click();
-
-  // Allow 30 seconds for browser download manager to finish streaming before revoking
-  setTimeout(() => {
-    try {
-      window.URL.revokeObjectURL(downloadUrl);
-      a.remove();
-    } catch (e) {}
-  }, 30000);
-
+  triggerBlobDownload(blob, defaultFilename);
   return { success: true, method: 'post_blob' };
 }
 
-/**
- * Fetch local cryptographic ledger history
- */
-export async function fetchLedger(limit = 20) {
+export async function fetchLedger(limit = 30) {
   const res = await fetch(`${API_BASE}/ledger?limit=${limit}`);
   if (!res.ok) throw new Error('Failed to fetch audit ledger.');
   return await res.json();
 }
 
-/**
- * Fetch structured patient history records for triage nurses
- */
 export async function fetchPatientHistory(limit = 100) {
   const res = await fetch(`${API_BASE}/patient-history?limit=${limit}`);
   if (!res.ok) throw new Error('Failed to fetch patient history.');
   return await res.json();
 }
 
-/**
- * Run full cryptographic integrity verification on the SHA-256 chain
- */
 export async function verifyLedgerChain() {
   const res = await fetch(`${API_BASE}/ledger/verify`);
   if (!res.ok) throw new Error('Ledger verification failed.');

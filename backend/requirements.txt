@@ -4,16 +4,28 @@ uvicorn>=0.29.0
 pydantic>=2.6.0
 python-multipart>=0.0.9
 
-# Edge Speech-to-Text with INT8 Quantization and Silero VAD
+# Edge Speech-to-Text (`stt_engine`: INT8 faster-whisper + Silero VAD ONNX + In-memory PyAV decode)
 faster-whisper>=1.0.0
+onnxruntime>=1.17.0
+numpy>=1.24.0
+av>=12.0.0
+huggingface_hub>=0.23.0
 
-# Edge SLM Inference with GBNF Constrained Grammar Sampling (CPU optimized)
-# For CPU prebuilt wheels: pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
-llama-cpp-python>=0.2.70
+# Optional Biomedical NER for Field-to-Record Text-to-JSON (`use_ner=True`)
+# transformers>=4.40,<5.0
+# torch>=2.2,<3.0
+# safetensors>=0.4,<1.0
 
-# Tamper-Evident Medical Handover PDF Builder (Python 3.9+ compatible)
-reportlab<4.0.0
+# Optional Local GGUF SLM Inference with GBNF Constrained Grammar Sampling
+# llama-cpp-python>=0.2.70
+
+# Tamper-Evident Medical Handover PDF Builder
+reportlab>=4.0.0
 
 # Utility & Audio Handling
 soundfile>=0.12.1
 requests>=2.31.0
+
+# Testing
+pytest>=8.0.0
+httpx>=0.27.0

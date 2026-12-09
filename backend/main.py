@@ -1,30 +1,24 @@
 """
-main.py - FastAPI Offline Edge Entrypoint for Voice-to-Structured EMS Note Generator
+main.py - FastAPI Offline Edge Entrypoint for MedicScribe EMS
 
 EDGE COMPUTING ARCHITECTURE & ASYNC DESIGN:
 1. Pure Offline Operation:
-   - Zero outbound requests to cloud LLM or ASR providers (No OpenAI, AWS, or GCP calls).
-   - Designed to run on ruggedized edge laptops, field ambulances, and air medical tablets.
+   - Zero outbound requests to cloud LLM or ASR providers.
+   - Runs `stt_engine` (Silero VAD ONNX + faster-whisper INT8 + ITN) and
+     Field-to-Record Text-to-JSON (`nlp`) locally on CPU.
 
 2. Async I/O with asyncio.to_thread():
-   - FastAPI routes are declared as `async def`. Heavy CPU-intensive AI inference
-     (faster-whisper CTranslate2 decoding, llama-cpp-python GBNF sampling, ReportLab PDF rendering)
-     is dispatched to worker threads via `asyncio.to_thread()`.
-   - This ensures the FastAPI event loop is never blocked, keeping the UI snappy and responsive
-     even while multi-second acoustic transcription is underway.
+   - CPU-intensive ASR inference, clinical extraction, and ReportLab PDF generation
+     execute in worker threads so the FastAPI event loop remains responsive.
 
 3. Zero-Copy In-Memory Audio Routing:
-   - Reads raw audio bytes asynchronously via `await file.read()` into RAM.
-   - Passes the byte array directly to the ASR engine in memory via io.BytesIO,
-     completely avoiding disk I/O latency and preserving tablet flash NAND endurance.
+   - Reads raw browser (WebM/Ogg) and Android (WAV/M4A/MP4/3GP) audio bytes into RAM
+     and decodes directly via io.BytesIO without temp files.
 
 4. Cryptographic Non-Repudiation:
-   - Every processed encounter is immediately hashed (SHA-256) and chained into the
-     tamper-evident local SQLite ledger before returning the response.
+   - Every encounter is SHA-256 hashed and chained into the local SQLite audit ledger.
 """
 
-import os
-import io
 import time
 import uuid
 import asyncio
@@ -32,14 +26,11 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
 
 from pydantic import BaseModel
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Response, status
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
 
-# Project modules
 from schemas import (
     ClinicalExtraction,
-    FHIRLiteBundle,
     AuditBlock,
     LedgerVerificationResult,
     ProcessNoteRequest,
@@ -52,14 +43,12 @@ from ledger import ledger_instance
 from pdf_generator import generate_handover_pdf
 
 
-# Initialize FastAPI Application
 app = FastAPI(
-    title="Edge EMS Voice-to-Structured Clinical Note Generator",
-    description="Offline Edge AI for Voice Transcriptions, FHIR-lite Bundles, and Cryptographic Handover Sheets",
-    version="1.0.0"
+    title="MedicScribe EMS • Offline Edge Clinical Scribe",
+    description="Offline Edge AI for stt-engine Voice Transcriptions, Field-to-Record Clinical JSON, FHIR-lite Bundles, and SHA-256 Handover Sheets",
+    version="2.0.0"
 )
 
-# Enable Cross-Origin Resource Sharing (CORS) for local React / Vite frontend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -70,76 +59,146 @@ app.add_middleware(
 
 
 # ============================================================================
-# 1. HEALTH & SYSTEM METRICS
+# SHARED PIPELINE FINALIZER
+# ============================================================================
+
+async def _run_text_to_record_pipeline(
+    *,
+    transcript: str,
+    encounter_id: Optional[str],
+    call_sign: Optional[str],
+    start_total: float,
+    asr_time_ms: Optional[float] = None,
+    asr_meta: Optional[Dict[str, Any]] = None,
+) -> ProcessNoteResponse:
+    """Shared extraction, normalization, FHIR synthesis, and SHA-256 ledger chaining."""
+    enc_id = encounter_id or f"EMS-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+    resolved_unit = call_sign or "Medic 1"
+
+    t_slm = time.perf_counter()
+    raw_extraction, slm_meta = await asyncio.to_thread(
+        edge_ai_instance.extract_clinical_data,
+        transcript=transcript,
+    )
+    slm_time_ms = (time.perf_counter() - t_slm) * 1000.0
+
+    raw_extraction.patient.incident_id = enc_id
+    if not raw_extraction.patient.call_sign_or_unit or call_sign:
+        raw_extraction.patient.call_sign_or_unit = resolved_unit
+
+    normalized_clinical = normalize_clinical_data(raw_extraction)
+    fhir_bundle = convert_to_fhir_bundle(normalized_clinical, encounter_id=enc_id)
+
+    ledger_payload = {
+        "encounter_id": enc_id,
+        "transcript": transcript,
+        "clinical_data": normalized_clinical.model_dump(),
+        "fhir_bundle_id": fhir_bundle.id,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    audit_block = await asyncio.to_thread(
+        ledger_instance.append_record,
+        encounter_id=enc_id,
+        clinical_payload=ledger_payload,
+    )
+
+    total_elapsed_ms = (time.perf_counter() - start_total) * 1000.0
+    edge_metrics: Dict[str, Any] = {
+        "slm_duration_ms": round(slm_time_ms, 1),
+        "slm_engine": slm_meta.get("engine", "field-to-record-nlp"),
+        "text_to_json_engine": slm_meta.get("engine", "field-to-record-nlp"),
+        "grammar_constrained": slm_meta.get("grammar_constrained", False),
+        "events_extracted": slm_meta.get("events_extracted", 0),
+        "observations_extracted": slm_meta.get("observations_extracted", 0),
+    }
+    if asr_meta is not None:
+        edge_metrics.update({
+            "asr_duration_ms": round(asr_time_ms or 0.0, 1),
+            "asr_engine": asr_meta.get("engine", "stt-engine"),
+            "asr_model": asr_meta.get("model", edge_ai_instance.whisper_model_size),
+            "vad_filtered": asr_meta.get("vad_filtered", False),
+            "vad_backend": asr_meta.get("vad_backend", "silero"),
+            "container_format": asr_meta.get("container_format", "unknown"),
+        })
+
+    return ProcessNoteResponse(
+        success=True,
+        encounter_id=enc_id,
+        transcript=transcript,
+        clinical_data=normalized_clinical,
+        fhir_bundle=fhir_bundle,
+        audit_block=audit_block,
+        processing_time_ms=round(total_elapsed_ms, 1),
+        edge_metrics=edge_metrics,
+    )
+
+
+# ============================================================================
+# 1. HEALTH & SYSTEM TELEMETRY
 # ============================================================================
 
 @app.get("/api/health", tags=["System"])
 async def get_health_status() -> Dict[str, Any]:
     """
-    Returns edge system health, available hardware threads, and engine status.
+    Returns edge system health, ASR/Text-to-JSON readiness, hardware threads,
+    and cryptographic ledger block height.
     """
     latest_block = ledger_instance.get_latest_block()
+    telemetry = edge_ai_instance.get_health_telemetry()
     return {
         "status": "online",
         "mode": "offline-edge",
-        "cpu_threads": edge_ai_instance.cpu_threads,
-        "whisper_model": edge_ai_instance.whisper_model_size,
-        "whisper_compute_type": edge_ai_instance.whisper_compute_type,
-        "llm_configured": edge_ai_instance.llm_model_path is not None or os.path.exists(
-            os.path.join(os.path.dirname(__file__), "..", "models")
-        ),
+        **telemetry,
         "ledger_block_height": latest_block.index if latest_block else 0,
         "latest_block_hash": latest_block.block_hash if latest_block else "GENESIS",
-        "timestamp": datetime.now(timezone.utc).isoformat()
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 
 # ============================================================================
-# 2. AUDIO INGESTION & SPEECH-TO-TEXT (ASR)
+# 2. AUDIO INGESTION & SPEECH-TO-TEXT (stt_engine ASR)
 # ============================================================================
 
 @app.post("/api/transcribe", response_model=TranscribeResponse, tags=["Audio"])
 async def transcribe_audio(
-    file: UploadFile = File(..., description="16kHz mono audio file (WAV or WebM)")
+    file: UploadFile = File(..., description="Audio recording (WebM, Ogg, WAV PCM, M4A, MP4, 3GP)"),
+    language: str = Form("en"),
 ) -> TranscribeResponse:
     """
-    EDGE OPTIMIZATION: Zero-Copy In-Memory Audio Transcription
-    - Ingests audio directly into RAM without saving to physical disk.
-    - Runs faster-whisper INT8 inference in a background thread to prevent blocking event loop.
+    Zero-copy in-memory audio transcription via stt_engine (PyAV/wave -> Silero VAD ONNX ->
+    faster-whisper INT8 -> ITN time/number normalization).
     """
     t0 = time.perf_counter()
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty audio file provided.")
 
     try:
-        # Zero-copy async read into RAM buffer
-        audio_bytes = await file.read()
-        if not audio_bytes:
-            raise HTTPException(status_code=400, detail="Empty audio file provided.")
-
-        # Dispatch CPU-bound ASR to thread pool
         transcript, metadata = await asyncio.to_thread(
             edge_ai_instance.transcribe_audio_stream,
-            audio_bytes=audio_bytes
+            audio_bytes=audio_bytes,
+            language=language,
+            filename=file.filename,
         )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=f"Invalid audio stream: {err}") from err
+    except Exception as err:
+        raise HTTPException(status_code=500, detail=f"Speech transcription failed: {err}") from err
 
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-
-        return TranscribeResponse(
-            success=True,
-            transcript=transcript,
-            language=metadata.get("detected_language", "en"),
-            duration_seconds=metadata.get("duration_seconds", 0.0),
-            processing_time_ms=round(elapsed_ms, 1)
-        )
-
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Speech transcription failed: {str(e)}"
-        )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return TranscribeResponse(
+        success=True,
+        transcript=transcript,
+        language=metadata.get("detected_language", language),
+        duration_seconds=metadata.get("duration_seconds", 0.0),
+        segments=metadata.get("segments", []),
+        processing_time_ms=round(elapsed_ms, 1),
+        metadata=metadata,
+    )
 
 
 # ============================================================================
-# 3. CLINICAL EXTRACTION & NORMALIZATION (SLM)
+# 3. CLINICAL EXTRACTION & NORMALIZATION (Field-to-Record Text-to-JSON)
 # ============================================================================
 
 @app.post("/api/extract", response_model=ClinicalExtraction, tags=["Extraction"])
@@ -147,21 +206,22 @@ async def extract_clinical_info(
     request: ProcessNoteRequest
 ) -> ClinicalExtraction:
     """
-    Extracts structured EMS clinical entities from text and applies
-    slang normalizations and relative timestamp resolutions.
+    Extracts structured EMS clinical entities, negation/status tags, observations,
+    and vitals from text and applies clinical slang/timestamp normalization.
     """
     if not request.text.strip():
         raise HTTPException(status_code=400, detail="Text cannot be empty.")
 
-    # Execute SLM extraction in worker thread
     raw_extraction, _ = await asyncio.to_thread(
         edge_ai_instance.extract_clinical_data,
-        transcript=request.text
+        transcript=request.text,
     )
+    if request.encounter_id:
+        raw_extraction.patient.incident_id = request.encounter_id
+    if request.call_sign:
+        raw_extraction.patient.call_sign_or_unit = request.call_sign
 
-    # Apply deterministic clinical slang and temporal normalizations
-    normalized = normalize_clinical_data(raw_extraction)
-    return normalized
+    return normalize_clinical_data(raw_extraction)
 
 
 # ============================================================================
@@ -172,79 +232,45 @@ async def extract_clinical_info(
 async def process_audio_pipeline(
     file: UploadFile = File(...),
     encounter_id: Optional[str] = Form(None),
-    call_sign: Optional[str] = Form("Medic 1")
+    call_sign: Optional[str] = Form("Medic 1"),
 ) -> ProcessNoteResponse:
     """
-    COMPLETE EDGE PIPELINE:
-    1. Zero-copy RAM audio ingestion -> faster-whisper INT8 with Silero VAD
-    2. Constrained SLM extraction (GBNF / deterministic NER)
-    3. Normalization of EMS slang ('epi', 'mikes', 'wide open') & temporal resolution
-    4. Canonical HL7 FHIR-lite Bundle generation
+    Complete Edge Pipeline for Voice Dictation:
+    1. In-memory decoding (WebM/Ogg/WAV/M4A/3GP/MP4) -> Silero VAD -> faster-whisper INT8 + ITN
+    2. Field-to-Record Text-to-JSON extraction (+ optional GBNF SLM)
+    3. EMS slang & relative time normalization
+    4. HL7 FHIR-lite Bundle generation
     5. SHA-256 Cryptographic Audit Ledger chaining
     """
     start_total = time.perf_counter()
-    enc_id = encounter_id or f"EMS-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
-
-    # Step 1: Read audio into RAM
     audio_bytes = await file.read()
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Empty audio payload received.")
 
-    # Step 2: Local ASR in thread pool
     t_asr = time.perf_counter()
-    transcript, asr_meta = await asyncio.to_thread(
-        edge_ai_instance.transcribe_audio_stream,
-        audio_bytes=audio_bytes
-    )
-    asr_time_ms = (time.perf_counter() - t_asr) * 1000
+    try:
+        transcript, asr_meta = await asyncio.to_thread(
+            edge_ai_instance.transcribe_audio_stream,
+            audio_bytes=audio_bytes,
+            filename=file.filename,
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=f"Unsupported or corrupted audio payload: {err}") from err
 
-    # Step 3: Information Extraction
-    t_slm = time.perf_counter()
-    raw_extraction, slm_meta = await asyncio.to_thread(
-        edge_ai_instance.extract_clinical_data,
-        transcript=transcript
-    )
-    slm_time_ms = (time.perf_counter() - t_slm) * 1000
+    asr_time_ms = (time.perf_counter() - t_asr) * 1000.0
+    if not transcript.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="No intelligible speech detected in audio recording. Please speak clearly or enter typed notes."
+        )
 
-    # Step 4: Slang & Time Normalization
-    raw_extraction.patient.incident_id = enc_id
-    raw_extraction.patient.call_sign_or_unit = call_sign
-    normalized_clinical = normalize_clinical_data(raw_extraction)
-
-    # Step 5: Convert to FHIR-lite Bundle
-    fhir_bundle = convert_to_fhir_bundle(normalized_clinical, encounter_id=enc_id)
-
-    # Step 6: Immutable Cryptographic Ledger Chaining
-    ledger_payload = {
-        "encounter_id": enc_id,
-        "transcript": transcript,
-        "clinical_data": normalized_clinical.model_dump(),
-        "fhir_bundle_id": fhir_bundle.id,
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
-    audit_block = await asyncio.to_thread(
-        ledger_instance.append_record,
-        encounter_id=enc_id,
-        clinical_payload=ledger_payload
-    )
-
-    total_elapsed_ms = (time.perf_counter() - start_total) * 1000
-
-    return ProcessNoteResponse(
-        success=True,
-        encounter_id=enc_id,
+    return await _run_text_to_record_pipeline(
         transcript=transcript,
-        clinical_data=normalized_clinical,
-        fhir_bundle=fhir_bundle,
-        audit_block=audit_block,
-        processing_time_ms=round(total_elapsed_ms, 1),
-        edge_metrics={
-            "asr_duration_ms": round(asr_time_ms, 1),
-            "slm_duration_ms": round(slm_time_ms, 1),
-            "asr_engine": asr_meta.get("engine", "faster-whisper"),
-            "slm_engine": slm_meta.get("engine", "qwen2.5-gbnf"),
-            "grammar_constrained": slm_meta.get("grammar_constrained", False)
-        }
+        encounter_id=encounter_id,
+        call_sign=call_sign,
+        start_total=start_total,
+        asr_time_ms=asr_time_ms,
+        asr_meta=asr_meta,
     )
 
 
@@ -257,60 +283,18 @@ async def process_text_pipeline(
     request: ProcessNoteRequest
 ) -> ProcessNoteResponse:
     """
-    Processes typed EMS narrative notes through SLM, normalizer, FHIR-lite,
-    and the cryptographic ledger.
+    Processes typed EMS narrative notes through Field-to-Record Text-to-JSON,
+    EMS normalizer, FHIR-lite bundler, and SHA-256 cryptographic ledger.
     """
     start_total = time.perf_counter()
-    enc_id = request.encounter_id or f"EMS-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
-
     if not request.text.strip():
         raise HTTPException(status_code=400, detail="Clinical note text cannot be empty.")
 
-    # Step 1: SLM Extraction
-    t_slm = time.perf_counter()
-    raw_extraction, slm_meta = await asyncio.to_thread(
-        edge_ai_instance.extract_clinical_data,
-        transcript=request.text
-    )
-    slm_time_ms = (time.perf_counter() - t_slm) * 1000
-
-    # Step 2: Slang & Time Normalization
-    raw_extraction.patient.incident_id = enc_id
-    raw_extraction.patient.call_sign_or_unit = request.call_sign
-    normalized_clinical = normalize_clinical_data(raw_extraction)
-
-    # Step 3: FHIR-lite Bundle Synthesis
-    fhir_bundle = convert_to_fhir_bundle(normalized_clinical, encounter_id=enc_id)
-
-    # Step 4: Cryptographic Ledger Chaining
-    ledger_payload = {
-        "encounter_id": enc_id,
-        "transcript": request.text,
-        "clinical_data": normalized_clinical.model_dump(),
-        "fhir_bundle_id": fhir_bundle.id,
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
-    audit_block = await asyncio.to_thread(
-        ledger_instance.append_record,
-        encounter_id=enc_id,
-        clinical_payload=ledger_payload
-    )
-
-    total_elapsed_ms = (time.perf_counter() - start_total) * 1000
-
-    return ProcessNoteResponse(
-        success=True,
-        encounter_id=enc_id,
+    return await _run_text_to_record_pipeline(
         transcript=request.text,
-        clinical_data=normalized_clinical,
-        fhir_bundle=fhir_bundle,
-        audit_block=audit_block,
-        processing_time_ms=round(total_elapsed_ms, 1),
-        edge_metrics={
-            "slm_duration_ms": round(slm_time_ms, 1),
-            "slm_engine": slm_meta.get("engine", "qwen2.5-gbnf"),
-            "grammar_constrained": slm_meta.get("grammar_constrained", False)
-        }
+        encounter_id=request.encounter_id,
+        call_sign=request.call_sign,
+        start_total=start_total,
     )
 
 
@@ -324,25 +308,19 @@ class GeneratePDFRequest(BaseModel):
     encounter_id: str
     call_sign: Optional[str] = "Medic 1"
 
+
 @app.post("/api/generate-pdf", tags=["PDF"])
-async def generate_pdf_endpoint(
-    req: GeneratePDFRequest
-) -> Response:
-    """
-    Renders a tamper-evident clinical handover PDF in-memory.
-    Streams binary PDF directly to the client with the SHA-256 seal stamped.
-    """
+async def generate_pdf_endpoint(req: GeneratePDFRequest) -> Response:
+    """Renders a tamper-evident clinical handover PDF in-memory with SHA-256 seal."""
     try:
         pdf_bytes = await asyncio.to_thread(
             generate_handover_pdf,
             clinical_data=req.clinical_data,
             audit_block=req.audit_block,
             encounter_id=req.encounter_id,
-            call_sign=req.call_sign
+            call_sign=req.call_sign,
         )
-
         filename = f"handover_{req.encounter_id}_{req.audit_block.index}.pdf"
-
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
@@ -351,8 +329,8 @@ async def generate_pdf_endpoint(
                 "Content-Length": str(len(pdf_bytes)),
                 "Access-Control-Expose-Headers": "Content-Disposition, X-Audit-Block-Index, X-Block-Hash",
                 "X-Audit-Block-Index": str(req.audit_block.index),
-                "X-Block-Hash": req.audit_block.block_hash
-            }
+                "X-Block-Hash": req.audit_block.block_hash,
+            },
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"PDF generation failed: {str(e)}")
@@ -360,10 +338,7 @@ async def generate_pdf_endpoint(
 
 @app.get("/api/download-pdf/{encounter_id}", tags=["PDF"])
 async def download_pdf_by_encounter(encounter_id: str) -> Response:
-    """
-    Direct GET download for handover PDF by encounter ID.
-    Enables native browser downloads, direct links, and preview without memory blob issues.
-    """
+    """Direct GET download for handover PDF by encounter ID."""
     block = ledger_instance.get_block_by_encounter_id(encounter_id)
     if not block:
         raise HTTPException(status_code=404, detail=f"No record found for encounter: {encounter_id}")
@@ -378,11 +353,9 @@ async def download_pdf_by_encounter(encounter_id: str) -> Response:
             clinical_data=clinical_data,
             audit_block=block,
             encounter_id=encounter_id,
-            call_sign=call_sign
+            call_sign=call_sign,
         )
-
         filename = f"handover_{encounter_id}_{block.index}.pdf"
-
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
@@ -391,15 +364,15 @@ async def download_pdf_by_encounter(encounter_id: str) -> Response:
                 "Content-Length": str(len(pdf_bytes)),
                 "Access-Control-Expose-Headers": "Content-Disposition, X-Audit-Block-Index, X-Block-Hash",
                 "X-Audit-Block-Index": str(block.index),
-                "X-Block-Hash": block.block_hash
-            }
+                "X-Block-Hash": block.block_hash,
+            },
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"PDF compilation failed: {str(e)}")
 
 
 # ============================================================================
-# 7. PATIENT HISTORY & MULTI-PATIENT RETRIEVAL (FOR EMERGENCY NURSES)
+# 7. PATIENT HISTORY & MULTI-PATIENT RETRIEVAL
 # ============================================================================
 
 class PatientHistorySummary(BaseModel):
@@ -412,23 +385,23 @@ class PatientHistorySummary(BaseModel):
     medications: List[str] = []
     procedures_count: int = 0
     procedures: List[str] = []
+    observations_count: int = 0
+    alerts_count: int = 0
     narrative_summary: Optional[str] = None
+    transcript: Optional[str] = None
+    fhir_bundle_id: Optional[str] = None
     download_url: str
     clinical_data: Dict[str, Any]
     audit_block: Dict[str, Any]
 
+
 @app.get("/api/patient-history", response_model=List[PatientHistorySummary], tags=["History"])
 async def get_patient_history(limit: int = 100) -> List[PatientHistorySummary]:
-    """
-    Returns structured patient history records tailored for triage nurses and paramedics
-    managing multiple patients in emergency situations.
-    Enables retrieving past patient handover notes and exporting/downloading their PDFs.
-    """
+    """Returns structured patient history records tailored for triage nurses and paramedics."""
     blocks = await asyncio.to_thread(ledger_instance.get_history, limit=limit)
     summaries = []
 
     for block in blocks:
-        # Skip Genesis block
         if block.index == 0 or block.encounter_id == "GENESIS":
             continue
 
@@ -438,11 +411,12 @@ async def get_patient_history(limit: int = 100) -> List[PatientHistorySummary]:
         vitals = clinical_data.get("vitals", [])
         medications = clinical_data.get("medications", [])
         procedures = clinical_data.get("procedures", [])
+        observations = clinical_data.get("observations", [])
+        alerts = clinical_data.get("flags_or_allergies", [])
         narrative = clinical_data.get("narrative_summary")
 
-        # Format quick vitals snippet
         vitals_snippet = None
-        if vitals and len(vitals) > 0:
+        if vitals:
             v0 = vitals[0]
             parts = []
             if v0.get("bp_systolic") and v0.get("bp_diastolic"):
@@ -454,21 +428,27 @@ async def get_patient_history(limit: int = 100) -> List[PatientHistorySummary]:
             if parts:
                 vitals_snippet = " • ".join(parts)
 
-        summaries.append(PatientHistorySummary(
-            encounter_id=block.encounter_id,
-            block_index=block.index,
-            timestamp=block.timestamp,
-            patient=patient,
-            vitals_summary=vitals_snippet,
-            medications_count=len(medications),
-            medications=[m.get("name", "Unknown") for m in medications if m.get("name")],
-            procedures_count=len(procedures),
-            procedures=[p.get("name", "Unknown") for p in procedures if p.get("name")],
-            narrative_summary=narrative,
-            download_url=f"/api/download-pdf/{block.encounter_id}",
-            clinical_data=clinical_data,
-            audit_block=block.model_dump()
-        ))
+        summaries.append(
+            PatientHistorySummary(
+                encounter_id=block.encounter_id,
+                block_index=block.index,
+                timestamp=block.timestamp,
+                patient=patient,
+                vitals_summary=vitals_snippet,
+                medications_count=len(medications),
+                medications=[m.get("name", "Unknown") for m in medications if m.get("name")],
+                procedures_count=len(procedures),
+                procedures=[p.get("name", "Unknown") for p in procedures if p.get("name")],
+                observations_count=len(observations),
+                alerts_count=len(alerts),
+                narrative_summary=narrative,
+                transcript=payload.get("transcript"),
+                fhir_bundle_id=payload.get("fhir_bundle_id"),
+                download_url=f"/api/download-pdf/{block.encounter_id}",
+                clinical_data=clinical_data,
+                audit_block=block.model_dump(),
+            )
+        )
 
     return summaries
 
@@ -479,24 +459,16 @@ async def get_patient_history(limit: int = 100) -> List[PatientHistorySummary]:
 
 @app.get("/api/ledger", response_model=List[AuditBlock], tags=["Ledger"])
 async def get_ledger_history(limit: int = 50) -> List[AuditBlock]:
-    """
-    Retrieves the sequential blocks from the local cryptographic audit ledger.
-    """
-    blocks = await asyncio.to_thread(ledger_instance.get_history, limit=limit)
-    return blocks
+    """Retrieves sequential blocks from the local cryptographic audit ledger."""
+    return await asyncio.to_thread(ledger_instance.get_history, limit=limit)
 
 
 @app.get("/api/ledger/verify", response_model=LedgerVerificationResult, tags=["Ledger"])
 async def verify_ledger_chain() -> LedgerVerificationResult:
-    """
-    Audits the cryptographic SHA-256 chain from Block #0 to the tip.
-    Validates mathematical continuity, payload integrity, and header seals.
-    """
-    result = await asyncio.to_thread(ledger_instance.verify_integrity)
-    return result
+    """Audits the cryptographic SHA-256 chain from Block #0 to the tip."""
+    return await asyncio.to_thread(ledger_instance.verify_integrity)
 
 
-# Run directly via `python main.py`
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

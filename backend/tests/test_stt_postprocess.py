@@ -1,0 +1,22 @@
+"""Unit tests for transcript time and number normalization."""
+
+from stt_engine.postprocess import normalize_transcript
+
+
+def test_normalize_time_variants() -> None:
+    assert normalize_transcript("at 10.24 AM") == "at 10:24 AM"
+    assert normalize_transcript("At 1024 AM, the patient arrived.") == "At 10:24 AM, the patient arrived."
+    assert normalize_transcript("10-24 am check") == "10:24 AM check"
+    assert normalize_transcript("At 4 p.m., monitored until 5 pm.") == "At 4:00 PM, monitored until 5:00 PM."
+    assert normalize_transcript("at eight forty-five pm") == "at 8:45 PM"
+    assert normalize_transcript("at ten oh four a. m.") == "at 10:04 AM"
+    assert normalize_transcript("at 10 20 4 am") == "at 10:24 AM"
+    assert normalize_transcript("at four pm") == "at 4:00 PM"
+    assert normalize_transcript("at 5 o'clock in the evening") == "at 5:00 PM"
+    assert normalize_transcript("at 7 in the morning") == "at 7:00 AM"
+
+
+def test_normalize_compound_numbers() -> None:
+    assert normalize_transcript("under thirty-five percent") == "under 35 percent"
+    assert normalize_transcript("around three hundred milliseconds") == "around 300 milliseconds"
+    assert normalize_transcript("sixty six ships") == "66 ships"

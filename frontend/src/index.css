@@ -10,8 +10,8 @@
 
   html.dark {
     color-scheme: dark;
-    background-color: #0c1017;
-    color: #f1f5f9;
+    background-color: #090c12;
+    color: #f8fafc;
   }
 
   body {
@@ -35,31 +35,31 @@ html.dark,
 html.dark body,
 body.dark,
 .dark body {
-  background-color: #0c1017 !important;
-  color: #f1f5f9 !important;
+  background-color: #090c12 !important;
+  color: #f8fafc !important;
 }
 
 .dark #root,
 .dark .min-h-screen {
-  background-color: #0c1017 !important;
+  background-color: #090c12 !important;
 }
 
-/* Ensure inner cards and subpanels using off-white flip to dark charcoal */
+/* Ensure inner cards and subpanels using off-white flip to matte dark tactical charcoal */
 .dark .bg-\[\#faf8f2\] {
-  background-color: #0f141d !important;
+  background-color: #0b0f17 !important;
 }
 
 /* Ensure brutalist black text flips to crisp light slate/white in dark mode */
 .dark .text-\[\#121826\] {
-  color: #f1f5f9 !important;
+  color: #f8fafc !important;
 }
 
 /* Dark mode inputs, textareas, and code blocks */
 .dark textarea,
 .dark input[type="text"] {
-  background-color: #0f141d !important;
-  color: #f1f5f9 !important;
-  border-color: #2d3748 !important;
+  background-color: #0b0f17 !important;
+  color: #f8fafc !important;
+  border-color: #2d3a50 !important;
 }
 
 .dark textarea::placeholder {
@@ -69,8 +69,8 @@ body.dark,
 /* Header & Footer in Dark Mode */
 .dark header,
 .dark footer {
-  background-color: #151c28 !important;
-  border-color: #2d3748 !important;
+  background-color: #111723 !important;
+  border-color: #2d3a50 !important;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -86,10 +86,10 @@ body.dark,
 }
 
 .dark .neo-box {
-  background-color: #151c28 !important;
-  border: 2.5px solid #2d3748 !important;
+  background-color: #111723 !important;
+  border: 2.5px solid #2d3a50 !important;
   box-shadow: 4px 4px 0px 0px #000000 !important;
-  color: #f1f5f9 !important;
+  color: #f8fafc !important;
 }
 
 .neo-box-yellow {

@@ -1,107 +1,38 @@
-n# MedicScribe EMS • Edge EMS AI
-### Voice-to-Structured Clinical Handover System & Tamper-Evident Ledger
+# MedicScribe EMS • Edge EMS AI
+### Offline Voice-to-Structured Clinical Handover System, Android Field App & Tamper-Evident Ledger
 
 [![Edge AI](https://img.shields.io/badge/Edge%20AI-100%25%20Offline%20CPU-00e599?style=for-the-badge&logo=cpu)](https://github.com/)
-[![ASR Engine](https://img.shields.io/badge/ASR-faster--whisper%20INT8-ffe600?style=for-the-badge)](https://github.com/)
-[![SLM Extraction](https://img.shields.io/badge/SLM-GBNF%20Grammar%20Constrained-00d2ff?style=for-the-badge)](https://github.com/)
+[![ASR Engine](https://img.shields.io/badge/ASR-stt--engine%20%2B%20Silero%20VAD%20ONNX-ffe600?style=for-the-badge)](https://github.com/)
+[![Text-to-JSON](https://img.shields.io/badge/NLP-Field--to--Record%20Clinical%20JSON-00d2ff?style=for-the-badge)](https://github.com/)
+[![Android App](https://img.shields.io/badge/Android-EMS%20Tactical%20Night%20Mode-a855f7?style=for-the-badge)](https://github.com/)
 [![Cryptographic Audit](https://img.shields.io/badge/Ledger-SHA--256%20Cryptographic%20Chain-ff4d4d?style=for-the-badge)](https://github.com/)
-[![Clinical Standards](https://img.shields.io/badge/Interoperability-NEMSIS%20%26%20HL7%20FHIR--lite-a855f7?style=for-the-badge)](https://github.com/)
 
-An entirely offline, edge-deployed clinical dictation and electronic handover system engineered for emergency first responders (paramedics, EMTs, triage nurses, and tactical/combat medics). 
+An entirely offline, edge-deployed clinical dictation and electronic handover platform engineered for emergency first responders (paramedics, EMTs, triage nurses, and tactical/combat medics) across **Web** and **Android**.
 
-MedicScribe EMS converts spoken on-scene field audio or typed clinician notes into a structured, timestamped clinical record of physiological vitals, administered medications, and invasive procedures. It automatically normalizes EMS slang and relative times, emits HL7 FHIR-lite JSON payloads, stamps every record onto an immutable SHA-256 cryptographic audit chain, and generates hospital-ready clinical handover PDFs—**running on low-power edge hardware with zero cloud dependencies**.
-
----
-
-## Key Clinical Visuals & Features
-
-### 1. Field Clinical Dashboard (Night / Ambulance Mode)
-High-contrast Neobrutalist interface with one-click voice recording, a 12-segment discrete LED audio level meter, live on-scene notes editor, and real-time clinical sheet generation.
-
-![MedicScribe EMS Field Dashboard](docs/screenshots/dashboard-dark.png)
+MedicScribe EMS converts spoken on-scene field audio (WebM/Ogg from browsers or WAV/M4A/MP4/3GP from Android) or typed clinician notes into a structured, timestamped clinical record of physiological vitals, medications (with administration/negation/withheld/planned polarity), procedures, and clinical observations. It normalizes EMS slang and relative times, generates HL7 FHIR-lite R4 bundles, chains every encounter onto a tamper-evident SQLite SHA-256 audit ledger, and renders hospital-ready clinical handover PDFs—**with zero cloud dependencies**.
 
 ---
 
-### 2. Emergency Patient History & Multi-Patient Retrieval
-Designed specifically for triage nurses and paramedics in mass-casualty or multi-casualty transport situations who need to manage more than one patient during a shift.
-- Access via the **Patient History** button in the top-right header.
-- Displays all past documented encounters with demographics, Chief Complaint badges, vital signs, and medication/procedure counts.
-- **One-Click Hospital PDF Export**: Download the signed tamper-evident handover PDF for any specific patient.
-- **View Patient**: Instantly loads any previous patient's clinical file back onto the main dashboard.
-- **Print / Preview**: Direct external link for wireless triage printers or hospital receiving stations.
+## Core Engines & Architecture
 
-![Patient Records & Handover History](docs/screenshots/patient-history-modal.png)
+### 1. Voice-to-Text (`backend/stt_engine/`)
+- **Universal In-Memory Audio Decoding (`io.BytesIO`):** Decodes Web (`webm`, `ogg`, `opus`) and Android (`wav` PCM, `m4a` AAC, `mp4`, `3gp`) streams directly in RAM via `wave` and PyAV (`av`) with zero disk writes.
+- **Human Voice Activity Detection (`SileroVAD` + `SpeechSegmenter`):** Runs Silero VAD ONNX (`onnxruntime`) across 512-sample (32 ms) frames with a 320 ms pre-roll ring buffer, hysteresis, and 550 ms silence hangover to drop siren/engine noise.
+- **CPU-Optimized Offline ASR (`OfflineASR`):** Executes `faster-whisper` (`tiny.en` / `base.en`, INT8, `local_files_only=True`, `HF_HUB_OFFLINE=1`) followed by **ITN Time & Number Normalization (`normalize_transcript`)**.
 
----
+### 2. Text-to-JSON Clinical Intelligence (`backend/nlp/`)
+- **Clause-Level Clinical Segmentation (`event_segmenter.py`):** Splits multi-event transcripts into `MEDICATION`, `PROCEDURE`, `OBSERVATION`, and `OTHER` spans with exact source character offsets, preventing timestamp and negation leakage across clauses.
+- **Negation, Uncertainty & Status Polarity (`negation_detector.py`):** Accurately distinguishes `ADMINISTERED`, `NOT_ADMINISTERED`, `PLANNED`, `WITHHELD`, `UNCERTAIN`, and `NEEDS_REVIEW` medications, `PERFORMED` / `NEEDS_REVIEW` procedures (with separate confirmation timestamps), and `PRESENT` / `NEGATED` / `UNCERTAIN` observations.
+- **EMS Slang, Vitals & FHIR-lite Conversion (`ai_engine.py`, `normalizer.py`):** Maps EMS terminology (`epi`, `narcan`, `nitro`, `asa`, `wide open`, `mikes`, `18g IV left AC`, `12-lead ECG`), physiological vitals (BP, HR, SpO2, RR, GCS, Blood Glucose), and allergies into `ClinicalExtraction` and HL7 FHIR R4 bundles. Optional local `.gguf` GBNF SLM and biomedical NER (`d4data/biomedical-ner-all`) are supported automatically when staged in `models/`.
 
-### 3. Rapid Incident Triage Search
-Real-time filtering across all recorded patients by **Encounter ID**, **Chief Complaint** (e.g. searching *"Chest"* immediately isolates acute cardiac presentations), **Responding Unit**, or **Clinical Symptoms**.
-
-![Triage Real-Time Search Filtering](docs/screenshots/patient-history-search.png)
-
----
-
-### 4. Standardized Clinical Handover Report
-Structured clinical sheet displaying:
-- Patient demographics (Age, Gender) and Chief Complaint
-- Color-coded physiological vital signs (Blood Pressure, Heart Rate, SpO2, Respirations, GCS, Blood Glucose)
-- Administered medications (dose, route, standardized timestamp)
-- Invasive procedures & interventions (IV access, 12-lead ECG, intubation, anatomical site, success confirmation)
-- Objective narrative summary generated by grammar-constrained SLM
-
-![Standardized Clinical Handover Report](docs/screenshots/clinical-report-view.png)
-
----
-
-### 5. Cryptographic Handover Audit & Integrity Registry
-Every finalized encounter is cryptographically pinned onto a local SQLite SHA-256 hash chain. The built-in verification engine mathematically validates the hash integrity from Block #0 (Genesis) to the tip, providing an immutable, legally defensible audit trail.
-
-![Cryptographic Handover Audit Registry](docs/screenshots/audit-trail-ledger.png)
-
----
-
-## System Architecture & Data Flow
-
-```mermaid
-flowchart TD
-    subgraph Browser ["Field Rugged Tablet (Browser Client)"]
-        A[Microphone Web Audio API 16kHz] -->|Zero-Copy Stream in RAM| B[Audio Buffer / Blob]
-        N[Clinician Typed Notes] --> B2[Text Payload]
-        UI[Tactile Neobrutalism UI]
-    end
-
-    subgraph EdgeBackend ["FastAPI Edge Backend (Localhost / Edge Gateway)"]
-        B -->|io.BytesIO Buffer| C[faster-whisper INT8 + Silero VAD]
-        B2 --> D
-        C -->|Verbatim Clinical Transcript| D[llama-cpp-python Local SLM]
-        G[Pydantic v2 Schemas] -->|Compile GBNF Schema Grammar| D
-        D -->|Constrained JSON Output| E[Clinical Normalizer Engine]
-        E -->|Slang Mapping & Relative Time Resolution| F[Standardized Clinical Extraction]
-        F --> H[HL7 FHIR-lite Converter]
-        F --> I[SQLite Cryptographic Ledger]
-        I -->|SHA-256 Chained Block Seal| J[ReportLab PDF Engine]
-    end
-
-    subgraph Output ["Hospital Handover & Receiving ED"]
-        H -->|JSON Bundle| K[Hospital EHR Ingestion]
-        J -->|Tamper-Evident Handover PDF| L[Receiving Charge Nurse / ED Printer]
-        I -->|Audit Proof| M[Medical Director Legal Review]
-    end
-```
-
----
-
-## Core Technical Innovations
-
-| Innovation | Implementation | Clinical & Operational Advantage |
-| :--- | :--- | :--- |
-| **Zero-Copy In-Memory Audio** | `io.BytesIO` in RAM | Eliminates flash SSD wear on rugged field tablets; cuts 20–50ms disk latency per audio dictation. |
-| **Quantized INT8 Whisper ASR** | `faster-whisper` + Silero VAD | Drops RAM footprint from ~600MB to ~140MB; Silero VAD discards 40–60% of background ambulance noise. |
-| **GBNF Grammar Constraints** | `llama-cpp-python` + GBNF | Prevents hallucinations and guarantees $O(1)$ JSON schema compliance without markdown parsing failures. |
-| **Paramedic Slang & Time Normalization** | Regular expression heuristics | Normalizes expressions like *"nitro sub"* $\rightarrow$ Nitroglycerin Sublingual, and relative times like *"5 mins ago"* $\rightarrow$ explicit UTC timestamps. |
-| **SHA-256 Ledger** | Embedded SQLite cryptographic chain | Each patient encounter embeds the previous block's SHA-256 hash. Legally verifiable and tamper-evident. |
-| **Direct GET PDF Streaming** | `/api/download-pdf/{encounter_id}` | Bypasses Chromium synchronous blob revocation bugs to ensure reliable offline downloads. |
-| **Tactile Neobrutalist Design** | Custom Vanilla CSS + Tailwind | High-contrast, sunlight-readable, emergency-glove compatible interface with zero dark mode light bleed. |
+### 3. Android Field App (`android-app/`)
+Built with React Native + TypeScript + Kotlin native Android bridges in a high-contrast **EMS Tactical / Ambulance Night Mode** Neobrutalist interface (`>= 48dp` glove-friendly touch targets):
+- **Capture Workspace:** On-device 16 kHz mono AAC recording with runtime `RECORD_AUDIO` handling, live 12-segment LED input meter, immediate temp-audio cleanup after upload, typed notes editor, Quick Dispatch Presets, and editable Encounter ID / Unit Call Sign.
+- **Handover Sheet:** Demographics & Transfer Status, prominent Alerts/Allergies banner, color-coded Vitals Cards with `CRIT`/`HIGH`/`LOW`/`NORM` threshold badges, Medications & Procedures timelines, Clinical Observations polarity, Narrative, Raw Transcript, and FHIR-lite JSON inspector.
+- **Patient History & Triage Search:** Live search/filtering over `GET /api/patient-history` with offline `AsyncStorage` cache fallback.
+- **Cryptographic Audit Ledger:** Sequential SHA-256 block inspector (`GET /api/ledger`) and one-tap Genesis-to-Tip integrity verification (`GET /api/ledger/verify`).
+- **Native Android PDF Preview, Share & Wireless Print (`EmsPdfModule.kt`):** Resilient `GET /api/download-pdf/{id}` with automatic `POST /api/generate-pdf` fallback, native `PdfRenderer` page-by-page viewer, `FileProvider` Share Sheet (`ACTION_SEND`), and Android `PrintManager` wireless triage printing.
+- **Configurable Edge Server:** Supports USB (`adb reverse tcp:8000 tcp:8000` -> `http://127.0.0.1:8000`), Emulator (`http://10.0.2.2:8000`), and custom Ambulance Wi-Fi LAN IPs.
 
 ---
 
@@ -109,101 +40,56 @@ flowchart TD
 
 ```
 Coders-Nova/
-├── backend/ (junction -> edge-ems-ai/backend)
-│   ├── main.py              # FastAPI application & REST endpoints
-│   ├── schemas.py           # Pydantic v2 models (Patient, Vitals, Meds, FHIR)
-│   ├── ai_engine.py         # faster-whisper INT8 & llama-cpp-python wrappers
-│   ├── normalizer.py        # EMS slang translation & relative time resolution
-│   ├── ledger.py            # SQLite cryptographic SHA-256 ledger engine
-│   ├── pdf_generator.py     # ReportLab clinical handover PDF compiler
-│   └── requirements.txt     # Python dependencies
-├── frontend/ (junction -> edge-ems-ai/frontend)
-│   ├── index.html           # HTML entry point with dark mode base styling
-│   ├── vite.config.js       # Vite bundler with localhost:8000 reverse proxy
-│   ├── tailwind.config.js   # Neobrutalist design tokens and drop shadows
-│   ├── src/
-│   │   ├── main.jsx         # React root
-│   │   ├── App.jsx          # Dashboard, Audio recorder, Patient History modal
-│   │   ├── Timeline.jsx     # Clinical handover sheet & vitals visualizer
-│   │   ├── api.js           # API communication layer
-│   │   └── index.css        # Custom Neobrutalism design rules
-├── docs/
-│   └── screenshots/         # High-resolution documentation screenshots
-│       ├── dashboard-dark.png
-│       ├── patient-history-modal.png
-│       ├── patient-history-search.png
-│       ├── clinical-report-view.png
-│       └── audit-trail-ledger.png
-└── models/                  # Local quantized model storage
+├── backend/
+│   ├── main.py                  # FastAPI entrypoint & REST endpoints
+│   ├── ai_engine.py             # Unified stt_engine ASR + Field-to-Record NLP orchestrator
+│   ├── schemas.py               # Pydantic v2 ClinicalExtraction, FHIR-lite & Ledger models
+│   ├── normalizer.py            # EMS slang normalization, temporal resolution & FHIR-lite bundler
+│   ├── ledger.py                # SQLite WAL-backed SHA-256 cryptographic audit ledger
+│   ├── pdf_generator.py         # In-memory ReportLab clinical handover PDF engine
+│   ├── stt_engine/              # Offline Silero VAD ONNX + faster-whisper INT8 + ITN + PyAV decoder
+│   ├── nlp/                     # Field-to-Record clause segmentation, negation, entity linking & NER
+│   ├── tests/                   # Pytest unit & FastAPI integration suite
+│   └── requirements.txt
+├── frontend/                    # React + Vite + Tailwind Neobrutalist EMS Web Dashboard
+│   └── src/
+├── android-app/                 # React Native + Kotlin Native Android Field App
+│   ├── android/                 # Gradle project + EmsPdfModule.kt (PdfRenderer, FileProvider, PrintManager)
+│   ├── src/                     # Tactical Night Mode screens, components, API & storage
+│   └── __tests__/
+├── models/                      # Local offline Whisper, Silero VAD & optional GGUF weights
+├── docs/screenshots/            # Dashboard & handover visual references
+├── start.bat                    # Windows launcher (Backend + Web Frontend)
+└── start.sh                     # Unix launcher (Backend + Web Frontend)
 ```
 
 ---
 
-## API Reference
+## Quickstart & Testing
 
-### Pipeline & Processing Endpoints
-- `POST /api/process-audio`: Complete end-to-end audio pipeline (Microphone Audio Blob $\rightarrow$ Whisper ASR $\rightarrow$ SLM Extraction $\rightarrow$ Normalization $\rightarrow$ FHIR $\rightarrow$ Cryptographic Ledger).
-- `POST /api/process-text`: Complete text pipeline for typed field notes or dispatch presets.
-- `POST /api/transcribe`: Standalone INT8 audio speech-to-text.
-- `POST /api/extract`: Standalone structured clinical information extraction via GBNF grammar.
-
-### Patient History & Handover Retrieval
-- `GET /api/patient-history?limit=100`: Retrieves chronological patient encounter cards for triage nurses, including vitals summaries, medication counts, and download links.
-- `GET /api/download-pdf/{encounter_id}`: Direct native browser GET download for a specific patient's sealed handover PDF.
-- `POST /api/generate-pdf`: Renders a handover PDF on-the-fly from the current active clinical extraction.
-
-### Cryptographic Audit Ledger
-- `GET /api/ledger?limit=50`: Returns the sequential block headers and cryptographic security seals.
-- `GET /api/ledger/verify`: Performs a mathematical validation of the entire SHA-256 chain from genesis to tip.
-- `GET /api/health`: Hardware telemetry, thread counts, and engine status.
-
----
-
-## Quickstart Guide
-
-### Prerequisites
-- **Python**: 3.9+ (64-bit)
-- **Node.js**: 18+ & npm
-- **Git**
-
-### 1. Backend Setup
+### 1. Backend (FastAPI + Edge Engines)
 ```bash
-# Navigate to backend directory
 cd backend
-
-# Install dependencies
 pip install -r requirements.txt
-
-# Start FastAPI server
+python -m pytest -v
 python main.py
 ```
-*The backend starts at `http://127.0.0.1:8000` with interactive Swagger docs at `http://127.0.0.1:8000/docs`.*
+*Swagger UI: `http://127.0.0.1:8000/docs`*
 
-### 2. Frontend Setup
+### 2. Web Frontend (Vite + React)
 ```bash
-# In a new terminal, navigate to frontend directory
 cd frontend
-
-# Install Node dependencies
 npm install
-
-# Start Vite dev server
-npm run dev
+npm run dev      # http://localhost:5173
+npm run build
 ```
-*The frontend starts at `http://localhost:5173`.*
 
----
-
-## Handover PDF Format
-The generated PDF handover document is stamped with:
-- **Incident & Patient Header**: Encounter ID, Responding Unit, Demographic summary, Timestamp.
-- **Triage Vitals Grid**: Initial physiological readings (BP, HR, SpO2, GCS).
-- **Medications Matrix**: Drug name, dosage, route, and administration time.
-- **Procedures Matrix**: Intervention name, anatomical site, success status.
-- **Objective Narrative**: Synthesized clinical summary.
-- **Cryptographic Seal**: Sequential Block Number and SHA-256 Block Hash.
-
----
-
-## License & Compliance
-Built in accordance with **NEMSIS v3.5** prehospital data standards and **HL7 FHIR v4.0.1** clinical resources. Designed for edge execution in disconnected medical environments.
+### 3. Android App
+```bash
+cd android-app
+npm install
+npm test
+npx tsc --noEmit
+adb reverse tcp:8000 tcp:8000   # When testing on USB-connected Android device
+cd android && ./gradlew testDebugUnitTest assembleDebug lint
+```
