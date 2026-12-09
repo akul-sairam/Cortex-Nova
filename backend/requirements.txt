@@ -20,7 +20,7 @@ huggingface_hub>=0.23.0
 # llama-cpp-python>=0.2.70
 
 # Tamper-Evident Medical Handover PDF Builder
-reportlab>=4.0.0
+fpdf2>=2.7.9
 
 # Utility & Audio Handling
 soundfile>=0.12.1

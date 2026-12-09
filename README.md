@@ -9,7 +9,7 @@
 
 An entirely offline, edge-deployed clinical dictation and electronic handover platform engineered for emergency first responders (paramedics, EMTs, triage nurses, and tactical/combat medics) across **Web** and **Android**.
 
-MedicScribe EMS converts spoken on-scene field audio (WebM/Ogg from browsers or WAV/M4A/MP4/3GP from Android) or typed clinician notes into a structured, timestamped clinical record of physiological vitals, medications (with administration/negation/withheld/planned polarity), procedures, and clinical observations. It normalizes EMS slang and relative times, generates HL7 FHIR-lite R4 bundles, chains every encounter onto a tamper-evident SQLite SHA-256 audit ledger, and renders hospital-ready clinical handover PDFs—**with zero cloud dependencies**.
+MedicScribe EMS converts spoken on-scene field audio (WebM/Ogg from browsers or WAV/M4A/MP4/3GP from Android) or typed clinician notes into a structured, timestamped clinical record of physiological vitals, medications (with administration/negation/withheld/planned polarity), procedures, and clinical observations. It normalizes EMS slang and relative times, generates HL7 FHIR-lite R4 bundles, chains every encounter onto a tamper-evident SQLite SHA-256 audit ledger, and renders hospital-ready `fpdf2` clinical handover PDFs—**with zero cloud dependencies**.
 
 ---
 
@@ -46,10 +46,10 @@ Coders-Nova/
 │   ├── schemas.py               # Pydantic v2 ClinicalExtraction, FHIR-lite & Ledger models
 │   ├── normalizer.py            # EMS slang normalization, temporal resolution & FHIR-lite bundler
 │   ├── ledger.py                # SQLite WAL-backed SHA-256 cryptographic audit ledger
-│   ├── pdf_generator.py         # In-memory ReportLab clinical handover PDF engine
+│   ├── pdf_generator.py         # In-memory fpdf2 tamper-evident clinical handover PDF compiler
 │   ├── stt_engine/              # Offline Silero VAD ONNX + faster-whisper INT8 + ITN + PyAV decoder
 │   ├── nlp/                     # Field-to-Record clause segmentation, negation, entity linking & NER
-│   ├── tests/                   # Pytest unit & FastAPI integration suite
+│   ├── tests/                   # Pytest unit, PDF workflow & FastAPI integration suite
 │   └── requirements.txt
 ├── frontend/                    # React + Vite + Tailwind Neobrutalist EMS Web Dashboard
 │   └── src/
@@ -91,5 +91,5 @@ npm install
 npm test
 npx tsc --noEmit
 adb reverse tcp:8000 tcp:8000   # When testing on USB-connected Android device
-cd android && ./gradlew testDebugUnitTest assembleDebug lint
+cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ```

@@ -44,20 +44,51 @@ export async function processClinicalAudio(audioBlob, encounterId = null, callSi
   return await res.json();
 }
 
-function triggerBlobDownload(blob, filename) {
+/**
+ * Open an inline PDF response for browser preview and printing.
+ */
+export function getHandoverPDFPreviewUrl(encounterId) {
+  return `${API_BASE}/download-pdf/${encodeURIComponent(encounterId)}?inline=true`;
+}
+
+function responseErrorMessage(response, fallback) {
+  return response
+    .json()
+    .then((body) => {
+      const detail = body?.detail;
+      return typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : fallback;
+    })
+    .catch(() => fallback);
+}
+
+function filenameFromResponse(response, fallback) {
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  const ordinary = disposition.match(/filename="?([^";]+)"?/i);
+  let candidate = ordinary?.[1];
+  if (encoded) {
+    try {
+      candidate = decodeURIComponent(encoded[1]);
+    } catch {
+      candidate = ordinary?.[1];
+    }
+  }
+  return (candidate || fallback).replace(/[\\/:*?"<>|]/g, '_');
+}
+
+function triggerPdfDownload(blob, filename) {
   const pdfBlob = new Blob([blob], { type: 'application/pdf' });
-  const downloadUrl = window.URL.createObjectURL(pdfBlob);
-  const a = document.createElement('a');
-  a.style.display = 'none';
-  a.href = downloadUrl;
-  a.download = filename;
-  a.target = '_blank';
-  document.body.appendChild(a);
-  a.click();
+  const blobUrl = window.URL.createObjectURL(pdfBlob);
+  const anchor = document.createElement('a');
+  anchor.style.display = 'none';
+  anchor.href = blobUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
   setTimeout(() => {
     try {
-      window.URL.revokeObjectURL(downloadUrl);
-      a.remove();
+      window.URL.revokeObjectURL(blobUrl);
+      anchor.remove();
     } catch {
       // Ignore cleanup race
     }
@@ -65,46 +96,64 @@ function triggerBlobDownload(blob, filename) {
 }
 
 /**
- * Resilient handover PDF download:
- * 1. Tries GET /api/download-pdf/{encounter_id} and verifies application/pdf
- * 2. Falls back automatically to POST /api/generate-pdf if 404 or missing
+ * Fetch a verified ledger PDF, falling back to POST export when needed.
  */
-export async function downloadHandoverPDF(clinicalData, auditBlock, encounterId, callSign = 'Medic 1') {
+export async function downloadHandoverPDF(
+  clinicalData,
+  auditBlock,
+  encounterId,
+  callSign = 'Medic 1',
+  metadata = {}
+) {
   const encId = encounterId || auditBlock?.encounter_id;
   const blockIdx = auditBlock?.index ?? '0';
   const defaultFilename = `handover_${encId || 'incident'}_block_${blockIdx}.pdf`;
+  let getFailure = null;
 
   if (encId) {
     try {
-      const getRes = await fetch(`${API_BASE}/download-pdf/${encodeURIComponent(encId)}`);
-      const ctype = (getRes.headers.get('content-type') || '').toLowerCase();
-      if (getRes.ok && ctype.includes('application/pdf')) {
-        const blob = await getRes.blob();
-        triggerBlobDownload(blob, defaultFilename);
-        return { success: true, method: 'direct_get' };
+      const response = await fetch(`${API_BASE}/download-pdf/${encodeURIComponent(encId)}`);
+      const contentType = response.headers.get('Content-Type') || '';
+      if (response.ok && contentType.toLowerCase().startsWith('application/pdf')) {
+        const blob = await response.blob();
+        triggerPdfDownload(blob, filenameFromResponse(response, defaultFilename));
+        return { success: true, method: 'get_blob' };
       }
-    } catch (e) {
-      console.warn('Direct GET PDF download failed, falling back to POST:', e);
+      getFailure = await responseErrorMessage(
+        response,
+        response.ok ? 'The server response was not a PDF.' : `PDF download failed (${response.status}).`
+      );
+    } catch (error) {
+      getFailure = error.message || 'Unable to retrieve the ledger PDF.';
     }
   }
 
-  const res = await fetch(`${API_BASE}/generate-pdf`, {
+  if (!clinicalData) {
+    throw new Error(getFailure || 'Clinical data is unavailable for PDF export.');
+  }
+
+  const response = await fetch(`${API_BASE}/generate-pdf`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       clinical_data: clinicalData,
-      audit_block: auditBlock,
+      audit_block: auditBlock || null,
       encounter_id: encId,
       call_sign: callSign,
+      fhir_bundle_id: metadata.fhir_bundle_id || metadata.fhirBundle?.id || null,
+      transcript: metadata.transcript || null,
     }),
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || 'Failed to generate PDF.');
+  const contentType = response.headers.get('Content-Type') || '';
+  if (!response.ok || !contentType.toLowerCase().startsWith('application/pdf')) {
+    const message = await responseErrorMessage(
+      response,
+      response.ok ? 'The server response was not a PDF.' : `PDF generation failed (${response.status}).`
+    );
+    throw new Error(getFailure ? `${message} Ledger download: ${getFailure}` : message);
   }
 
-  const blob = await res.blob();
-  triggerBlobDownload(blob, defaultFilename);
+  triggerPdfDownload(await response.blob(), filenameFromResponse(response, defaultFilename));
   return { success: true, method: 'post_blob' };
 }
 

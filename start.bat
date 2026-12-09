@@ -1,21 +1,53 @@
 @echo off
+setlocal
 title MedicScribe EMS Launcher
-cd /d "%~dp0"
+set "PROJECT_DIR=%~dp0"
+set "BACKEND_DIR=%PROJECT_DIR%backend"
+set "FRONTEND_DIR=%PROJECT_DIR%frontend"
 
 echo ==================================================
 echo  Starting MedicScribe EMS - Edge EMS AI System
 echo ==================================================
 echo.
 
-set "BACKEND_DIR=%~dp0backend"
-set "FRONTEND_DIR=%~dp0frontend"
+if not exist "%BACKEND_DIR%\main.py" (
+    echo ERROR: Backend entry point not found: "%BACKEND_DIR%\main.py"
+    pause
+    exit /b 1
+)
+if not exist "%FRONTEND_DIR%\package.json" (
+    echo ERROR: Frontend package file not found: "%FRONTEND_DIR%\package.json"
+    pause
+    exit /b 1
+)
 
 echo Starting FastAPI Backend (Port 8000)...
-if exist "%~dp0.venv\Scripts\python.exe" (
-    set "PYTHON_EXE=%~dp0.venv\Scripts\python.exe"
+if exist "%PROJECT_DIR%.venv\Scripts\python.exe" (
+    set "PYTHON_EXE=%PROJECT_DIR%.venv\Scripts\python.exe"
 ) else (
     set "PYTHON_EXE=python"
 )
+if not exist "%PROJECT_DIR%.venv\Scripts\python.exe" (
+    where python >nul 2>nul
+    if errorlevel 1 (
+        echo ERROR: Python was not found. Install Python or create a project virtual environment.
+        pause
+        exit /b 1
+    )
+)
+where npm >nul 2>nul
+if errorlevel 1 (
+    echo ERROR: npm was not found. Install Node.js and npm before starting the app.
+    pause
+    exit /b 1
+)
+if not exist "%FRONTEND_DIR%\node_modules\.bin\vite.cmd" (
+    echo ERROR: Frontend dependencies are not installed.
+    echo Run "npm ci" in "%FRONTEND_DIR%" and try again.
+    pause
+    exit /b 1
+)
+
 start "MedicScribe Backend" cmd /k "cd /d ""%BACKEND_DIR%"" && ""%PYTHON_EXE%"" main.py"
 
 timeout /t 2 /nobreak >nul
