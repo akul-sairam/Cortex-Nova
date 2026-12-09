@@ -1,145 +1,156 @@
-# Field to Record: Android App
+# MedicScribe EMS • Android Field App (`android-app/`)
 
-React Native (TypeScript) Android app for the offline clinical note generator.
-The paramedic records a voice note, the app turns it into a transcript and a
-structured clinical note, and then produces a PDF handover document.
+Offline-first React Native + TypeScript + Kotlin native Android field client (`com.fieldtorecord`) for **MedicScribe EMS**, styled in a high-contrast **EMS Tactical / Ambulance Night Mode** Neobrutalist theme.
 
-## Current status
+## Implemented Capabilities
 
-| Part | Status |
+| Area | Details |
 | --- | --- |
-| Screens (Home, Record, Transcript, Note, PDF, History) | Done |
-| Real microphone recording (saved as .mp4, AAC, 16 kHz mono) | Done |
-| Playback of the recording | Done |
-| History saved on the phone | Done |
-| Error and "try again" screens | Done |
-| Speech-to-text, note extraction, PDF, audit check | **Not connected yet** (runs on sample data) |
+| **Voice Dictation & Notes (`CaptureScreen`)** | Live 16 kHz mono AAC microphone recording (`RECORD_AUDIO` runtime permission), 12-segment discrete LED audio level meter, temp audio cleanup after upload, editable Encounter ID & Responding Unit, Quick Dispatch Presets, and clinical notes editor. |
+| **Structured Handover (`HandoverScreen`)** | Demographics & Transfer Status, prominent Alerts / Allergies banner, color-coded Vitals Cards (`BP`, `HR`, `SpO2`, `RR`, `GCS`, `Blood Glucose`) with threshold badges, Medications & Procedures timelines with polarity status, Observations, Objective Narrative, Raw Transcript, and FHIR-lite JSON inspector. |
+| **Patient History & Search (`HistoryScreen`)** | Fetches `GET /api/patient-history` with offline `AsyncStorage` cache fallback, real-time filtering across Encounter ID, Chief Complaint, Unit, and symptoms, plus one-tap reload into Handover or direct PDF export. |
+| **Cryptographic Audit Ledger (`LedgerScreen`)** | Displays sequential SHA-256 chain blocks (`GET /api/ledger`) and runs Genesis-to-Tip integrity verification (`GET /api/ledger/verify`). |
+| **Native Android PDF Suite (`PdfScreen` + `EmsPdfModule.kt`)** | Resilient `GET /api/download-pdf/{encounter_id}` with automatic `POST /api/generate-pdf` fallback, native Android `PdfRenderer` page-by-page viewer, system Share Sheet (`FileProvider` + `Intent.ACTION_SEND`), and Android `PrintManager` wireless triage printing. |
+| **Server & Offline Resilience (`ServerSettingsModal`)** | Configurable FastAPI server URL (`http://127.0.0.1:8000` via ADB reverse, `http://10.0.2.2:8000` on Android Emulator, or Ambulance Wi-Fi LAN IP) with live `/api/health` readiness telemetry and cached offline demo mode. |
 
-The app starts in **sample mode** (`USE_MOCK = true` in `src/api.ts`), so the
-transcript, note and PDF screens show fixed example data. Only the audio
-recording is real.
+---
 
 ## Requirements
 
-- Node.js LTS (v20 or newer)
-- JDK 17
-- Android Studio with the Android SDK, and an emulator or a real Android phone
-- `ANDROID_HOME` set to your SDK folder, and `platform-tools` added to `Path`
+- **Node.js:** `>= 22.11.0` (`package.json` `engines.node`) and `npm`
+- **JDK:** JDK 17 (`JAVA_HOME` set to JDK 17)
+- **Android SDK (`ANDROID_HOME`):**
+  - `platform-tools` (`adb`)
+  - `platforms;android-37` (`compileSdkVersion 37`, `targetSdkVersion 36`, `minSdkVersion 24`)
+  - `build-tools;37.0.0`
+  - `ndk;27.1.12297006` and `cmake`
+  - `emulator` + system image (e.g., `system-images;android-34;google_apis;x86_64`) for local emulator runs
+- Running **MedicScribe EMS FastAPI backend** on port `8000` (`cd ../backend && python main.py`)
 
-Check them with:
-
+Verify local tooling:
 ```bash
 node -v
 java -version
 adb --version
 ```
 
-## Run the app
+Configure `android/local.properties` (already untracked in `.gitignore`) if your SDK is not picked up automatically:
+```properties
+sdk.dir=C\:\\Users\\<you>\\AppData\\Local\\Android\\Sdk
+```
+
+---
+
+## Run on Android Emulator
+
+1. **Start the FastAPI backend** from `backend/`:
+   ```bash
+   cd ../backend
+   python main.py
+   ```
+2. **Install dependencies & start Metro** from `android-app/`:
+   ```bash
+   cd ../android-app
+   npm install
+   npm start
+   ```
+3. **Create an AVD (one-time if none exists) and boot the emulator:**
+   ```bash
+   sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
+   avdmanager create avd -n MedicScribe_API34 -k "system-images;android-34;google_apis;x86_64" -d "pixel_6"
+   emulator -avd MedicScribe_API34 -no-snapshot-load -no-boot-anim -gpu swiftshader_indirect
+   ```
+4. **Forward Metro (`8081`) & Backend (`8000`) ports and launch:**
+   ```bash
+   adb wait-for-device
+   adb reverse tcp:8081 tcp:8081
+   adb reverse tcp:8000 tcp:8000
+   npm run android
+   ```
+   Or install an existing APK directly:
+   ```bash
+   adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+   adb shell am start -n com.fieldtorecord/.MainActivity
+   ```
+5. To test voice dictation in the emulator, open the emulator toolbar (`...` -> **Microphone**) and enable **Virtual microphone uses host audio input**.
+
+---
+
+## Run on a Physical Android Device
+
+1. On your Android phone, enable **Developer options -> USB debugging** and connect via USB.
+2. Verify `adb devices` lists your device as `device`.
+3. Forward ports and run:
+   ```bash
+   adb reverse tcp:8081 tcp:8081
+   adb reverse tcp:8000 tcp:8000
+   npm run android
+   ```
+4. **Wireless / Ambulance LAN usage:** Tap the header status badge (`EDGE ON` / `OFFLINE`) inside the app, enter `http://<YOUR_PC_LAN_IP>:8000`, and tap **Save & Reconnect**. (`android:usesCleartextTraffic="true"` is configured in [AndroidManifest.xml](android/app/src/main/AndroidManifest.xml) for local edge HTTP servers.)
+
+---
+
+## Build, Test & Lint
 
 ```bash
-git clone https://github.com/bhargavi151/field-to-record-android.git
-cd field-to-record-android
-npm install
+npx tsc --noEmit
+npm test
+npm run lint
+
+cd android
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug   # Use .\gradlew.bat on Windows
 ```
+Debug APK output: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
-Start an emulator (Android Studio > Device Manager) or plug in a phone with
-USB debugging on. Check it is detected:
+---
 
-```bash
-adb devices
-```
-
-Then build and run (the first build takes 10 to 20 minutes):
-
-```bash
-npx react-native run-android
-```
-
-If it asks about port 8081 being in use, press Enter to use 8082.
-
-To start only the Metro bundler:
-
-```bash
-npx react-native start
-```
-
-Press `r` in the Metro window to reload the app.
-
-## Microphone on the emulator
-
-In the emulator side toolbar click `...` > Microphone > turn on
-**Enable Host Microphone Access**. On a real phone, allow the microphone
-when the app asks.
-
-## Connect to the backend (when it is ready)
-
-All backend calls are in one file: `src/api.ts`.
-
-```ts
-export const USE_MOCK = true;                    // true = sample data, false = real backend
-export const BASE_URL = 'http://localhost:8000'; // backend address
-```
-
-1. Set `USE_MOCK = false`.
-2. Set `BASE_URL` to the backend address.
-3. If the backend runs on a laptop and the phone is connected by USB:
-
-```bash
-adb reverse tcp:8000 tcp:8000
-```
-
-The app then reaches the laptop at `http://localhost:8000`.
-
-Endpoints used (the two marked "placeholder" must be updated to match the
-real backend):
+## Backend Endpoints Used
 
 | Purpose | Endpoint |
 | --- | --- |
-| Audio to transcript | `POST /api/transcribe` (placeholder) |
-| Transcript to structured note | `POST /api/extract` (placeholder) |
-| Generate PDF | `POST /api/generate-pdf` |
-| Download PDF with audit check | `GET /api/download-pdf/{encounter_id}` |
+| Edge telemetry & readiness | `GET /api/health` |
+| Audio ASR + extraction + FHIR + ledger seal | `POST /api/process-audio` |
+| Text / preset extraction + FHIR + ledger seal | `POST /api/process-text` |
+| Standalone ASR | `POST /api/transcribe` |
+| Patient history registry | `GET /api/patient-history` |
+| Cryptographic ledger & integrity audit | `GET /api/ledger`, `GET /api/ledger/verify` |
+| Sealed PDF download & fallback generation | `GET /api/download-pdf/{encounter_id}`, `POST /api/generate-pdf` |
 
-Android blocks plain `http://` by default, so cleartext traffic must be allowed
-in `android/app/src/main/AndroidManifest.xml` before connecting to a local
-backend (not added yet).
+---
 
-## Project structure
+## Project Structure
 
 ```
-App.tsx                     Navigation (screens and header)
-src/
-  api.ts                    All backend calls and the USE_MOCK switch
-  storage.ts                Saves note history on the phone
-  theme.ts                  Colors, spacing, font sizes
-  types.ts                  Navigation types
-  components/               Button, Card, StatusBadge, ErrorState
-  screens/                  Home, Record, Transcript, Note, Pdf, History
+android-app/
+├── App.tsx                              # Navigation, header clock, Edge status & offline cache bootstrap
+├── __tests__/App.test.tsx               # Jest render, URL normalization, PDF fallback & API tests
+├── src/
+│   ├── api.ts                           # FastAPI HTTP client, timeouts, audio upload & PDF fallback
+│   ├── storage.ts                       # AsyncStorage settings, encounter cache & presets
+│   ├── presets.ts                       # Quick dispatch scenario presets
+│   ├── theme.ts                         # Neobrutalist Night Mode palette & >=48dp ergonomics
+│   ├── types.ts                         # Aligned FastAPI + Field-to-Record TypeScript contracts
+│   ├── native/emsPdf.ts                 # JS bridge wrapper for EmsPdfModule
+│   ├── components/                      # ErrorBanner, LedMeter, ServerSettingsModal, StatusBadge, TacticalButton, TacticalCard
+│   └── screens/                         # CaptureScreen, HandoverScreen, HistoryScreen, LedgerScreen, PdfScreen
+└── android/
+    ├── gradle.properties                # New Architecture, Hermes & IPv4 JVM preference
+    └── app/src/main/
+        ├── AndroidManifest.xml          # RECORD_AUDIO, cleartext local HTTP & FileProvider declaration
+        ├── res/xml/file_paths.xml       # Cache/files paths for FileProvider PDF sharing
+        └── java/com/fieldtorecord/
+            ├── EmsPdfModule.kt          # Native PDF cache, PdfRenderer page bitmap, Intent share & PrintManager
+            ├── EmsPdfPackage.kt
+            ├── MainActivity.kt
+            └── MainApplication.kt
 ```
 
-## Libraries
-
-- `@react-navigation/native`, `@react-navigation/native-stack`
-- `react-native-nitro-sound` (record and play audio)
-- `@react-native-async-storage/async-storage` (history)
-
-## Git workflow
-
-```bash
-git add .
-git commit -m "describe the change"
-git push
-```
-
-## Known limitations
-
-- The recorder saves **.mp4 (AAC)**, not WAV. Confirm that the speech model accepts it.
-- The PDF screen is not connected to the PDF service yet.
-- The History status shows "Sample" until the audit check is connected.
+---
 
 ## Troubleshooting
 
-- `adb` not recognized: check `ANDROID_HOME` and the `platform-tools` path, then open a new terminal.
-- Red screen after installing a library: run `npx react-native run-android` again.
-- App not updating: press `r` in the Metro window.
-- Port 8081 in use: close old Metro windows, or accept port 8082.
+- **`adb` not recognized:** Ensure `ANDROID_HOME` and `%ANDROID_HOME%\platform-tools` are on `PATH`.
+- **App shows `OFFLINE` in emulator/phone:** Confirm the FastAPI backend is running (`http://127.0.0.1:8000/api/health`), then run `adb reverse tcp:8000 tcp:8000` (or choose `http://10.0.2.2:8000` inside **Edge Server Settings** for emulators). Note that if the `adb` server restarts, `adb reverse` rules clear and must be re-applied (or keep `adb nodaemon server` running).
+- **Blank/black screen on Windows emulator:** Launch with `-gpu swiftshader_indirect`.
+- **Gradle download hangs on Windows IPv6:** `android/gradle.properties` already includes `-Djava.net.preferIPv4Stack=true`.
+- **Reload JS bundle manually:** Press `r` inside the Metro terminal (`npm start`) or run `adb shell input keyevent 82` in the emulator to open the React Native dev menu.

@@ -84,12 +84,76 @@ npm run dev      # http://localhost:5173
 npm run build
 ```
 
-### 3. Android App
+### 3. Android App (`android-app/`)
+
+See also [android-app/README.md](android-app/README.md) for the full mobile module & native PDF breakdown.
+
+#### Prerequisites
+- **Node.js:** `>= 22.11.0` (`package.json` `engines.node`) and `npm`
+- **JDK:** JDK 17 (`JAVA_HOME` pointing to JDK 17)
+- **Android SDK (`ANDROID_HOME`):**
+  - Platform-Tools (`adb`)
+  - Android SDK Build-Tools `37.0.0`, Compile SDK `37`, Target SDK `36`, Min SDK `24`
+  - Android NDK `27.1.12297006` and CMake
+  - Android Emulator + System Image (e.g., `system-images;android-34;google_apis;x86_64`) if running without a physical phone
+- **SDK Path File:** Ensure `android-app/android/local.properties` points to your local SDK:
+  ```properties
+  sdk.dir=C\:\\Users\\<you>\\AppData\\Local\\Android\\Sdk   # Windows example (use /Users/<you>/Library/Android/sdk on macOS)
+  ```
+
+#### Step 1: Start the FastAPI Edge Backend & Metro Bundler
+Keep the backend running on port `8000` (see Section 1 above), then install Android JS dependencies and start Metro in `android-app/`:
 ```bash
 cd android-app
 npm install
-npm test
-npx tsc --noEmit
-adb reverse tcp:8000 tcp:8000   # When testing on USB-connected Android device
-cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+npm start       # Starts Metro dev server on http://localhost:8081
 ```
+
+#### Step 2A: Run on an Android Emulator
+1. **Create an AVD (one-time setup if none exists):**
+   ```bash
+   sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
+   avdmanager create avd -n MedicScribe_API34 -k "system-images;android-34;google_apis;x86_64" -d "pixel_6"
+   ```
+2. **Boot the emulator:**
+   ```bash
+   emulator -avd MedicScribe_API34 -no-snapshot-load -no-boot-anim -gpu swiftshader_indirect
+   ```
+   > **Tip:** `-gpu swiftshader_indirect` avoids `gfxstream` blank/black-screen OpenGL errors on some Windows GPU drivers. In the emulator side toolbar (`...` -> **Microphone**), enable host microphone pass-through for voice dictation.
+3. **Wait for boot, forward Metro & Backend ports, and launch the app:**
+   ```bash
+   adb wait-for-device
+   adb reverse tcp:8081 tcp:8081   # Metro bundler
+   adb reverse tcp:8000 tcp:8000   # FastAPI edge backend (http://127.0.0.1:8000)
+   cd android-app
+   npm run android                 # Builds & installs com.fieldtorecord/.MainActivity
+   ```
+   Or install an already-built debug APK directly:
+   ```bash
+   adb install -r android-app/android/app/build/outputs/apk/debug/app-debug.apk
+   adb shell am start -n com.fieldtorecord/.MainActivity
+   ```
+
+#### Step 2B: Run on a Physical Android Device (USB or Ambulance Wi-Fi LAN)
+1. Enable **Developer options -> USB debugging** on your Android device and connect via USB (`adb devices` should show `device`).
+2. Forward ports and launch:
+   ```bash
+   adb reverse tcp:8081 tcp:8081
+   adb reverse tcp:8000 tcp:8000
+   cd android-app
+   npm run android
+   ```
+3. **Wireless LAN mode (without USB):** Tap the top-right status pill (`EDGE ON` / `OFFLINE`) in the app to open **Edge Server Settings**, choose or enter `http://<PC_LAN_IP>:8000` (for example `http://192.168.1.100:8000`), and tap **Save & Reconnect**. Emulator users can also choose the built-in `http://10.0.2.2:8000` preset if `adb reverse` is not active.
+
+#### Step 3: Tests, Typecheck, Lint & Standalone APK Build
+```bash
+cd android-app
+npx tsc --noEmit
+npm test
+npm run lint
+cd android
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug   # Use .\gradlew.bat on Windows
+```
+- **Output APK:** `android-app/android/app/build/outputs/apk/debug/app-debug.apk`
+- **Windows IPv4 Note:** `android/gradle.properties` sets `-Djava.net.preferIPv4Stack=true` so Gradle/SDK downloads do not stall on broken IPv6 routes.
+- **Persistent `adb reverse` Note:** If `adb` restarts or the USB cable reconnects, re-run `adb reverse tcp:8081 tcp:8081 && adb reverse tcp:8000 tcp:8000` (or run `adb nodaemon server` in a dedicated terminal).
