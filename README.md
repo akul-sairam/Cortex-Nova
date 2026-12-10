@@ -50,9 +50,7 @@ Coders-Nova/
 │   ├── src/                     # Flat dark clinical screens, components, API & storage
 │   └── __tests__/
 ├── models/                      # Local offline Whisper, Silero VAD & optional GGUF weights
-├── docs/screenshots/            # Reference screenshots
-├── start.bat                    # Windows launcher (FastAPI Edge Backend)
-└── start.sh                     # Unix launcher (FastAPI Edge Backend)
+└── docs/screenshots/            # Reference screenshots
 ```
 
 ---
@@ -64,7 +62,7 @@ Coders-Nova/
 cd backend
 pip install -r requirements.txt
 python -m pytest -v
-python main.py      # Or use ../start.sh / ../start.bat from the repo root
+python main.py
 ```
 *Swagger UI: `http://127.0.0.1:8000/docs`*
 
