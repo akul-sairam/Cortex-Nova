@@ -4,7 +4,9 @@ in-memory browser/Android audio decoding, FHIR bundle, SHA-256 ledger, and PDF e
 
 from __future__ import annotations
 
+import base64
 import io
+import time
 import wave
 from pathlib import Path
 
@@ -14,11 +16,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main as backend_main
-from ai_engine import edge_ai_instance
+from ai_engine import RealtimeAudioSession, edge_ai_instance
 from ledger import CryptographicLedger
 from normalizer import convert_to_fhir_bundle, normalize_clinical_data
 from schemas import ClinicalExtraction
+from stt_engine.asr import ASRResult
 from stt_engine.audio import decode_audio_bytes_to_mono_float32
+from stt_engine.config import EngineConfig
+from stt_engine.pipeline import STTPipeline
 from stt_engine.postprocess import normalize_transcript
 from stt_engine.vad import SileroVAD, SpeechSegmenter
 
@@ -285,3 +290,188 @@ def test_fastapi_endpoints_ledger_and_pdf(tmp_path: Path, monkeypatch: pytest.Mo
     )
     assert pdf_post.status_code == 200
     assert pdf_post.content.startswith(b"%PDF-")
+
+
+class _StubVAD:
+    def reset(self) -> None:
+        pass
+
+    def speech_probability(self, frame: np.ndarray) -> float:
+        return 0.9 if float(np.max(np.abs(frame))) > 0.05 else 0.01
+
+
+class _StubASR:
+    def transcribe(self, audio: np.ndarray, sample_rate: int = 16000, beam_size=None) -> ASRResult:
+        dur = audio.size / float(sample_rate)
+        text = "Medic 4 chest pain" if beam_size == 1 else "Medic 4 on scene with severe chest pain."
+        return ASRResult(text=text, latency_ms=5.0, audio_duration_s=dur, rtf=0.02)
+
+
+def test_websocket_realtime_transcribe_streams_partials_and_final(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    isolated_ledger = CryptographicLedger(db_path=str(tmp_path / "ws_stream.db"))
+    monkeypatch.setattr(backend_main, "ledger_instance", isolated_ledger)
+
+    def _build_stub_session(on_event):
+        cfg = EngineConfig(
+            sample_rate=16000,
+            frame_samples=512,
+            enable_partials=True,
+            partial_interval_ms=0,
+            min_partial_audio_ms=100,
+            silence_hangover_ms=160,
+            min_speech_ms=96,
+        )
+        pipeline = STTPipeline(config=cfg, on_event=on_event, vad=_StubVAD(), asr=_StubASR())
+        return RealtimeAudioSession(pipeline=pipeline)
+
+    monkeypatch.setattr(edge_ai_instance, "create_stream_session", _build_stub_session)
+
+    client = TestClient(backend_main.app)
+    health = client.get("/api/health").json()
+    assert health["ws_endpoint"] == "/ws/transcribe"
+    initial_height = isolated_ledger.get_latest_block().index
+
+    voiced = (np.ones(512 * 15, dtype=np.float32) * 0.4 * 32767.0).astype("<i2").tobytes()
+    silence = np.zeros(512 * 8, dtype="<i2").tobytes()
+
+    with client.websocket_connect("/ws/transcribe") as ws:
+        ws.send_json(
+            {
+                "type": "start",
+                "encounter_id": "WS-LIVE-1",
+                "call_sign": "Medic 4",
+                "auto_extract": True,
+                "sample_rate": 16000,
+                "channels": 1,
+                "encoding": "pcm_s16le",
+            }
+        )
+        ready_msg = ws.receive_json()
+        assert ready_msg["type"] == "ready"
+        assert ready_msg["session_id"]
+        assert ready_msg["sample_rate"] == 16000
+
+        # Stream raw binary PCM chunks and confirm partial never writes to ledger
+        half = len(voiced) // 2
+        ws.send_bytes(voiced[:half])
+        ws.send_bytes(voiced[half:])
+        assert isolated_ledger.get_latest_block().index == initial_height
+
+        ws.send_bytes(silence)
+        ws.send_json({"type": "stop"})
+
+        events = []
+        while True:
+            msg = ws.receive_json()
+            events.append(msg)
+            if msg["type"] == "completed":
+                break
+
+    kinds = [e["type"] for e in events]
+    assert "partial" in kinds
+    assert "final" in kinds
+    completed = events[-1]
+    assert completed["type"] == "completed"
+    assert "Medic 4 on scene" in completed["transcript"]
+    assert completed["clinical_response"] is not None
+    assert completed["clinical_response"]["encounter_id"] == "WS-LIVE-1"
+    assert isolated_ledger.get_latest_block().index == initial_height + 1
+    assert isolated_ledger.verify_integrity().is_valid is True
+
+
+def test_websocket_cancel_and_disconnect_cleanup_without_ledger_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    isolated_ledger = CryptographicLedger(db_path=str(tmp_path / "ws_cancel.db"))
+    monkeypatch.setattr(backend_main, "ledger_instance", isolated_ledger)
+    created_sessions: list[RealtimeAudioSession] = []
+
+    def _build_stub_session(on_event):
+        cfg = EngineConfig(
+            sample_rate=16000,
+            frame_samples=512,
+            enable_partials=True,
+            partial_interval_ms=0,
+            min_partial_audio_ms=96,
+            silence_hangover_ms=500,
+            min_speech_ms=96,
+        )
+        pipeline = STTPipeline(config=cfg, on_event=on_event, vad=_StubVAD(), asr=_StubASR())
+        sess = RealtimeAudioSession(pipeline=pipeline)
+        created_sessions.append(sess)
+        return sess
+
+    monkeypatch.setattr(edge_ai_instance, "create_stream_session", _build_stub_session)
+    client = TestClient(backend_main.app)
+    initial_height = isolated_ledger.get_latest_block().index
+    voiced = (np.ones(512 * 10, dtype=np.float32) * 0.4 * 32767.0).astype("<i2").tobytes()
+
+    # 1. Explicit cancel empties buffers and skips ledger
+    with client.websocket_connect("/ws/transcribe") as ws:
+        ws.send_json({"type": "start", "auto_extract": True})
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_bytes(voiced)
+        ws.send_json({"type": "cancel"})
+        while True:
+            ev = ws.receive_json()
+            if ev["type"] == "cancelled":
+                break
+
+    assert len(created_sessions[0]._pcm_buf) == 0
+    assert created_sessions[0].pipeline._pending_partial is None
+    assert len(created_sessions[0].pipeline._final_queue) == 0
+    assert isolated_ledger.get_latest_block().index == initial_height
+
+    # 2. Abrupt disconnect mid-speech cleans up buffers and never seals ledger
+    with client.websocket_connect("/ws/transcribe") as ws:
+        ws.send_json({"type": "start", "auto_extract": True})
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_bytes(voiced[:300])  # Unaligned partial leftover PCM
+
+    assert len(created_sessions[1]._pcm_buf) == 0
+    assert created_sessions[1]._closed is True
+    assert isolated_ledger.get_latest_block().index == initial_height
+
+
+def test_backpressure_coalescing_under_slow_asr():
+    class _SlowStubASR:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def transcribe(self, audio: np.ndarray, sample_rate: int = 16000, beam_size=None) -> ASRResult:
+            self.calls += 1
+            time.sleep(0.05)
+            dur = audio.size / float(sample_rate)
+            text = "Medic four chest pain" if beam_size == 1 else "Medic 4 severe chest pain."
+            return ASRResult(text=text, latency_ms=50.0, audio_duration_s=dur, rtf=0.2)
+
+    events = []
+    cfg = EngineConfig(
+        sample_rate=16000,
+        frame_samples=512,
+        enable_partials=True,
+        partial_interval_ms=0,
+        min_partial_audio_ms=32,
+        silence_hangover_ms=128,
+        min_speech_ms=64,
+    )
+    slow_asr = _SlowStubASR()
+    pipeline = STTPipeline(config=cfg, on_event=events.append, vad=_StubVAD(), asr=slow_asr)
+    sess = RealtimeAudioSession(pipeline=pipeline)
+    sess.start()
+
+    # Rapidly feed 20 active frames while slow ASR blocks -> must coalesce partials
+    voiced_frame = (np.ones(512, dtype=np.float32) * 0.4 * 32767.0).astype("<i2").tobytes()
+    for _ in range(20):
+        sess.push_pcm16_bytes(voiced_frame)
+        time.sleep(0.004)
+    sess.stop()
+
+    assert pipeline.coalesced_partials >= 1
+    assert pipeline._pending_partial is None
+    assert len(pipeline._final_queue) == 0
+    assert any(ev.type == "final" for ev in events)

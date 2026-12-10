@@ -7,7 +7,10 @@ import com.facebook.react.uimanager.ViewManager
 
 class EmsPdfPackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
-        return listOf(EmsPdfModule(reactContext))
+        return listOf(
+            EmsPdfModule(reactContext),
+            EmsAudioStreamModule(reactContext),
+        )
     }
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> {

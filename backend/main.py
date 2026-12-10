@@ -20,6 +20,9 @@ EDGE COMPUTING ARCHITECTURE & ASYNC DESIGN:
 """
 
 import asyncio
+import base64
+import json
+import os
 import re
 import sqlite3
 import time
@@ -27,7 +30,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -45,6 +48,7 @@ from schemas import (
     ProcessNoteResponse,
     TranscribeResponse,
 )
+from stt_engine.pipeline import TranscriptionEvent
 
 
 app = FastAPI(
@@ -200,6 +204,213 @@ async def transcribe_audio(
         processing_time_ms=round(elapsed_ms, 1),
         metadata=metadata,
     )
+
+
+@app.websocket("/ws/transcribe")
+async def websocket_realtime_transcribe(websocket: WebSocket) -> None:
+    """
+    Real-time bidirectional PCM-16LE streaming speech-to-text endpoint.
+
+    Client -> Server:
+      - Control JSON: {"type": "start", "encounter_id": "...", "call_sign": "...", "auto_extract": bool, "sample_rate": 16000, "channels": 1, "encoding": "pcm_s16le"}
+      - Binary frames: raw 16 kHz mono signed 16-bit LE PCM audio
+      - JSON frames: {"type": "pcm16", "data": "<base64>"}, {"type": "stop"}, or {"type": "cancel"}
+
+    Server -> Client:
+      - {"type": "ready", "session_id": "...", "sample_rate": 16000, "frame_samples": 512, "encoding": "pcm_s16le"}
+      - {"type": "partial", "segment_id": N, "text": "...", "is_speech": true, ...}
+      - {"type": "final", "segment_id": N, "text": "...", ...}
+      - {"type": "completed", "session_id": "...", "transcript": "...", "clinical_response": {...} | null}
+      - {"type": "cancelled", "session_id": "..."}
+      - {"type": "error", "message": "..."}
+    """
+    await websocket.accept()
+    loop = asyncio.get_running_loop()
+    session_id = uuid.uuid4().hex[:12]
+    out_queue: asyncio.Queue[Optional[Dict[str, Any]]] = asyncio.Queue()
+    committed_segments: Dict[int, str] = {}
+    session = None
+    ready_sent = False
+    finished_cleanly = False
+
+    encounter_id: Optional[str] = None
+    call_sign: Optional[str] = "Medic 1"
+    auto_extract = False
+
+    def _on_stt_event(ev: TranscriptionEvent) -> None:
+        loop.call_soon_threadsafe(
+            out_queue.put_nowait,
+            {
+                "type": ev.type,
+                "segment_id": ev.utterance_id,
+                "utterance_id": ev.utterance_id,
+                "text": ev.text,
+                "is_speech": ev.type == "partial",
+                "latency_ms": round(ev.latency_ms, 1),
+                "audio_duration_s": round(ev.audio_duration_s, 3),
+                "rtf": round(ev.rtf, 3),
+            },
+        )
+
+    async def _ensure_session_started() -> bool:
+        nonlocal session, ready_sent
+        if session is None:
+            try:
+                session = await asyncio.to_thread(edge_ai_instance.create_stream_session, _on_stt_event)
+                session.start()
+            except Exception as exc:
+                try:
+                    await websocket.send_json({"type": "error", "message": str(exc)})
+                    await websocket.close(code=1011)
+                except Exception:
+                    pass
+                return False
+        if not ready_sent:
+            ready_sent = True
+            await websocket.send_json(
+                {
+                    "type": "ready",
+                    "session_id": session_id,
+                    "sample_rate": session.pipeline.config.sample_rate,
+                    "frame_samples": session.frame_samples,
+                    "encoding": "pcm_s16le",
+                }
+            )
+        return True
+
+    async def _sender_loop() -> None:
+        while True:
+            item = await out_queue.get()
+            if item is None:
+                break
+            if item.get("type") == "final" and item.get("text"):
+                committed_segments[int(item["segment_id"])] = str(item["text"])
+            try:
+                await websocket.send_json(item)
+            except (WebSocketDisconnect, RuntimeError):
+                break
+
+    sender_task = asyncio.create_task(_sender_loop())
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+
+            raw_bytes = msg.get("bytes")
+            if raw_bytes is not None:
+                if not await _ensure_session_started():
+                    break
+                try:
+                    await asyncio.to_thread(session.push_pcm16_bytes, raw_bytes)
+                except ValueError as limit_err:
+                    await websocket.send_json({"type": "error", "message": str(limit_err)})
+                    break
+                continue
+
+            text_payload = msg.get("text")
+            if text_payload is None:
+                continue
+            try:
+                ctrl = json.loads(text_payload)
+            except json.JSONDecodeError:
+                await websocket.send_json({"type": "error", "message": "Malformed JSON frame"})
+                continue
+
+            ctrl_type = ctrl.get("type")
+            if ctrl_type == "start":
+                if session is None:
+                    encounter_id = ctrl.get("encounter_id") or None
+                    call_sign = ctrl.get("call_sign") or "Medic 1"
+                    auto_extract = bool(ctrl.get("auto_extract", False))
+                if not await _ensure_session_started():
+                    break
+            elif ctrl_type == "pcm16":
+                b64_data = ctrl.get("data")
+                if isinstance(b64_data, str) and b64_data:
+                    if not await _ensure_session_started():
+                        break
+                    try:
+                        raw_pcm = base64.b64decode(b64_data, validate=True)
+                    except ValueError:
+                        await websocket.send_json({"type": "error", "message": "Invalid base64 PCM chunk"})
+                        continue
+                    try:
+                        await asyncio.to_thread(session.push_pcm16_bytes, raw_pcm)
+                    except ValueError as limit_err:
+                        await websocket.send_json({"type": "error", "message": str(limit_err)})
+                        break
+            elif ctrl_type == "cancel":
+                finished_cleanly = True
+                if session is not None:
+                    await asyncio.to_thread(session.cancel)
+                committed_segments.clear()
+                await out_queue.put(None)
+                await sender_task
+                try:
+                    await websocket.send_json({"type": "cancelled", "session_id": session_id})
+                except (WebSocketDisconnect, RuntimeError):
+                    pass
+                break
+            elif ctrl_type == "stop":
+                finished_cleanly = True
+                stop_t0 = time.perf_counter()
+                if session is not None:
+                    await asyncio.to_thread(session.stop)
+                await out_queue.put(None)
+                await sender_task
+
+                final_transcript = " ".join(
+                    committed_segments[idx]
+                    for idx in sorted(committed_segments)
+                    if committed_segments[idx]
+                ).strip()
+
+                clinical_payload: Optional[Dict[str, Any]] = None
+                if auto_extract and final_transcript:
+                    process_resp = await _run_text_to_record_pipeline(
+                        transcript=final_transcript,
+                        encounter_id=encounter_id,
+                        call_sign=call_sign,
+                        start_total=stop_t0,
+                        asr_meta={
+                            "engine": f"stt-engine-stream ({edge_ai_instance.whisper_model_size} int8)",
+                            "model": edge_ai_instance.whisper_model_size,
+                            "vad_filtered": True,
+                            "vad_backend": (
+                                edge_ai_instance.stt_config.resolved_vad_path().name
+                                if edge_ai_instance.vad_available()
+                                else "silero"
+                            ),
+                            "container_format": "pcm_s16le",
+                        },
+                    )
+                    clinical_payload = process_resp.model_dump()
+
+                try:
+                    await websocket.send_json(
+                        {
+                            "type": "completed",
+                            "session_id": session_id,
+                            "transcript": final_transcript,
+                            "clinical_response": clinical_payload,
+                        }
+                    )
+                except (WebSocketDisconnect, RuntimeError):
+                    pass
+                break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if session is not None and not finished_cleanly:
+            await asyncio.to_thread(session.cancel)
+        committed_segments.clear()
+        if not sender_task.done():
+            await out_queue.put(None)
+            try:
+                await sender_task
+            except Exception:
+                pass
 
 
 # ============================================================================
@@ -594,4 +805,5 @@ async def verify_ledger_chain() -> LedgerVerificationResult:
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    dev_reload = os.getenv("EMS_DEV_RELOAD", "0") == "1"
+    uvicorn.run("main:app" if dev_reload else app, host="0.0.0.0", port=8000, reload=dev_reload)

@@ -5,11 +5,15 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import {
+  buildWebSocketUrl,
   downloadResilientPdf,
   fetchHealth,
+  openRealtimeTranscribeSocket,
   processClinicalText,
 } from '../src/api';
 import { arrayBufferToBase64, isPdfMagicHeader } from '../src/native/emsPdf';
+import { computeLiveTranscriptParts } from '../src/liveTranscript';
+import { base64ToUint8Array } from '../src/native/emsAudioStream';
 import { normalizeServerUrl } from '../src/storage';
 import App from '../App';
 
@@ -221,5 +225,138 @@ describe('MedicScribe EMS Android App', () => {
 
     const res = await processClinicalText('Gave 324 mg aspirin', null, 'Medic 4', 'http://127.0.0.1:8000');
     expect(res.encounter_id).toBe('EMS-1');
+  });
+
+  test('buildWebSocketUrl and openRealtimeTranscribeSocket stream binary PCM, partial/final events, and handle disconnects', async () => {
+    expect(buildWebSocketUrl('http://10.0.2.2:8000/', '/ws/transcribe')).toBe(
+      'ws://10.0.2.2:8000/ws/transcribe',
+    );
+    expect(buildWebSocketUrl('https://edge.ems:8443', 'ws/transcribe')).toBe(
+      'wss://edge.ems:8443/ws/transcribe',
+    );
+    expect(Array.from(base64ToUint8Array('AQID'))).toEqual([1, 2, 3]);
+
+    // Pure live transcript segment merging (confirmed final + non-duplicate partial tail)
+    const committed = new Map<number, string>([[1, 'Medic 4 on scene.']]);
+    const midStream = computeLiveTranscriptParts('Dispatch:', committed, {
+      segmentId: 2,
+      text: '65-year-old chest',
+    });
+    expect(midStream.confirmedText).toBe('Dispatch: Medic 4 on scene.');
+    expect(midStream.partialTail).toBe('65-year-old chest');
+    expect(midStream.combinedText).toBe('Dispatch: Medic 4 on scene. 65-year-old chest');
+
+    // Committed segment supersedes partial tail cleanly
+    committed.set(2, '65-year-old male with chest pain.');
+    const resolvedSeg = computeLiveTranscriptParts('Dispatch:', committed, {
+      segmentId: 2,
+      text: '65-year-old chest',
+    });
+    expect(resolvedSeg.partialTail).toBe('');
+    expect(resolvedSeg.combinedText).toBe(
+      'Dispatch: Medic 4 on scene. 65-year-old male with chest pain.',
+    );
+
+    const sentFrames: Array<string | ArrayBuffer> = [];
+    const sockets: MockWebSocket[] = [];
+    class MockWebSocket {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor(public url: string) {
+        sockets.push(this);
+        setTimeout(() => {
+          this.onopen?.();
+        }, 0);
+      }
+      send(payload: string | ArrayBuffer) {
+        sentFrames.push(payload);
+        if (typeof payload !== 'string') {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'partial',
+              segment_id: 1,
+              text: 'Medic 4',
+              is_speech: true,
+              latency_ms: 10,
+              audio_duration_s: 0.5,
+              rtf: 0.04,
+            }),
+          });
+          return;
+        }
+        const parsed = JSON.parse(payload);
+        if (parsed.type === 'start') {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'ready',
+              session_id: 'sess-123',
+              sample_rate: 16000,
+              frame_samples: 512,
+              encoding: 'pcm_s16le',
+            }),
+          });
+        } else if (parsed.type === 'stop') {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'final',
+              segment_id: 1,
+              text: 'Medic 4 on scene with chest pain.',
+              is_speech: false,
+              latency_ms: 20,
+              audio_duration_s: 1.5,
+              rtf: 0.05,
+            }),
+          });
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'completed',
+              session_id: 'sess-123',
+              transcript: 'Medic 4 on scene with chest pain.',
+              clinical_response: null,
+            }),
+          });
+        }
+      }
+      close() {}
+    }
+    const prevWs = (globalThis as any).WebSocket;
+    (globalThis as any).WebSocket = MockWebSocket;
+
+    try {
+      const partials: string[] = [];
+      const finals: string[] = [];
+      const lostReasons: string[] = [];
+      const session = await openRealtimeTranscribeSocket(
+        'http://127.0.0.1:8000',
+        {
+          onPartial: m => partials.push(m.text),
+          onFinal: m => finals.push(m.text),
+          onConnectionLost: r => lostReasons.push(r),
+        },
+        { encounterId: 'ENC-55', callSign: 'Medic 4', autoExtract: true },
+      );
+      session.sendPcmChunk('AAAA');
+      const completed = await session.stopAndAwaitCompleted();
+
+      expect(partials).toEqual(['Medic 4']);
+      expect(finals).toEqual(['Medic 4 on scene with chest pain.']);
+      expect(completed.transcript).toBe('Medic 4 on scene with chest pain.');
+      expect(sentFrames.some(f => typeof f === 'string' && f.includes('"type":"start"'))).toBe(true);
+      expect(sentFrames.some(f => f instanceof ArrayBuffer)).toBe(true);
+      expect(sentFrames.some(f => typeof f === 'string' && f.includes('"type":"stop"'))).toBe(true);
+
+      // Verify unexpected socket drop mid-session notifies onConnectionLost for Fallback Mode
+      await openRealtimeTranscribeSocket('http://127.0.0.1:8000', {
+        onConnectionLost: r => lostReasons.push(r),
+      });
+      sockets[1].onclose?.();
+      expect(lostReasons.length).toBe(1);
+    } finally {
+      (globalThis as any).WebSocket = prevWs;
+    }
   });
 });

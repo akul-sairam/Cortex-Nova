@@ -1,3 +1,4 @@
+import { base64ToUint8Array } from './native/emsAudioStream';
 import { isPdfMagicHeader, savePdfBytes } from './native/emsPdf';
 import { DEFAULT_SERVER_URL, normalizeServerUrl } from './storage';
 import type {
@@ -7,6 +8,8 @@ import type {
   LedgerVerificationResult,
   PatientHistorySummary,
   ProcessNoteResponse,
+  RealtimeCompletedResult,
+  RealtimeTranscriptMessage,
   TranscribeResponse,
 } from './types';
 
@@ -93,6 +96,310 @@ function inferAudioUploadMeta(audioPath: string): { uri: string; name: string; t
     name: cleanName,
     type: mimeMap[ext] || 'audio/mp4',
   };
+}
+
+export interface RealtimeStartOptions {
+  encounterId?: string | null;
+  callSign?: string;
+  autoExtract?: boolean;
+  sampleRate?: number;
+  channels?: number;
+}
+
+export interface RealtimeTranscribeCallbacks {
+  onPartial?: (msg: Extract<RealtimeTranscriptMessage, { type: 'partial' }>) => void;
+  onFinal?: (msg: Extract<RealtimeTranscriptMessage, { type: 'final' }>) => void;
+  onError?: (message: string) => void;
+  onConnectionLost?: (reason: string) => void;
+}
+
+export interface RealtimeTranscribeSession {
+  sendPcmBinary: (pcmBytes: Uint8Array) => void;
+  sendPcmChunk: (pcmBase64: string) => void;
+  stopAndAwaitCompleted: (timeoutMs?: number) => Promise<RealtimeCompletedResult>;
+  cancel: () => void;
+  abort: () => void;
+  isConnected: () => boolean;
+}
+
+export function buildWebSocketUrl(
+  serverUrl: string = DEFAULT_SERVER_URL,
+  path: string = '/ws/transcribe',
+): string {
+  const httpBase = normalizeServerUrl(serverUrl);
+  const wsBase = httpBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return `${wsBase}${cleanPath}`;
+}
+
+export function openRealtimeTranscribeSocket(
+  serverUrl: string = DEFAULT_SERVER_URL,
+  callbacks: RealtimeTranscribeCallbacks = {},
+  startOptions: RealtimeStartOptions = {},
+  connectTimeoutMs: number = 6000,
+): Promise<RealtimeTranscribeSession> {
+  const wsUrl = buildWebSocketUrl(serverUrl, '/ws/transcribe');
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let settledConnect = false;
+    let clientClosing = false;
+    let stopResolved = false;
+    let resolveStop: ((result: RealtimeCompletedResult) => void) | null = null;
+    let rejectStop: ((err: Error) => void) | null = null;
+    let stopTimer: ReturnType<typeof setTimeout> | null = null;
+    const finalizedBySegment = new Map<number, string>();
+
+    const getCommittedTranscript = () =>
+      Array.from(finalizedBySegment.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([, txt]) => txt)
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+
+    const clearStopWaiters = () => {
+      if (stopTimer) {
+        clearTimeout(stopTimer);
+        stopTimer = null;
+      }
+      resolveStop = null;
+      rejectStop = null;
+    };
+
+    const connectTimer = setTimeout(() => {
+      if (!settledConnect) {
+        settledConnect = true;
+        clientClosing = true;
+        try {
+          ws.close();
+        } catch {
+          // Ignore close error on timeout
+        }
+        reject(
+          new ApiError(
+            `Real-time transcription timed out contacting ${wsUrl}. Verify Server Settings.`,
+            undefined,
+            true,
+          ),
+        );
+      }
+    }, connectTimeoutMs);
+
+    const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
+      const ab = new ArrayBuffer(bytes.byteLength);
+      new Uint8Array(ab).set(bytes);
+      return ab;
+    };
+
+    const session: RealtimeTranscribeSession = {
+      isConnected: () => ws.readyState === WebSocket.OPEN && settledConnect && !clientClosing,
+      sendPcmBinary: (pcmBytes: Uint8Array) => {
+        if (ws.readyState === WebSocket.OPEN && pcmBytes.byteLength > 0 && !clientClosing) {
+          ws.send(toArrayBuffer(pcmBytes));
+        }
+      },
+      sendPcmChunk: (pcmBase64: string) => {
+        if (ws.readyState === WebSocket.OPEN && pcmBase64 && !clientClosing) {
+          const bytes = base64ToUint8Array(pcmBase64);
+          if (bytes.byteLength > 0) {
+            ws.send(toArrayBuffer(bytes));
+          }
+        }
+      },
+      stopAndAwaitCompleted: (timeoutMs = 20000) => {
+        clientClosing = true;
+        if (ws.readyState !== WebSocket.OPEN) {
+          return Promise.resolve({
+            transcript: getCommittedTranscript(),
+            clinical_response: null,
+          });
+        }
+        return new Promise<RealtimeCompletedResult>((res, rej) => {
+          stopResolved = false;
+          resolveStop = res;
+          rejectStop = rej;
+          stopTimer = setTimeout(() => {
+            if (!stopResolved) {
+              stopResolved = true;
+              clearStopWaiters();
+              try {
+                ws.close();
+              } catch {
+                // Ignore close race
+              }
+              res({ transcript: getCommittedTranscript(), clinical_response: null });
+            }
+          }, timeoutMs);
+          try {
+            ws.send(JSON.stringify({ type: 'stop' }));
+          } catch {
+            stopResolved = true;
+            clearStopWaiters();
+            res({ transcript: getCommittedTranscript(), clinical_response: null });
+          }
+        });
+      },
+      cancel: () => {
+        clientClosing = true;
+        clearTimeout(connectTimer);
+        clearStopWaiters();
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'cancel' }));
+          }
+          ws.close();
+        } catch {
+          // Ignore close error
+        }
+      },
+      abort: () => {
+        clientClosing = true;
+        clearTimeout(connectTimer);
+        clearStopWaiters();
+        try {
+          ws.close();
+        } catch {
+          // Ignore close error
+        }
+      },
+    };
+
+    ws.onopen = () => {
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'start',
+            encounter_id: startOptions.encounterId?.trim() || null,
+            call_sign: startOptions.callSign?.trim() || 'Medic 1',
+            auto_extract: Boolean(startOptions.autoExtract),
+            sample_rate: startOptions.sampleRate ?? 16000,
+            channels: startOptions.channels ?? 1,
+            encoding: 'pcm_s16le',
+          }),
+        );
+      } catch {
+        // Error handler handles socket issues
+      }
+    };
+
+    ws.onmessage = event => {
+      let msg: RealtimeTranscriptMessage;
+      try {
+        msg = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'ready') {
+        if (!settledConnect) {
+          settledConnect = true;
+          clearTimeout(connectTimer);
+          resolve(session);
+        }
+        return;
+      }
+
+      if (msg.type === 'partial') {
+        callbacks.onPartial?.(msg);
+        return;
+      }
+
+      if (msg.type === 'final') {
+        const segId = msg.segment_id ?? msg.utterance_id ?? finalizedBySegment.size + 1;
+        if (msg.text) {
+          finalizedBySegment.set(segId, msg.text);
+        }
+        callbacks.onFinal?.(msg);
+        return;
+      }
+
+      if (msg.type === 'completed') {
+        if (!stopResolved && resolveStop) {
+          stopResolved = true;
+          const finish = resolveStop;
+          clearStopWaiters();
+          try {
+            ws.close();
+          } catch {
+            // Ignore close race
+          }
+          finish({
+            transcript: msg.transcript || getCommittedTranscript(),
+            clinical_response: msg.clinical_response ?? null,
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'error') {
+        if (!settledConnect) {
+          settledConnect = true;
+          clientClosing = true;
+          clearTimeout(connectTimer);
+          try {
+            ws.close();
+          } catch {
+            // Ignore
+          }
+          reject(new ApiError(msg.message || 'Real-time ASR server error'));
+          return;
+        }
+        if (!stopResolved && rejectStop) {
+          stopResolved = true;
+          const fail = rejectStop;
+          clearStopWaiters();
+          fail(new ApiError(msg.message || 'Real-time ASR server error'));
+          return;
+        }
+        callbacks.onError?.(msg.message);
+      }
+    };
+
+    ws.onerror = () => {
+      if (!settledConnect) {
+        settledConnect = true;
+        clientClosing = true;
+        clearTimeout(connectTimer);
+        reject(
+          new ApiError(
+            `Cannot connect to live voice stream at ${wsUrl}. Verify Server Settings or ADB reverse tcp:8000.`,
+            undefined,
+            true,
+          ),
+        );
+        return;
+      }
+      if (!clientClosing) {
+        callbacks.onConnectionLost?.('WebSocket connection interrupted during dictation');
+      }
+    };
+
+    ws.onclose = () => {
+      clearTimeout(connectTimer);
+      if (!settledConnect) {
+        settledConnect = true;
+        clientClosing = true;
+        reject(
+          new ApiError(
+            `Live voice stream closed unexpectedly at ${wsUrl}.`,
+            undefined,
+            true,
+          ),
+        );
+        return;
+      }
+      if (!clientClosing && !stopResolved) {
+        callbacks.onConnectionLost?.('WebSocket disconnected cleanly before stop');
+        return;
+      }
+      if (!stopResolved && resolveStop) {
+        stopResolved = true;
+        const finish = resolveStop;
+        clearStopWaiters();
+        finish({ transcript: getCommittedTranscript(), clinical_response: null });
+      }
+    };
+  });
 }
 
 export async function fetchHealth(serverUrl: string = DEFAULT_SERVER_URL): Promise<HealthTelemetry> {

@@ -166,11 +166,54 @@ export interface HealthTelemetry {
   slm_engine?: string;
   llm_configured: boolean;
   ner_enabled?: boolean;
+  realtime_streaming?: boolean;
+  ws_endpoint?: string;
   ledger_block_height: number;
   latest_block_hash: string;
   offline_ready?: boolean;
   timestamp: string;
 }
+
+export interface RealtimeTranscriptEvent {
+  type: 'partial' | 'final';
+  segment_id: number;
+  utterance_id?: number;
+  text: string;
+  is_speech?: boolean;
+  latency_ms: number;
+  audio_duration_s: number;
+  rtf: number;
+}
+
+export interface RealtimeCompletedResult {
+  transcript: string;
+  clinical_response?: ProcessNoteResponse | null;
+}
+
+export type RealtimeTranscriptMessage =
+  | {
+      type: 'ready';
+      session_id: string;
+      sample_rate: number;
+      frame_samples: number;
+      encoding: string;
+    }
+  | (RealtimeTranscriptEvent & { type: 'partial' })
+  | (RealtimeTranscriptEvent & { type: 'final' })
+  | {
+      type: 'completed';
+      session_id?: string;
+      transcript: string;
+      clinical_response?: ProcessNoteResponse | null;
+    }
+  | {
+      type: 'cancelled';
+      session_id?: string;
+    }
+  | {
+      type: 'error';
+      message: string;
+    };
 
 export interface PdfPagePreview {
   page: number;

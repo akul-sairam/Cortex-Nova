@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import queue
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +21,7 @@ from stt_engine.audio import (
     load_wav_mono_float32,
 )
 from stt_engine.config import EngineConfig
-from stt_engine.vad import SileroVAD, SpeechSegmenter
+from stt_engine.vad import SileroVAD, SpeechSegmenter, VADBackend
 
 
 @dataclass(slots=True)
@@ -50,13 +50,19 @@ class STTPipeline:
         self,
         config: EngineConfig | None = None,
         on_event: Callable[[TranscriptionEvent], None] | None = None,
+        vad: VADBackend | None = None,
+        asr: OfflineASR | None = None,
     ) -> None:
         self.config = config or EngineConfig()
         self.on_event = on_event
 
-        self.vad = SileroVAD(
-            model_path=self.config.resolved_vad_path(),
-            sample_rate=self.config.sample_rate,
+        self.vad: VADBackend = (
+            vad
+            if vad is not None
+            else SileroVAD(
+                model_path=self.config.resolved_vad_path(),
+                sample_rate=self.config.sample_rate,
+            )
         )
         self.segmenter = SpeechSegmenter(
             vad=self.vad,
@@ -69,83 +75,142 @@ class STTPipeline:
             min_speech_ms=self.config.min_speech_ms,
             max_speech_ms=self.config.max_speech_ms,
         )
-        self.asr = OfflineASR(
-            model_dir=self.config.resolved_asr_dir(),
-            compute_type=self.config.compute_type,
-            cpu_threads=self.config.cpu_threads,
-            num_workers=self.config.num_workers,
-            beam_size=self.config.beam_size,
+        self.asr = (
+            asr
+            if asr is not None
+            else OfflineASR(
+                model_dir=self.config.resolved_asr_dir(),
+                compute_type=self.config.compute_type,
+                cpu_threads=self.config.cpu_threads,
+                num_workers=self.config.num_workers,
+                beam_size=self.config.beam_size,
+            )
         )
 
-        self._job_queue: queue.Queue[_ASRJob | None] = queue.Queue(maxsize=16)
+        self._cond = threading.Condition()
+        self._pending_partial: _ASRJob | None = None
+        self._final_queue: deque[_ASRJob] = deque()
+        self._stop_requested = False
+        self._cancelled = False
+        self.coalesced_partials = 0
+
         self._utterance_id = 0
         self._last_partial_time = 0.0
         self._last_partial_text = ""
+        self._prev_partial_words: dict[int, list[str]] = {}
+        self._stable_prefix_words: dict[int, list[str]] = {}
         self._stream_worker: threading.Thread | None = None
 
+    def _reset_scheduler(self) -> None:
+        with self._cond:
+            self._pending_partial = None
+            self._final_queue.clear()
+            self._stop_requested = False
+            self._cancelled = False
+        self.coalesced_partials = 0
+        self._utterance_id = 0
+        self._last_partial_time = 0.0
+        self._last_partial_text = ""
+        self._prev_partial_words.clear()
+        self._stable_prefix_words.clear()
+
+    def _stabilize_partial(self, utterance_id: int, raw_text: str) -> str:
+        """Apply conservative local-agreement stabilization so partial prefixes don't flicker."""
+        words = raw_text.split()
+        if not words:
+            return ""
+        prev_words = self._prev_partial_words.get(utterance_id, [])
+        lcp = 0
+        for a, b in zip(prev_words, words):
+            if a.lower() == b.lower():
+                lcp += 1
+            else:
+                break
+
+        locked = self._stable_prefix_words.get(utterance_id, [])
+        if lcp > len(locked):
+            locked = words[:lcp]
+            self._stable_prefix_words[utterance_id] = locked
+
+        self._prev_partial_words[utterance_id] = words
+        if locked and len(words) >= len(locked):
+            merged = locked + words[len(locked) :]
+            return " ".join(merged)
+        return raw_text
+
     def _enqueue_job(self, job: _ASRJob) -> None:
-        """Enqueue an ASR job, dropping stale partial jobs if CPU is behind."""
-        if not job.is_final and self._job_queue.full():
-            return
-        if job.is_final and self._job_queue.full():
-            # Drain non-final jobs to make room for the final utterance.
-            kept: list[_ASRJob | None] = []
-            while not self._job_queue.empty():
-                try:
-                    item = self._job_queue.get_nowait()
-                    if item is None or item.is_final:
-                        kept.append(item)
-                except queue.Empty:
-                    break
-            for item in kept:
-                try:
-                    self._job_queue.put_nowait(item)
-                except queue.Full:
-                    break
-        try:
-            self._job_queue.put_nowait(job)
-        except queue.Full:
-            pass
+        """Coalesce partial jobs to keep only the latest buffer while queuing all finals."""
+        with self._cond:
+            if self._cancelled:
+                return
+            if job.is_final:
+                if (
+                    self._pending_partial is not None
+                    and self._pending_partial.utterance_id <= job.utterance_id
+                ):
+                    self._pending_partial = None
+                self._final_queue.append(job)
+            else:
+                if self._pending_partial is not None:
+                    self.coalesced_partials += 1
+                self._pending_partial = job
+            self._cond.notify()
+
+    def _next_job(self) -> _ASRJob | None:
+        with self._cond:
+            while not self._cancelled:
+                if self._final_queue:
+                    return self._final_queue.popleft()
+                if self._stop_requested:
+                    # Drop stale partials once stop completes unless no final was produced
+                    self._pending_partial = None
+                    return None
+                if self._pending_partial is not None:
+                    job = self._pending_partial
+                    self._pending_partial = None
+                    return job
+                self._cond.wait(timeout=0.1)
+            return None
 
     def _asr_worker(self, collected: list[TranscriptionEvent] | None = None) -> None:
         while True:
-            job = self._job_queue.get()
+            job = self._next_job()
             if job is None:
-                self._job_queue.task_done()
                 break
-            try:
-                # Skip stale partial if another job is already waiting for same utterance.
-                if not job.is_final and not self._job_queue.empty():
+            if self._cancelled:
+                break
+
+            # Use beam_size=1 for fast interim partials, full beam_size for accurate finals.
+            result = self.asr.transcribe(
+                job.audio,
+                sample_rate=self.config.sample_rate,
+                beam_size=None if job.is_final else 1,
+            )
+            if self._cancelled or not result.text:
+                continue
+
+            emitted_text = result.text
+            if not job.is_final:
+                emitted_text = self._stabilize_partial(job.utterance_id, result.text)
+                if emitted_text == self._last_partial_text:
                     continue
+                self._last_partial_text = emitted_text
+            else:
+                self._prev_partial_words.pop(job.utterance_id, None)
+                self._stable_prefix_words.pop(job.utterance_id, None)
 
-                # Use beam_size=1 for fast interim partials, full beam_size for accurate finals.
-                result = self.asr.transcribe(
-                    job.audio,
-                    sample_rate=self.config.sample_rate,
-                    beam_size=None if job.is_final else 1,
-                )
-                if not result.text:
-                    continue
-
-                if not job.is_final:
-                    if result.text == self._last_partial_text:
-                        continue
-                    self._last_partial_text = result.text
-
-                event = TranscriptionEvent(
-                    type="final" if job.is_final else "partial",
-                    text=result.text,
-                    utterance_id=job.utterance_id,
-                    latency_ms=result.latency_ms,
-                    audio_duration_s=result.audio_duration_s,
-                    rtf=result.rtf,
-                )
-                if collected is not None:
-                    collected.append(event)
-                if self.on_event is not None:
-                    self.on_event(event)
-            finally:
-                self._job_queue.task_done()
+            event = TranscriptionEvent(
+                type="final" if job.is_final else "partial",
+                text=emitted_text,
+                utterance_id=job.utterance_id,
+                latency_ms=result.latency_ms,
+                audio_duration_s=result.audio_duration_s,
+                rtf=result.rtf,
+            )
+            if collected is not None:
+                collected.append(event)
+            if self.on_event is not None:
+                self.on_event(event)
 
     def _handle_frame(self, frame: np.ndarray) -> None:
         seg_event = self.segmenter.process_frame(frame)
@@ -202,6 +267,7 @@ class STTPipeline:
         """Capture live microphone audio and emit transcription events until stopped."""
         stop = stop_event or threading.Event()
         self.segmenter.reset()
+        self._reset_scheduler()
         worker = threading.Thread(target=self._asr_worker, daemon=True)
         worker.start()
 
@@ -218,7 +284,9 @@ class STTPipeline:
                         self._handle_frame(frame)
         finally:
             self._flush_tail()
-            self._job_queue.put(None)
+            with self._cond:
+                self._stop_requested = True
+                self._cond.notify_all()
             worker.join(timeout=10.0)
 
     def run_audio_array(
@@ -230,6 +298,7 @@ class STTPipeline:
         """Process an in-memory 1D float32 mono audio buffer through VAD + ASR."""
         events: list[TranscriptionEvent] = []
         self.segmenter.reset()
+        self._reset_scheduler()
         prev_partials = self.config.enable_partials
         if finals_only:
             self.config.enable_partials = False
@@ -247,7 +316,9 @@ class STTPipeline:
 
             self._flush_tail()
         finally:
-            self._job_queue.put(None)
+            with self._cond:
+                self._stop_requested = True
+                self._cond.notify_all()
             worker.join(timeout=30.0)
             self.config.enable_partials = prev_partials
 
@@ -282,6 +353,7 @@ class STTPipeline:
         if self._stream_worker is not None and self._stream_worker.is_alive():
             return
         self.segmenter.reset()
+        self._reset_scheduler()
         self._stream_worker = threading.Thread(target=self._asr_worker, daemon=True)
         self._stream_worker.start()
 
@@ -290,9 +362,24 @@ class STTPipeline:
         self._handle_frame(frame)
 
     def stop_stream_session(self) -> None:
-        """Flush any active utterance and stop the external-frame worker."""
+        """Flush any active utterance and stop the external-frame worker cleanly."""
         self._flush_tail()
+        with self._cond:
+            self._stop_requested = True
+            self._cond.notify_all()
         if self._stream_worker is not None:
-            self._job_queue.put(None)
             self._stream_worker.join(timeout=10.0)
             self._stream_worker = None
+        self.segmenter.reset()
+
+    def cancel_stream_session(self) -> None:
+        """Cancel immediately, discard pending audio/partials, and stop worker without flushing."""
+        with self._cond:
+            self._cancelled = True
+            self._pending_partial = None
+            self._final_queue.clear()
+            self._cond.notify_all()
+        if self._stream_worker is not None:
+            self._stream_worker.join(timeout=10.0)
+            self._stream_worker = None
+        self.segmenter.reset()

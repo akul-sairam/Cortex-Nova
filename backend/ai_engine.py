@@ -21,12 +21,14 @@ Integrates:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
-import json
+import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import replace
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -42,6 +44,7 @@ from schemas import (
 from stt_engine.asr import OfflineASR
 from stt_engine.audio import decode_audio_bytes_to_mono_float32, iter_audio_frames
 from stt_engine.config import EngineConfig
+from stt_engine.pipeline import STTPipeline, TranscriptionEvent
 from stt_engine.postprocess import normalize_transcript
 from stt_engine.vad import SileroVAD, SpeechSegmenter
 
@@ -140,6 +143,8 @@ class EdgeAIEngine:
             "slm_engine": "llama-cpp-gguf-gbnf" if (gguf_found and LLAMA_CPP_AVAILABLE) else "field-to-record-nlp",
             "llm_configured": self.llm_model_path is not None or gguf_found,
             "ner_enabled": self.use_ner,
+            "realtime_streaming": self.asr_model_ready() and self.vad_available(),
+            "ws_endpoint": "/ws/transcribe",
             "offline_ready": True,
         }
 
@@ -324,6 +329,36 @@ class EdgeAIEngine:
             "engine": f"stt-engine ({self.whisper_model_size} int8)",
         }
         return full_transcript, metadata
+
+    def create_stream_session(
+        self,
+        on_event: Callable[[TranscriptionEvent], None],
+    ) -> "RealtimeAudioSession":
+        """Create a real-time PCM streaming session sharing the loaded OfflineASR singleton."""
+        asr = self._get_asr()
+        if asr is None:
+            raise RuntimeError("Offline ASR model weights are not ready on the edge server.")
+
+        vad_path = self.stt_config.resolved_vad_path()
+        if not (ONNX_AVAILABLE and vad_path.exists()):
+            raise RuntimeError("Silero VAD ONNX model is not available on the edge server.")
+
+        stream_cfg = replace(
+            self.stt_config,
+            enable_partials=True,
+            partial_interval_ms=850,
+            silence_hangover_ms=750,
+            min_partial_audio_ms=400,
+            max_speech_ms=16000,
+        )
+        session_vad = SileroVAD(model_path=vad_path, sample_rate=stream_cfg.sample_rate)
+        pipeline = STTPipeline(
+            config=stream_cfg,
+            on_event=on_event,
+            vad=session_vad,
+            asr=asr,
+        )
+        return RealtimeAudioSession(pipeline=pipeline)
 
     # ------------------------------------------------------------------------
     # 3. LOCAL TEXT-TO-JSON: Optional GGUF SLM + Field-to-Record Clinical NLP
@@ -668,6 +703,75 @@ class EdgeAIEngine:
             extraction_warnings=list(record_meta.get("warnings") or []),
             structured_events_json=structured,
         )
+
+
+class RealtimeAudioSession:
+    """Buffers arbitrary-sized PCM-16LE byte chunks into 512-sample Silero VAD frames."""
+
+    def __init__(self, pipeline: STTPipeline, max_session_seconds: int = 600) -> None:
+        self.pipeline = pipeline
+        self.frame_samples = pipeline.config.frame_samples
+        self.frame_bytes = self.frame_samples * 2
+        self.max_session_bytes = pipeline.config.sample_rate * 2 * max_session_seconds
+        self.total_bytes_received = 0
+        self._pcm_buf = bytearray()
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def start(self) -> None:
+        """Start the underlying STTPipeline worker thread."""
+        self.pipeline.start_stream_session()
+
+    def push_pcm16_bytes(self, pcm_bytes: bytes) -> None:
+        """Convert incoming signed 16-bit LE PCM bytes to 16 kHz float32 frames."""
+        if not pcm_bytes or self._closed:
+            return
+        frames: List[np.ndarray] = []
+        with self._lock:
+            if self._closed:
+                return
+            self.total_bytes_received += len(pcm_bytes)
+            if self.total_bytes_received > self.max_session_bytes:
+                raise ValueError(
+                    "Maximum streaming audio session limit reached; finalize encounter first."
+                )
+            self._pcm_buf.extend(pcm_bytes)
+            while len(self._pcm_buf) >= self.frame_bytes:
+                chunk = bytes(self._pcm_buf[: self.frame_bytes])
+                del self._pcm_buf[: self.frame_bytes]
+                frames.append(np.frombuffer(chunk, dtype="<i2").astype(np.float32) / 32768.0)
+
+        for samples in frames:
+            self.pipeline.push_audio_frame(samples)
+
+    def stop(self) -> None:
+        """Pad any leftover audio samples, flush Silero VAD tail, and join ASR worker."""
+        tail_frame: Optional[np.ndarray] = None
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            usable_len = len(self._pcm_buf) - (len(self._pcm_buf) % 2)
+            if usable_len >= 2:
+                rem = bytes(self._pcm_buf[:usable_len])
+                samples = np.frombuffer(rem, dtype="<i2").astype(np.float32) / 32768.0
+                if samples.size < self.frame_samples:
+                    samples = np.pad(samples, (0, self.frame_samples - samples.size), mode="constant")
+                tail_frame = samples
+            self._pcm_buf.clear()
+
+        if tail_frame is not None:
+            self.pipeline.push_audio_frame(tail_frame)
+        self.pipeline.stop_stream_session()
+
+    def cancel(self) -> None:
+        """Abort stream, wipe in-memory PCM buffers, and stop worker without finalizing."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._pcm_buf.clear()
+        self.pipeline.cancel_stream_session()
 
 
 edge_ai_instance = EdgeAIEngine()
