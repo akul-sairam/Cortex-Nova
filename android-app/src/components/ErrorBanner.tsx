@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { colors, font, radius, spacing, touchTargetMin } from '../theme';
-import TacticalButton from './TacticalButton';
+import ActionButton from './ActionButton';
 
 interface Props {
   message: string;
@@ -13,18 +13,18 @@ export default function ErrorBanner({ message, onRetry, onDismiss }: Props) {
   return (
     <View style={styles.box}>
       <View style={styles.headerRow}>
-        <Text style={styles.title}>SYSTEM ALERT</Text>
+        <Text style={styles.title}>Notice</Text>
         {onDismiss ? (
           <TouchableOpacity onPress={onDismiss} style={styles.closeBtn} accessibilityRole="button">
-            <Text style={styles.closeText}>DISMISS</Text>
+            <Text style={styles.closeText}>Dismiss</Text>
           </TouchableOpacity>
         ) : null}
       </View>
       <Text style={styles.body}>{message}</Text>
       {onRetry ? (
-        <TacticalButton
-          title="Retry Request"
-          variant="surface"
+        <ActionButton
+          title="Retry"
+          variant="secondary"
           compact
           onPress={onRetry}
           style={styles.retryBtn}
@@ -36,9 +36,9 @@ export default function ErrorBanner({ message, onRetry, onDismiss }: Props) {
 
 const styles = StyleSheet.create({
   box: {
-    backgroundColor: colors.redDim,
-    borderWidth: 2,
-    borderColor: colors.red,
+    backgroundColor: colors.dangerSurface,
+    borderWidth: 1,
+    borderColor: colors.danger,
     borderRadius: radius.md,
     padding: spacing.md,
     marginBottom: spacing.md,
@@ -50,25 +50,24 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
   },
   title: {
-    color: colors.red,
-    fontSize: font.small,
-    fontWeight: '900',
-    letterSpacing: 0.8,
+    color: colors.dangerText,
+    fontSize: font.body,
+    fontWeight: '600',
   },
   closeBtn: {
-    minHeight: 32,
+    minHeight: 36,
     justifyContent: 'center',
     paddingHorizontal: spacing.sm,
   },
   closeText: {
-    color: colors.text,
-    fontSize: font.micro,
-    fontWeight: '800',
+    color: colors.textSecondary,
+    fontSize: font.small,
+    fontWeight: '600',
   },
   body: {
     color: colors.text,
-    fontSize: font.small,
-    lineHeight: 18,
+    fontSize: font.body - 1,
+    lineHeight: 20,
   },
   retryBtn: {
     marginTop: spacing.sm,

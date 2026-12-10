@@ -1,221 +1,217 @@
 import React, { useState } from 'react';
 import {
+  Alert,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { downloadResilientPdf } from '../api';
+import ActionButton from '../components/ActionButton';
+import SectionCard from '../components/SectionCard';
 import StatusBadge, { BadgeTone } from '../components/StatusBadge';
-import TacticalButton from '../components/TacticalButton';
-import TacticalCard from '../components/TacticalCard';
+import { printPdf, sharePdf } from '../native/emsPdf';
 import { colors, font, radius, spacing, touchTargetMin } from '../theme';
 import type { ProcessNoteResponse, VitalSigns } from '../types';
 
 interface Props {
   encounter: ProcessNoteResponse | null;
-  onGoCapture: () => void;
+  serverUrl: string;
+  onGoRecord: () => void;
   onGoPatients: () => void;
-  onGoLedger: () => void;
   onOpenPdf: () => void;
 }
 
-type VitalEval = {
+type VitalDisplay = {
   key: string;
   label: string;
   value: string;
   unit: string;
-  severity: 'CRIT' | 'HIGH' | 'LOW' | 'NORM' | 'NONE';
-  tone: BadgeTone;
-  accent: string;
+  flag: 'CRIT' | 'HIGH' | 'LOW' | 'Normal' | null;
+  level: 'danger' | 'warning' | 'normal' | 'none';
 };
 
-function evaluateVitals(v: VitalSigns): VitalEval[] {
-  const cards: VitalEval[] = [];
+function evaluateVitals(v: VitalSigns): VitalDisplay[] {
+  const rows: VitalDisplay[] = [];
 
   // Blood Pressure
-  let bpSeverity: VitalEval['severity'] = 'NONE';
-  let bpTone: BadgeTone = 'neutral';
+  let bpFlag: VitalDisplay['flag'] = null;
+  let bpLevel: VitalDisplay['level'] = 'none';
   if (v.bp_systolic != null) {
     if (v.bp_systolic < 90) {
-      bpSeverity = 'CRIT';
-      bpTone = 'danger';
+      bpFlag = 'CRIT';
+      bpLevel = 'danger';
     } else if (v.bp_systolic >= 160 || (v.bp_diastolic ?? 0) >= 100) {
-      bpSeverity = 'HIGH';
-      bpTone = 'warning';
+      bpFlag = 'HIGH';
+      bpLevel = 'warning';
     } else {
-      bpSeverity = 'NORM';
-      bpTone = 'success';
+      bpFlag = 'Normal';
+      bpLevel = 'normal';
     }
   }
-  cards.push({
+  rows.push({
     key: 'bp',
-    label: 'BLOOD PRESSURE',
+    label: 'BP',
     value: v.bp_systolic != null && v.bp_diastolic != null ? `${v.bp_systolic}/${v.bp_diastolic}` : '—',
     unit: 'mmHg',
-    severity: bpSeverity,
-    tone: bpTone,
-    accent: colors.yellow,
+    flag: bpFlag,
+    level: bpLevel,
   });
 
   // Heart Rate
-  let hrSeverity: VitalEval['severity'] = 'NONE';
-  let hrTone: BadgeTone = 'neutral';
+  let hrFlag: VitalDisplay['flag'] = null;
+  let hrLevel: VitalDisplay['level'] = 'none';
   if (v.heart_rate != null) {
     if (v.heart_rate < 50 || v.heart_rate > 130) {
-      hrSeverity = 'CRIT';
-      hrTone = 'danger';
+      hrFlag = 'CRIT';
+      hrLevel = 'danger';
     } else if (v.heart_rate > 100) {
-      hrSeverity = 'HIGH';
-      hrTone = 'warning';
+      hrFlag = 'HIGH';
+      hrLevel = 'warning';
     } else if (v.heart_rate < 60) {
-      hrSeverity = 'LOW';
-      hrTone = 'warning';
+      hrFlag = 'LOW';
+      hrLevel = 'warning';
     } else {
-      hrSeverity = 'NORM';
-      hrTone = 'success';
+      hrFlag = 'Normal';
+      hrLevel = 'normal';
     }
   }
-  cards.push({
+  rows.push({
     key: 'hr',
-    label: 'HEART RATE',
+    label: 'HR',
     value: v.heart_rate != null ? String(v.heart_rate) : '—',
-    unit: 'BPM',
-    severity: hrSeverity,
-    tone: hrTone,
-    accent: colors.red,
+    unit: 'bpm',
+    flag: hrFlag,
+    level: hrLevel,
   });
 
   // SpO2
-  let spo2Severity: VitalEval['severity'] = 'NONE';
-  let spo2Tone: BadgeTone = 'neutral';
+  let spo2Flag: VitalDisplay['flag'] = null;
+  let spo2Level: VitalDisplay['level'] = 'none';
   if (v.spo2 != null) {
     if (v.spo2 < 90) {
-      spo2Severity = 'CRIT';
-      spo2Tone = 'danger';
+      spo2Flag = 'CRIT';
+      spo2Level = 'danger';
     } else if (v.spo2 < 94) {
-      spo2Severity = 'LOW';
-      spo2Tone = 'warning';
+      spo2Flag = 'LOW';
+      spo2Level = 'warning';
     } else {
-      spo2Severity = 'NORM';
-      spo2Tone = 'success';
+      spo2Flag = 'Normal';
+      spo2Level = 'normal';
     }
   }
-  cards.push({
+  rows.push({
     key: 'spo2',
-    label: 'SPO2 OXYGEN',
+    label: 'SpO2',
     value: v.spo2 != null ? `${v.spo2}%` : '—',
-    unit: 'PULSE OX',
-    severity: spo2Severity,
-    tone: spo2Tone,
-    accent: colors.green,
+    unit: 'Pulse Ox',
+    flag: spo2Flag,
+    level: spo2Level,
   });
 
   // Respiratory Rate
-  let rrSeverity: VitalEval['severity'] = 'NONE';
-  let rrTone: BadgeTone = 'neutral';
+  let rrFlag: VitalDisplay['flag'] = null;
+  let rrLevel: VitalDisplay['level'] = 'none';
   if (v.respiratory_rate != null) {
     if (v.respiratory_rate < 10 || v.respiratory_rate > 28) {
-      rrSeverity = 'CRIT';
-      rrTone = 'danger';
+      rrFlag = 'CRIT';
+      rrLevel = 'danger';
     } else if (v.respiratory_rate > 20) {
-      rrSeverity = 'HIGH';
-      rrTone = 'warning';
+      rrFlag = 'HIGH';
+      rrLevel = 'warning';
     } else if (v.respiratory_rate < 12) {
-      rrSeverity = 'LOW';
-      rrTone = 'warning';
+      rrFlag = 'LOW';
+      rrLevel = 'warning';
     } else {
-      rrSeverity = 'NORM';
-      rrTone = 'success';
+      rrFlag = 'Normal';
+      rrLevel = 'normal';
     }
   }
-  cards.push({
+  rows.push({
     key: 'rr',
-    label: 'RESPIRATIONS',
+    label: 'RR',
     value: v.respiratory_rate != null ? String(v.respiratory_rate) : '—',
-    unit: '/MIN',
-    severity: rrSeverity,
-    tone: rrTone,
-    accent: colors.orange,
+    unit: '/min',
+    flag: rrFlag,
+    level: rrLevel,
   });
 
   // GCS
-  let gcsSeverity: VitalEval['severity'] = 'NONE';
-  let gcsTone: BadgeTone = 'neutral';
+  let gcsFlag: VitalDisplay['flag'] = null;
+  let gcsLevel: VitalDisplay['level'] = 'none';
   if (v.gcs != null) {
     if (v.gcs <= 8) {
-      gcsSeverity = 'CRIT';
-      gcsTone = 'danger';
+      gcsFlag = 'CRIT';
+      gcsLevel = 'danger';
     } else if (v.gcs < 15) {
-      gcsSeverity = 'LOW';
-      gcsTone = 'warning';
+      gcsFlag = 'LOW';
+      gcsLevel = 'warning';
     } else {
-      gcsSeverity = 'NORM';
-      gcsTone = 'success';
+      gcsFlag = 'Normal';
+      gcsLevel = 'normal';
     }
   }
-  cards.push({
+  rows.push({
     key: 'gcs',
-    label: 'GLASGOW GCS',
+    label: 'GCS',
     value: v.gcs != null ? `${v.gcs}/15` : '—',
-    unit: 'SCORE',
-    severity: gcsSeverity,
-    tone: gcsTone,
-    accent: colors.purple,
+    unit: 'Score',
+    flag: gcsFlag,
+    level: gcsLevel,
   });
 
   // Blood Glucose
-  let bglSeverity: VitalEval['severity'] = 'NONE';
-  let bglTone: BadgeTone = 'neutral';
+  let bglFlag: VitalDisplay['flag'] = null;
+  let bglLevel: VitalDisplay['level'] = 'none';
   if (v.blood_glucose != null) {
     if (v.blood_glucose < 60 || v.blood_glucose > 300) {
-      bglSeverity = 'CRIT';
-      bglTone = 'danger';
+      bglFlag = 'CRIT';
+      bglLevel = 'danger';
     } else if (v.blood_glucose < 70) {
-      bglSeverity = 'LOW';
-      bglTone = 'warning';
+      bglFlag = 'LOW';
+      bglLevel = 'warning';
     } else if (v.blood_glucose > 180) {
-      bglSeverity = 'HIGH';
-      bglTone = 'warning';
+      bglFlag = 'HIGH';
+      bglLevel = 'warning';
     } else {
-      bglSeverity = 'NORM';
-      bglTone = 'success';
+      bglFlag = 'Normal';
+      bglLevel = 'normal';
     }
   }
-  cards.push({
+  rows.push({
     key: 'bgl',
-    label: 'BLOOD GLUCOSE',
+    label: 'Glucose',
     value: v.blood_glucose != null ? String(v.blood_glucose) : '—',
     unit: 'mg/dL',
-    severity: bglSeverity,
-    tone: bglTone,
-    accent: colors.cyan,
+    flag: bglFlag,
+    level: bglLevel,
   });
 
-  return cards;
+  return rows;
 }
 
-function medStatusTone(status?: string): BadgeTone {
+function formatMedStatus(status?: string): { text: string; tone: BadgeTone } {
   switch (status) {
-    case 'ADMINISTERED':
-      return 'success';
     case 'NOT_ADMINISTERED':
+      return { text: 'Not Administered', tone: 'danger' };
     case 'WITHHELD':
-      return 'danger';
+      return { text: 'Withheld', tone: 'danger' };
     case 'PLANNED':
-      return 'info';
+      return { text: 'Planned', tone: 'primary' };
     case 'UNCERTAIN':
     case 'NEEDS_REVIEW':
-      return 'warning';
+      return { text: 'Needs Review', tone: 'warning' };
+    case 'ADMINISTERED':
     default:
-      return 'neutral';
+      return { text: 'Administered', tone: 'success' };
   }
 }
 
-function obsStatusTone(status?: string): BadgeTone {
-  if (status === 'PRESENT') return 'warning';
-  if (status === 'NEGATED') return 'info';
-  return 'purple';
+function formatObsStatus(status?: string): { text: string; tone: BadgeTone } {
+  if (status === 'NEGATED') return { text: 'Negated', tone: 'neutral' };
+  if (status === 'UNCERTAIN') return { text: 'Uncertain', tone: 'warning' };
+  return { text: 'Present', tone: 'primary' };
 }
 
 const formatDisplayTime = (ts?: string | null) => {
@@ -232,292 +228,330 @@ const formatDisplayTime = (ts?: string | null) => {
 
 export default function HandoverScreen({
   encounter,
-  onGoCapture,
+  serverUrl,
+  onGoRecord,
   onGoPatients,
-  onGoLedger,
   onOpenPdf,
 }: Props) {
   const [showTranscript, setShowTranscript] = useState(false);
   const [showFhir, setShowFhir] = useState(false);
+  const [quickBusy, setQuickBusy] = useState<'share' | 'print' | null>(null);
 
   if (!encounter) {
     return (
       <View style={styles.emptyWrap}>
-        <TacticalCard accentColor={colors.yellow}>
-          <StatusBadge label="NO ACTIVE RECORD" tone="warning" />
-          <Text style={styles.emptyTitle}>No Clinical Handover Loaded</Text>
+        <SectionCard>
+          <Text style={styles.emptyTitle}>No Handover Record Loaded</Text>
           <Text style={styles.emptyBody}>
-            Dictate or type on-scene EMS notes in Capture, or load a sealed patient encounter from History.
+            Record dictation or process notes in the Record tab, or select an existing encounter from Patients.
           </Text>
           <View style={styles.emptyActions}>
-            <TacticalButton title="Go to Capture" variant="yellow" onPress={onGoCapture} />
-            <TacticalButton title="Browse Patients" variant="surface" onPress={onGoPatients} />
+            <ActionButton title="Go to Record" variant="primary" onPress={onGoRecord} />
+            <ActionButton title="Browse Patients" variant="secondary" onPress={onGoPatients} />
           </View>
-        </TacticalCard>
+        </SectionCard>
       </View>
     );
   }
 
-  const { clinical_data: clinical, fhir_bundle: fhir, audit_block: block, transcript, edge_metrics } = encounter;
+  const { clinical_data: clinical, fhir_bundle: fhir, transcript } = encounter;
   const pt = clinical.patient || {};
   const vitals0 = clinical.vitals && clinical.vitals.length > 0 ? clinical.vitals[0] : null;
   const vitalCards = vitals0 ? evaluateVitals(vitals0) : [];
   const observations = clinical.observations ?? [];
   const alerts = clinical.flags_or_allergies ?? [];
+  const medications = clinical.medications ?? [];
+  const procedures = clinical.procedures ?? [];
+  const fhirBundleId = fhir?.id || `bundle-${encounter.encounter_id}`;
+
+  const handleQuickPdfAction = async (mode: 'share' | 'print') => {
+    if (quickBusy) return;
+    setQuickBusy(mode);
+    try {
+      const pdf = await downloadResilientPdf({
+        encounterId: encounter.encounter_id,
+        clinicalData: clinical,
+        auditBlock: encounter.audit_block,
+        callSign: pt.call_sign_or_unit || 'Medic 1',
+        fhirBundleId,
+        transcript,
+        serverUrl,
+      });
+      if (mode === 'share') {
+        await sharePdf(pdf.filePath, `MedicScribe Handover ${encounter.encounter_id}`);
+      } else {
+        await printPdf(pdf.filePath, `MedicScribe_${encounter.encounter_id}`);
+      }
+    } catch (err: any) {
+      Alert.alert(
+        mode === 'share' ? 'Share Failed' : 'Print Failed',
+        err?.message ?? 'Could not retrieve or prepare handover PDF.',
+      );
+    } finally {
+      setQuickBusy(null);
+    }
+  };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* TOP CRITICAL ALERTS & ALLERGIES BANNER */}
       {alerts.length > 0 ? (
         <View style={styles.alertBanner}>
-          <Text style={styles.alertHeading}>CRITICAL CLINICAL ALERTS & ALLERGIES</Text>
-          <View style={styles.alertChips}>
+          <Text style={styles.alertTitle}>Allergies & Critical Alerts</Text>
+          <View style={styles.alertList}>
             {alerts.map((flag, idx) => (
-              <View key={idx} style={styles.alertChip}>
-                <Text style={styles.alertChipText}>{flag}</Text>
-              </View>
+              <Text key={idx} style={styles.alertItem}>
+                • {flag}
+              </Text>
             ))}
           </View>
         </View>
       ) : null}
 
-      {/* DEMOGRAPHICS & TRANSFER STATUS */}
-      <TacticalCard accentColor={colors.green}>
-        <View style={styles.topMetaRow}>
-          <StatusBadge label={encounter.encounter_id} tone="warning" />
-          <StatusBadge label={pt.transfer_status || 'FIELD TRANSFERRED'} tone="success" />
-          {block ? <StatusBadge label={`SEAL #${block.index}`} tone="info" /> : null}
-        </View>
-
+      <SectionCard>
         <Text style={styles.complaintText}>
           {pt.chief_complaint || 'Acute EMS Presentation'}
         </Text>
 
-        <View style={styles.demoGrid}>
-          <View style={styles.demoCell}>
-            <Text style={styles.demoLabel}>PATIENT</Text>
-            <Text style={styles.demoVal}>
-              {pt.age ? `${pt.age} Y/O` : 'Adult'} • {pt.gender || 'Unknown'}
+        <View style={styles.metaGrid}>
+          <View style={styles.metaCell}>
+            <Text style={styles.metaLabel}>Age / Sex</Text>
+            <Text style={styles.metaVal}>
+              {pt.age ? `${pt.age} y/o` : 'Adult'} · {pt.gender || 'Unknown'}
             </Text>
           </View>
-          <View style={styles.demoCell}>
-            <Text style={styles.demoLabel}>UNIT CALLSIGN</Text>
-            <Text style={styles.demoVal}>{pt.call_sign_or_unit || 'Medic 1'}</Text>
+          <View style={styles.metaCell}>
+            <Text style={styles.metaLabel}>Unit</Text>
+            <Text style={styles.metaVal}>{pt.call_sign_or_unit || 'Medic 1'}</Text>
           </View>
-          {clinical.record_start_time ? (
-            <View style={styles.demoCell}>
-              <Text style={styles.demoLabel}>RECORD START</Text>
-              <Text style={styles.demoVal}>{clinical.record_start_time}</Text>
-            </View>
-          ) : null}
+          <View style={styles.metaCell}>
+            <Text style={styles.metaLabel}>Encounter ID</Text>
+            <Text style={[styles.metaVal, styles.monoText]}>{encounter.encounter_id}</Text>
+          </View>
+          <View style={styles.metaCell}>
+            <Text style={styles.metaLabel}>Transfer Status</Text>
+            <Text style={styles.metaVal}>{pt.transfer_status || 'Field Transferred'}</Text>
+          </View>
         </View>
 
-        {edge_metrics ? (
-          <View style={styles.telemetryRow}>
-            {edge_metrics.asr_engine ? (
-              <Text style={styles.telemetryChip}>ASR: {String(edge_metrics.asr_engine)}</Text>
-            ) : null}
-            <Text style={styles.telemetryChip}>
-              NLP: {String(edge_metrics.text_to_json_engine || edge_metrics.slm_engine || 'field-to-record')}
-            </Text>
-            <Text style={styles.telemetryChip}>{Math.round(encounter.processing_time_ms || 0)} ms</Text>
-          </View>
+        {clinical.record_start_time ? (
+          <Text style={styles.recordStart}>Record Start: {clinical.record_start_time}</Text>
         ) : null}
-      </TacticalCard>
 
-      {/* PHYSIOLOGICAL VITAL SIGNS */}
+        <View style={styles.pdfActions}>
+          <ActionButton
+            title="Download PDF"
+            variant="primary"
+            compact
+            onPress={onOpenPdf}
+            style={styles.pdfPrimaryBtn}
+          />
+          <ActionButton
+            title="Print"
+            variant="secondary"
+            compact
+            loading={quickBusy === 'print'}
+            disabled={quickBusy !== null}
+            onPress={() => handleQuickPdfAction('print')}
+            style={styles.pdfSecondaryBtn}
+          />
+          <ActionButton
+            title="Share"
+            variant="secondary"
+            compact
+            loading={quickBusy === 'share'}
+            disabled={quickBusy !== null}
+            onPress={() => handleQuickPdfAction('share')}
+            style={styles.pdfSecondaryBtn}
+          />
+        </View>
+      </SectionCard>
+
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>PHYSIOLOGICAL VITAL SIGNS</Text>
-        <Text style={styles.sectionMeta}>
-          {vitals0?.timestamp ? formatDisplayTime(vitals0.timestamp) : 'ON SCENE'}
+        <Text style={styles.sectionTitle}>Vitals</Text>
+        <Text style={styles.sectionTime}>
+          {vitals0?.timestamp ? formatDisplayTime(vitals0.timestamp) : 'On scene'}
         </Text>
       </View>
 
       {vitalCards.length > 0 ? (
         <View style={styles.vitalsGrid}>
-          {vitalCards.map(vc => (
-            <View
-              key={vc.key}
-              style={[styles.vitalCard, { borderTopColor: vc.accent }]}>
-              <View style={styles.vitalTop}>
-                <Text style={styles.vitalLabel}>{vc.label}</Text>
-                {vc.severity !== 'NONE' ? (
-                  <StatusBadge label={vc.severity} tone={vc.tone} />
-                ) : null}
+          {vitalCards.map(vc => {
+            const valStyle =
+              vc.level === 'danger'
+                ? styles.vitalValueDanger
+                : vc.level === 'warning'
+                ? styles.vitalValueWarning
+                : null;
+            const flagStyle =
+              vc.level === 'danger'
+                ? styles.flagDanger
+                : vc.level === 'warning'
+                ? styles.flagWarning
+                : styles.flagNormal;
+            return (
+              <View
+                key={vc.key}
+                style={[
+                  styles.vitalCard,
+                  vc.level === 'danger' && styles.vitalCardDanger,
+                  vc.level === 'warning' && styles.vitalCardWarning,
+                ]}>
+                <View style={styles.vitalTopRow}>
+                  <Text style={styles.vitalLabel}>{vc.label}</Text>
+                  {vc.flag && vc.level !== 'none' ? (
+                    <Text style={[styles.vitalFlag, flagStyle]}>{vc.flag}</Text>
+                  ) : null}
+                </View>
+                <Text style={[styles.vitalValue, valStyle]}>{vc.value}</Text>
+                <Text style={styles.vitalUnit}>{vc.unit}</Text>
               </View>
-              <Text style={styles.vitalValue}>{vc.value}</Text>
-              <Text style={styles.vitalUnit}>{vc.unit}</Text>
-            </View>
-          ))}
+            );
+          })}
         </View>
       ) : (
-        <TacticalCard>
-          <Text style={styles.mutedLine}>No physiological vital signs recorded in transcript.</Text>
-        </TacticalCard>
+        <SectionCard>
+          <Text style={styles.emptyLine}>No vital signs documented.</Text>
+        </SectionCard>
       )}
 
-      {/* MEDICATIONS */}
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>
-          MEDICATIONS & FLUIDS ({clinical.medications?.length || 0})
-        </Text>
+        <Text style={styles.sectionTitle}>Medications ({medications.length})</Text>
       </View>
-      {clinical.medications && clinical.medications.length > 0 ? (
-        clinical.medications.map((m, idx) => (
-          <TacticalCard key={idx} accentColor={colors.cyan}>
-            <View style={styles.itemHeader}>
-              <Text style={styles.itemTitle}>{m.name}</Text>
-              <StatusBadge label={(m.status || 'ADMINISTERED').replace(/_/g, ' ')} tone={medStatusTone(m.status)} />
-            </View>
-            <View style={styles.badgeRow}>
-              <StatusBadge
-                label={m.dose ? `${m.dose} ${m.unit || ''}`.trim() : 'Dose Unspecified'}
-                tone="warning"
-              />
-              <StatusBadge label={m.route || 'Route Unspecified'} tone="info" />
-              <StatusBadge
-                label={m.relative_time_phrase || formatDisplayTime(m.timestamp)}
-                tone="neutral"
-              />
-            </View>
-            {m.reason ? (
-              <Text style={styles.detailLine}>Indication: {m.reason}</Text>
-            ) : null}
-            {m.raw_term ? (
-              <Text style={styles.verbatimLine}>Spoken: "{m.raw_term}"</Text>
-            ) : null}
-            {m.warnings && m.warnings.length > 0 ? (
-              <View style={styles.warningRow}>
-                {m.warnings.map((w, wIdx) => (
-                  <StatusBadge key={wIdx} label={w} tone="danger" />
-                ))}
+      <SectionCard style={styles.listCard}>
+        {medications.length > 0 ? (
+          medications.map((m, idx) => {
+            const st = formatMedStatus(m.status);
+            return (
+              <View
+                key={idx}
+                style={[styles.rowItem, idx === medications.length - 1 && styles.rowLast]}>
+                <View style={styles.rowTop}>
+                  <Text style={styles.rowTitle}>{m.name}</Text>
+                  <StatusBadge label={st.text} tone={st.tone} />
+                </View>
+                <Text style={styles.rowDetail}>
+                  {m.dose ? `${m.dose} ${m.unit || ''}`.trim() : 'Dose unspecified'} ·{' '}
+                  {m.route || 'Route unspecified'} ·{' '}
+                  <Text style={styles.tabular}>
+                    {m.relative_time_phrase || formatDisplayTime(m.timestamp)}
+                  </Text>
+                </Text>
+                {m.reason ? <Text style={styles.rowNote}>Indication: {m.reason}</Text> : null}
+                {m.warnings && m.warnings.length > 0 ? (
+                  <Text style={styles.rowWarning}>{m.warnings.join(' · ')}</Text>
+                ) : null}
               </View>
-            ) : null}
-          </TacticalCard>
-        ))
-      ) : (
-        <TacticalCard>
-          <Text style={styles.mutedLine}>No medications documented in this encounter.</Text>
-        </TacticalCard>
-      )}
+            );
+          })
+        ) : (
+          <View style={styles.rowItemLastPad}>
+            <Text style={styles.emptyLine}>No medications documented.</Text>
+          </View>
+        )}
+      </SectionCard>
 
-      {/* INVASIVE PROCEDURES */}
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>
-          PROCEDURES & INTERVENTIONS ({clinical.procedures?.length || 0})
-        </Text>
+        <Text style={styles.sectionTitle}>Procedures ({procedures.length})</Text>
       </View>
-      {clinical.procedures && clinical.procedures.length > 0 ? (
-        clinical.procedures.map((p, idx) => (
-          <TacticalCard key={idx} accentColor={colors.green}>
-            <View style={styles.itemHeader}>
-              <Text style={styles.itemTitle}>{p.name}</Text>
-              <StatusBadge
-                label={p.status || (p.success === false ? 'ATTEMPTED' : 'PERFORMED')}
-                tone={p.success === false ? 'danger' : 'success'}
-              />
-            </View>
-            <Text style={styles.detailLine}>
-              Site: {p.site || 'Standard anatomic site'}
-            </Text>
-            {p.details ? <Text style={styles.detailLine}>{p.details}</Text> : null}
-            <View style={styles.badgeRow}>
-              <StatusBadge
-                label={p.relative_time_phrase || formatDisplayTime(p.timestamp)}
-                tone="neutral"
-              />
-              {p.confirmation_time ? (
-                <StatusBadge label={`CONFIRMED ${p.confirmation_time}`} tone="info" />
-              ) : null}
-            </View>
-          </TacticalCard>
-        ))
-      ) : (
-        <TacticalCard>
-          <Text style={styles.mutedLine}>No invasive procedures recorded.</Text>
-        </TacticalCard>
-      )}
+      <SectionCard style={styles.listCard}>
+        {procedures.length > 0 ? (
+          procedures.map((p, idx) => {
+            const procLabel =
+              p.status || (p.success === false ? 'Attempted' : 'Successful');
+            const procTone: BadgeTone = p.success === false ? 'warning' : 'success';
+            return (
+              <View
+                key={idx}
+                style={[styles.rowItem, idx === procedures.length - 1 && styles.rowLast]}>
+                <View style={styles.rowTop}>
+                  <Text style={styles.rowTitle}>{p.name}</Text>
+                  <StatusBadge label={procLabel} tone={procTone} />
+                </View>
+                <Text style={styles.rowDetail}>
+                  Site: {p.site || 'Standard site'} ·{' '}
+                  <Text style={styles.tabular}>
+                    {p.relative_time_phrase || formatDisplayTime(p.timestamp)}
+                  </Text>
+                </Text>
+                {p.details ? <Text style={styles.rowNote}>{p.details}</Text> : null}
+                {p.confirmation_time ? (
+                  <Text style={styles.rowNote}>Confirmed: {p.confirmation_time}</Text>
+                ) : null}
+              </View>
+            );
+          })
+        ) : (
+          <View style={styles.rowItemLastPad}>
+            <Text style={styles.emptyLine}>No procedures documented.</Text>
+          </View>
+        )}
+      </SectionCard>
 
-      {/* CLINICAL OBSERVATIONS (PRESENT / NEGATED / UNCERTAIN) */}
       {observations.length > 0 ? (
         <>
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>
-              CLINICAL OBSERVATIONS ({observations.length})
-            </Text>
+            <Text style={styles.sectionTitle}>Clinical Observations ({observations.length})</Text>
           </View>
-          <TacticalCard accentColor={colors.purple}>
-            {observations.map(obs => (
-              <View key={obs.observation_id} style={styles.obsRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.obsText}>{obs.observation}</Text>
-                  {obs.event_time ? (
-                    <Text style={styles.obsTime}>Time: {obs.event_time}</Text>
-                  ) : null}
+          <SectionCard style={styles.listCard}>
+            {observations.map((obs, idx) => {
+              const st = formatObsStatus(obs.status);
+              return (
+                <View
+                  key={obs.observation_id}
+                  style={[styles.obsRow, idx === observations.length - 1 && styles.rowLast]}>
+                  <View style={styles.obsMain}>
+                    <Text style={styles.obsText}>{obs.observation}</Text>
+                    {obs.event_time ? (
+                      <Text style={styles.rowNote}>Time: {obs.event_time}</Text>
+                    ) : null}
+                  </View>
+                  <StatusBadge label={st.text} tone={st.tone} />
                 </View>
-                <StatusBadge label={obs.status} tone={obsStatusTone(obs.status)} />
-              </View>
-            ))}
-          </TacticalCard>
+              );
+            })}
+          </SectionCard>
         </>
       ) : null}
 
-      {/* OBJECTIVE NARRATIVE */}
-      <TacticalCard accentColor={colors.yellow}>
-        <Text style={styles.sectionTitle}>OBJECTIVE CLINICAL NARRATIVE</Text>
+      <View style={styles.sectionHeader}>
+        <Text style={styles.sectionTitle}>Clinical Narrative</Text>
+      </View>
+      <SectionCard>
         <Text style={styles.narrativeText}>
-          {clinical.narrative_summary || 'No clinical narrative synthesized.'}
+          {clinical.narrative_summary || 'No clinical narrative documented.'}
         </Text>
-      </TacticalCard>
+      </SectionCard>
 
-      {/* EXPANDABLE RAW TRANSCRIPT */}
-      <TacticalCard>
+      <SectionCard style={styles.listCard}>
         <TouchableOpacity
           onPress={() => setShowTranscript(prev => !prev)}
           style={styles.collapseHeader}
           accessibilityRole="button">
-          <Text style={styles.sectionTitle}>RAW TRANSCRIPT / INPUT TEXT</Text>
-          <StatusBadge label={showTranscript ? 'HIDE' : 'EXPAND'} tone="neutral" />
+          <Text style={styles.collapseTitle}>Raw Transcript</Text>
+          <Text style={styles.collapseToggle}>{showTranscript ? 'Hide' : 'Show'}</Text>
         </TouchableOpacity>
         {showTranscript ? (
-          <Text style={styles.codeBlock}>{transcript || 'No raw transcript saved.'}</Text>
+          <Text style={styles.codeBlock}>{transcript || 'No raw transcript available.'}</Text>
         ) : null}
-      </TacticalCard>
 
-      {/* EXPANDABLE FHIR BUNDLE INSPECTOR */}
-      <TacticalCard>
+        <View style={styles.divider} />
+
         <TouchableOpacity
           onPress={() => setShowFhir(prev => !prev)}
           style={styles.collapseHeader}
           accessibilityRole="button">
-          <View>
-            <Text style={styles.sectionTitle}>HL7 FHIR-LITE PAYLOAD</Text>
-            <Text style={styles.fhirMeta}>
-              {fhir ? `${fhir.id} • ${fhir.total} resources` : `bundle-${encounter.encounter_id}`}
-            </Text>
+          <View style={styles.collapseMain}>
+            <Text style={styles.collapseTitle}>FHIR Bundle</Text>
+            <Text style={styles.fhirId}>{fhirBundleId}</Text>
           </View>
-          <StatusBadge label={showFhir ? 'HIDE JSON' : 'INSPECT'} tone="info" />
+          <Text style={styles.collapseToggle}>{showFhir ? 'Hide' : 'Show JSON'}</Text>
         </TouchableOpacity>
         {showFhir ? (
           <Text style={styles.codeBlock}>
             {JSON.stringify(fhir ?? clinical.structured_events_json ?? clinical, null, 2)}
           </Text>
         ) : null}
-      </TacticalCard>
-
-      {/* HANDOVER ACTION BAR */}
-      <View style={styles.actionBar}>
-        <TacticalButton
-          title="Handover PDF / Share / Print"
-          variant="yellow"
-          onPress={onOpenPdf}
-        />
-        <TacticalButton
-          title="Inspect SHA-256 Audit Ledger"
-          variant="surface"
-          onPress={onGoLedger}
-        />
-      </View>
+      </SectionCard>
     </ScrollView>
   );
 }
@@ -525,58 +559,71 @@ export default function HandoverScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   content: { padding: spacing.md, paddingBottom: spacing.xl * 2 },
-  emptyWrap: { flex: 1, backgroundColor: colors.background, padding: spacing.lg, justifyContent: 'center' },
-  emptyTitle: { fontSize: font.title, fontWeight: '900', color: colors.text, marginTop: spacing.sm },
-  emptyBody: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs, lineHeight: 20 },
-  emptyActions: { marginTop: spacing.lg, gap: spacing.sm },
+  emptyWrap: {
+    flex: 1,
+    backgroundColor: colors.background,
+    padding: spacing.md,
+    justifyContent: 'center',
+  },
+  emptyTitle: { fontSize: font.section, fontWeight: '600', color: colors.text },
+  emptyBody: {
+    fontSize: font.body,
+    color: colors.textSecondary,
+    marginTop: spacing.sm,
+    lineHeight: 22,
+  },
+  emptyActions: { marginTop: spacing.md, gap: spacing.sm },
   alertBanner: {
-    backgroundColor: colors.redDim,
-    borderWidth: 2.5,
-    borderColor: colors.red,
+    backgroundColor: colors.dangerSurface,
+    borderWidth: 1,
+    borderColor: colors.danger,
     borderRadius: radius.md,
     padding: spacing.md,
     marginBottom: spacing.md,
   },
-  alertHeading: {
-    color: colors.red,
-    fontSize: font.small,
-    fontWeight: '900',
-    letterSpacing: 0.8,
-    marginBottom: spacing.sm,
+  alertTitle: {
+    color: colors.dangerText,
+    fontSize: font.body,
+    fontWeight: '700',
+    marginBottom: spacing.xs,
   },
-  alertChips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
-  alertChip: {
-    backgroundColor: colors.red,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
-    borderRadius: radius.sm,
+  alertList: { gap: 4 },
+  alertItem: {
+    color: colors.text,
+    fontSize: font.body,
+    fontWeight: '600',
   },
-  alertChipText: { color: '#FFFFFF', fontSize: font.small, fontWeight: '800' },
-  topMetaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm },
-  complaintText: { fontSize: font.heading, fontWeight: '900', color: colors.text, marginBottom: spacing.sm },
-  demoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },
-  demoCell: { minWidth: '42%' },
-  demoLabel: { fontSize: font.micro, fontWeight: '800', color: colors.textMuted, letterSpacing: 0.6 },
-  demoVal: { fontSize: font.body, fontWeight: '800', color: colors.text, marginTop: 2 },
-  telemetryRow: {
+  complaintText: {
+    fontSize: font.heading,
+    fontWeight: '700',
+    color: colors.text,
+    marginBottom: spacing.md,
+  },
+  metaGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: spacing.xs,
+    gap: spacing.md,
+  },
+  metaCell: { width: '46%' },
+  metaLabel: { fontSize: font.caption, color: colors.textSecondary },
+  metaVal: { fontSize: font.body, fontWeight: '600', color: colors.text, marginTop: 2 },
+  monoText: { fontFamily: 'monospace', fontSize: font.small },
+  recordStart: {
+    marginTop: spacing.sm,
+    fontSize: font.small,
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
+  },
+  pdfActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
     marginTop: spacing.md,
-    paddingTop: spacing.sm,
-    borderTopWidth: 1.5,
+    paddingTop: spacing.md,
+    borderTopWidth: 1,
     borderTopColor: colors.border,
   },
-  telemetryChip: {
-    fontSize: font.micro,
-    fontFamily: 'monospace',
-    fontWeight: '700',
-    color: colors.cyan,
-    backgroundColor: colors.surfaceInset,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    borderRadius: 4,
-  },
+  pdfPrimaryBtn: { flex: 1.4 },
+  pdfSecondaryBtn: { flex: 1 },
   sectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -585,12 +632,16 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   sectionTitle: {
-    fontSize: font.small,
-    fontWeight: '900',
-    color: colors.textSecondary,
-    letterSpacing: 0.8,
+    fontSize: font.section,
+    fontWeight: '600',
+    color: colors.text,
   },
-  sectionMeta: { fontSize: font.micro, fontFamily: 'monospace', color: colors.textMuted },
+  sectionTime: {
+    fontSize: font.small,
+    fontFamily: 'monospace',
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
+  },
   vitalsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -598,82 +649,156 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
   },
   vitalCard: {
-    width: '48.5%',
+    width: '48.6%',
     backgroundColor: colors.surface,
-    borderWidth: 2,
+    borderWidth: 1,
     borderColor: colors.border,
-    borderTopWidth: 4,
     borderRadius: radius.md,
     padding: spacing.md,
   },
-  vitalTop: {
+  vitalCardDanger: {
+    borderColor: colors.danger,
+  },
+  vitalCardWarning: {
+    borderColor: colors.warning,
+  },
+  vitalTopRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 4,
   },
-  vitalLabel: { fontSize: 10, fontWeight: '800', color: colors.textMuted, flex: 1 },
+  vitalLabel: {
+    fontSize: font.small,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  vitalFlag: {
+    fontSize: font.caption,
+    fontWeight: '700',
+  },
+  flagDanger: { color: colors.dangerText },
+  flagWarning: { color: colors.warningText },
+  flagNormal: { color: colors.successText },
   vitalValue: {
-    fontSize: font.heading,
-    fontWeight: '900',
-    fontFamily: 'monospace',
+    fontSize: font.vital,
+    fontWeight: '700',
     color: colors.text,
     marginTop: spacing.xs,
+    fontVariant: ['tabular-nums'],
   },
-  vitalUnit: { fontSize: font.micro, fontWeight: '700', color: colors.textDim },
-  mutedLine: { fontSize: font.small, color: colors.textMuted, fontStyle: 'italic' },
-  itemHeader: {
+  vitalValueDanger: { color: colors.dangerText },
+  vitalValueWarning: { color: colors.warningText },
+  vitalUnit: {
+    fontSize: font.caption,
+    color: colors.textMuted,
+    marginTop: 2,
+  },
+  listCard: {
+    padding: 0,
+  },
+  rowItem: {
+    padding: spacing.md,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  rowItemLastPad: {
+    padding: spacing.md,
+  },
+  rowLast: {
+    borderBottomWidth: 0,
+  },
+  rowTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     gap: spacing.sm,
-    marginBottom: spacing.sm,
   },
-  itemTitle: { flex: 1, fontSize: font.title, fontWeight: '900', color: colors.text },
-  badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs },
-  detailLine: { fontSize: font.small, color: colors.textSecondary, marginTop: 4 },
-  verbatimLine: {
+  rowTitle: {
+    flex: 1,
+    fontSize: font.body + 1,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  rowDetail: {
+    fontSize: font.body - 1,
+    color: colors.textSecondary,
+    marginTop: 4,
+  },
+  tabular: {
+    fontVariant: ['tabular-nums'],
+  },
+  rowNote: {
     fontSize: font.small,
-    fontFamily: 'monospace',
-    color: colors.textMuted,
-    backgroundColor: colors.surfaceInset,
-    padding: spacing.sm,
-    borderRadius: radius.sm,
-    marginTop: spacing.xs,
+    color: colors.textSecondary,
+    marginTop: 4,
   },
-  warningRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm },
+  rowWarning: {
+    fontSize: font.small,
+    color: colors.warningText,
+    marginTop: 4,
+  },
   obsRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: spacing.xs,
+    padding: spacing.md,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
+    gap: spacing.sm,
   },
-  obsText: { fontSize: font.body, fontWeight: '700', color: colors.text },
-  obsTime: { fontSize: font.micro, fontFamily: 'monospace', color: colors.textMuted },
+  obsMain: { flex: 1 },
+  obsText: {
+    fontSize: font.body,
+    fontWeight: '500',
+    color: colors.text,
+  },
+  emptyLine: {
+    fontSize: font.body - 1,
+    color: colors.textSecondary,
+  },
   narrativeText: {
     fontSize: font.body,
-    color: colors.textSecondary,
+    color: colors.text,
     lineHeight: 22,
-    marginTop: spacing.xs,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: colors.border,
   },
   collapseHeader: {
     minHeight: touchTargetMin,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: spacing.sm,
   },
-  fhirMeta: { fontSize: font.micro, fontFamily: 'monospace', color: colors.textMuted, marginTop: 2 },
+  collapseMain: { flex: 1 },
+  collapseTitle: {
+    fontSize: font.body,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  fhirId: {
+    fontSize: font.caption,
+    fontFamily: 'monospace',
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  collapseToggle: {
+    fontSize: font.small,
+    fontWeight: '600',
+    color: colors.primary,
+  },
   codeBlock: {
     fontSize: font.small,
     fontFamily: 'monospace',
-    color: colors.cyan,
+    color: colors.textSecondary,
     backgroundColor: colors.surfaceInset,
     padding: spacing.md,
-    borderRadius: radius.sm,
-    marginTop: spacing.sm,
-    lineHeight: 19,
+    lineHeight: 20,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
   },
-  actionBar: { gap: spacing.sm, marginTop: spacing.sm },
 });

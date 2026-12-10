@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { colors, font, radius, spacing } from '../theme';
 
-export type BadgeTone = 'success' | 'danger' | 'warning' | 'info' | 'neutral' | 'purple';
+export type BadgeTone = 'success' | 'danger' | 'warning' | 'primary' | 'neutral';
 
 interface Props {
   label: string;
@@ -11,12 +11,11 @@ interface Props {
 }
 
 const TONE_MAP: Record<BadgeTone, { bg: string; fg: string; border: string }> = {
-  success: { bg: colors.greenDim, fg: colors.green, border: colors.green },
-  danger: { bg: colors.redDim, fg: colors.red, border: colors.red },
-  warning: { bg: colors.yellowDim, fg: colors.yellow, border: colors.yellow },
-  info: { bg: colors.cyanDim, fg: colors.cyan, border: colors.cyan },
-  purple: { bg: colors.purpleDim, fg: colors.purple, border: colors.purple },
-  neutral: { bg: colors.surfaceInset, fg: colors.textSecondary, border: colors.borderStrong },
+  success: { bg: colors.successSurface, fg: colors.successText, border: colors.success },
+  danger: { bg: colors.dangerSurface, fg: colors.dangerText, border: colors.danger },
+  warning: { bg: colors.warningSurface, fg: colors.warningText, border: colors.warning },
+  primary: { bg: colors.primarySurface, fg: '#93C5FD', border: colors.primary },
+  neutral: { bg: colors.surfaceInset, fg: colors.textSecondary, border: colors.border },
 };
 
 export default function StatusBadge({ label, tone = 'neutral', style }: Props) {
@@ -39,12 +38,10 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     paddingHorizontal: spacing.sm,
     borderRadius: radius.sm,
-    borderWidth: 1.5,
+    borderWidth: 1,
   },
   text: {
-    fontSize: font.micro,
-    fontWeight: '800',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
+    fontSize: font.caption,
+    fontWeight: '600',
   },
 });

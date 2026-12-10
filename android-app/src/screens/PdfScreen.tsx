@@ -11,10 +11,10 @@ import {
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { downloadResilientPdf, DownloadedPdfResult } from '../api';
+import ActionButton from '../components/ActionButton';
 import ErrorBanner from '../components/ErrorBanner';
+import SectionCard from '../components/SectionCard';
 import StatusBadge from '../components/StatusBadge';
-import TacticalButton from '../components/TacticalButton';
-import TacticalCard from '../components/TacticalCard';
 import {
   openExternalPdf,
   printPdf,
@@ -34,6 +34,8 @@ export default function PdfScreen({ route, serverUrl }: Props) {
     clinicalData,
     auditBlock,
     callSign,
+    fhirBundleId,
+    transcript,
     serverUrl: routeServerUrl,
   } = route.params;
   const activeUrl = routeServerUrl || serverUrl;
@@ -52,6 +54,8 @@ export default function PdfScreen({ route, serverUrl }: Props) {
         clinicalData,
         auditBlock,
         callSign,
+        fhirBundleId,
+        transcript,
         serverUrl: activeUrl,
       });
       setPdfInfo(downloaded);
@@ -62,7 +66,7 @@ export default function PdfScreen({ route, serverUrl }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [encounterId, clinicalData, auditBlock, callSign, activeUrl]);
+  }, [encounterId, clinicalData, auditBlock, callSign, fhirBundleId, transcript, activeUrl]);
 
   useEffect(() => {
     loadAndRenderPdf();
@@ -92,48 +96,44 @@ export default function PdfScreen({ route, serverUrl }: Props) {
       await openExternalPdf(pdfInfo.filePath);
     } catch (err: any) {
       Alert.alert(
-        'External PDF Viewer Unavailable',
-        err?.message ?? 'No standalone PDF app installed. Use the built-in preview, Share, or Print below.',
+        'No PDF Viewer Found',
+        err?.message ?? 'Use the preview, Share, or Print options below.',
       );
     }
   };
 
-  const previewWidth = Dimensions.get('window').width - spacing.md * 4;
+  const previewWidth = Dimensions.get('window').width - spacing.md * 3;
 
   return (
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
-        <TacticalCard accentColor={colors.yellow}>
+        <SectionCard>
           <View style={styles.metaTop}>
-            <StatusBadge label={encounterId} tone="warning" />
+            <Text style={styles.encounterText}>{encounterId}</Text>
             {pdfInfo ? (
               <StatusBadge
-                label={pdfInfo.method === 'get' ? 'DIRECT GET PDF' : 'GENERATED FALLBACK'}
+                label={pdfInfo.method === 'get' ? 'Ledger PDF' : 'Generated PDF'}
                 tone="success"
               />
             ) : null}
             {pdfInfo ? (
-              <StatusBadge label={`${Math.ceil(pdfInfo.sizeBytes / 1024)} KB`} tone="info" />
+              <Text style={styles.sizeText}>{Math.ceil(pdfInfo.sizeBytes / 1024)} KB</Text>
             ) : null}
           </View>
-          <Text style={styles.title}>Tamper-Evident Clinical Handover PDF</Text>
+          <Text style={styles.title}>Clinical Handover PDF</Text>
           {pdfInfo?.blockHash ? (
             <Text numberOfLines={1} style={styles.sealText}>
-              SHA-256 SEAL (#{pdfInfo.blockIndex ?? '0'}): {pdfInfo.blockHash}
+              Block #{pdfInfo.blockIndex ?? '0'} Seal: {pdfInfo.blockHash}
             </Text>
           ) : null}
-        </TacticalCard>
+        </SectionCard>
 
-        {errorMsg ? (
-          <ErrorBanner message={errorMsg} onRetry={loadAndRenderPdf} />
-        ) : null}
+        {errorMsg ? <ErrorBanner message={errorMsg} onRetry={loadAndRenderPdf} /> : null}
 
         {loading ? (
           <View style={styles.loadingWrap}>
-            <ActivityIndicator color={colors.yellow} size="large" />
-            <Text style={styles.loadingText}>
-              Verifying application/pdf stream & rendering pages...
-            </Text>
+            <ActivityIndicator color={colors.primary} size="large" />
+            <Text style={styles.loadingText}>Preparing PDF preview...</Text>
           </View>
         ) : pages.length > 0 ? (
           <View style={styles.pagesWrap}>
@@ -143,16 +143,18 @@ export default function PdfScreen({ route, serverUrl }: Props) {
                 <View key={p.page} style={styles.pageCard}>
                   <View style={styles.pageHeader}>
                     <Text style={styles.pageLabel}>
-                      PAGE {p.page} OF {pages.length}
+                      Page {p.page} of {pages.length}
                     </Text>
                   </View>
                   <Image
                     source={{ uri: p.uri }}
-                    style={{
-                      width: previewWidth,
-                      height: previewWidth / aspectRatio,
-                      backgroundColor: '#FFFFFF',
-                    }}
+                    style={[
+                      styles.pageImage,
+                      {
+                        width: previewWidth,
+                        height: previewWidth / aspectRatio,
+                      },
+                    ]}
                     resizeMode="contain"
                   />
                 </View>
@@ -160,47 +162,47 @@ export default function PdfScreen({ route, serverUrl }: Props) {
             })}
           </View>
         ) : pdfInfo ? (
-          <TacticalCard>
+          <SectionCard>
             <Text style={styles.fallbackText}>
-              PDF saved locally ({pdfInfo.fileName}). Use Share, Print, or Open External Viewer below.
+              PDF saved locally ({pdfInfo.fileName}). Use Share, Print, or Open External below.
             </Text>
-          </TacticalCard>
+          </SectionCard>
         ) : null}
       </ScrollView>
 
       <View style={styles.footer}>
         <View style={styles.footerRow}>
-          <TacticalButton
-            title="Share PDF"
-            variant="cyan"
+          <ActionButton
+            title="Share"
+            variant="primary"
             disabled={!pdfInfo || loading}
             onPress={handleShare}
-            style={{ flex: 1 }}
+            style={styles.flexOne}
           />
-          <TacticalButton
-            title="Wireless Print"
-            variant="green"
+          <ActionButton
+            title="Print"
+            variant="secondary"
             disabled={!pdfInfo || loading}
             onPress={handlePrint}
-            style={{ flex: 1 }}
+            style={styles.flexOne}
           />
         </View>
         <View style={styles.footerRow}>
-          <TacticalButton
-            title="Open External App"
-            variant="surface"
+          <ActionButton
+            title="Open External"
+            variant="secondary"
             compact
             disabled={!pdfInfo || loading}
             onPress={handleOpenExternal}
-            style={{ flex: 1 }}
+            style={styles.flexOne}
           />
-          <TacticalButton
-            title="Refresh PDF"
-            variant="outline"
+          <ActionButton
+            title="Refresh"
+            variant="secondary"
             compact
             loading={loading}
             onPress={loadAndRenderPdf}
-            style={{ flex: 1 }}
+            style={styles.flexOne}
           />
         </View>
       </View>
@@ -211,42 +213,60 @@ export default function PdfScreen({ route, serverUrl }: Props) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   content: { padding: spacing.md, paddingBottom: spacing.xl },
-  metaTop: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs },
-  title: { fontSize: font.title, fontWeight: '900', color: colors.text },
-  sealText: {
-    fontSize: font.micro,
+  metaTop: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginBottom: spacing.xs,
+  },
+  encounterText: {
+    fontSize: font.small,
     fontFamily: 'monospace',
-    color: colors.green,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  sizeText: {
+    fontSize: font.small,
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
+  },
+  title: { fontSize: font.section, fontWeight: '600', color: colors.text },
+  sealText: {
+    fontSize: font.caption,
+    fontFamily: 'monospace',
+    color: colors.successText,
     marginTop: spacing.xs,
   },
   loadingWrap: { paddingVertical: spacing.xl * 2, alignItems: 'center', gap: spacing.md },
-  loadingText: { color: colors.textMuted, fontSize: font.small, fontFamily: 'monospace' },
+  loadingText: { color: colors.textSecondary, fontSize: font.body },
   pagesWrap: { gap: spacing.md },
   pageCard: {
     backgroundColor: colors.surface,
-    borderWidth: 2,
-    borderColor: colors.borderStrong,
+    borderWidth: 1,
+    borderColor: colors.border,
     borderRadius: radius.md,
     padding: spacing.sm,
     alignItems: 'center',
   },
   pageHeader: {
     width: '100%',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
     marginBottom: spacing.xs,
   },
   pageLabel: {
-    fontSize: font.micro,
-    fontFamily: 'monospace',
-    fontWeight: '800',
-    color: colors.textMuted,
+    fontSize: font.caption,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
   },
-  fallbackText: { color: colors.textSecondary, fontSize: font.small },
+  pageImage: {
+    backgroundColor: colors.white,
+  },
+  fallbackText: { color: colors.textSecondary, fontSize: font.body - 1 },
   footer: {
     padding: spacing.md,
     backgroundColor: colors.surface,
-    borderTopWidth: 2,
+    borderTopWidth: 1,
     borderTopColor: colors.border,
     gap: spacing.sm,
   },
@@ -254,4 +274,5 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: spacing.sm,
   },
+  flexOne: { flex: 1 },
 });

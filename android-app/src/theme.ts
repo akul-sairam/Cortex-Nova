@@ -1,57 +1,56 @@
 export const colors = {
-  // EMS Tactical / Ambulance Night Mode Palette (zero light bleed, sunlight/glare safe)
-  background: '#090C12',
-  surface: '#111723',
-  surfaceElevated: '#172030',
-  surfaceInset: '#0B0F17',
-  border: '#2D3A50',
-  borderStrong: '#475569',
-  shadow: '#000000',
+  // Calm Dark Clinical Palette (high contrast, zero glow/gradients)
+  background: '#111315',
+  surface: '#191C20',
+  surfaceElevated: '#21262D',
+  surfaceInset: '#13161A',
+  border: '#2A2F36',
+  borderStrong: '#3B424D',
 
-  // High-Contrast Tactical Accents
-  yellow: '#FFE600',
-  yellowDim: 'rgba(255, 230, 0, 0.16)',
-  green: '#00E599',
-  greenDim: 'rgba(0, 229, 153, 0.16)',
-  red: '#FF4D4D',
-  redDim: 'rgba(255, 77, 77, 0.20)',
-  cyan: '#00D2FF',
-  cyanDim: 'rgba(0, 210, 255, 0.16)',
-  orange: '#FF914D',
-  orangeDim: 'rgba(255, 145, 77, 0.18)',
-  purple: '#CC88FF',
-  purpleDim: 'rgba(204, 136, 255, 0.18)',
+  // Single understated primary action color
+  primary: '#2563EB',
+  primarySurface: 'rgba(37, 99, 235, 0.14)',
+
+  // Strict semantic status colors
+  danger: '#DC2626',
+  dangerSurface: 'rgba(220, 38, 38, 0.14)',
+  dangerText: '#FCA5A5',
+  warning: '#D97706',
+  warningSurface: 'rgba(217, 119, 6, 0.14)',
+  warningText: '#FCD34D',
+  success: '#16A34A',
+  successSurface: 'rgba(22, 163, 74, 0.14)',
+  successText: '#86EFAC',
 
   // Typography
-  text: '#F8FAFC',
-  textSecondary: '#CBD5E1',
-  textMuted: '#94A3B8',
-  textDim: '#64748B',
-  inkOnAccent: '#090C12',
+  text: '#F1F5F9',
+  textSecondary: '#94A3B8',
+  textMuted: '#64748B',
+  white: '#FFFFFF',
 };
 
 export const spacing = {
   xs: 4,
   sm: 8,
-  md: 14,
-  lg: 18,
+  md: 16,
+  lg: 20,
   xl: 24,
 };
 
 export const radius = {
-  sm: 8,
-  md: 12,
-  lg: 16,
-  round: 999,
+  sm: 6,
+  md: 8,
+  lg: 12,
 };
 
 export const font = {
-  micro: 10,
-  small: 12,
+  caption: 12,
+  small: 13,
   body: 15,
-  title: 18,
+  section: 18,
   heading: 22,
-  hero: 44,
+  vital: 24,
+  timer: 32,
 };
 
 export const touchTargetMin = 48;

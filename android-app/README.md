@@ -1,17 +1,17 @@
 # MedicScribe EMS • Android Field App (`android-app/`)
 
-Offline-first React Native + TypeScript + Kotlin native Android field client (`com.fieldtorecord`) for **MedicScribe EMS**, styled in a high-contrast **EMS Tactical / Ambulance Night Mode** Neobrutalist theme.
+Offline React Native + TypeScript + Kotlin native Android field client (`com.fieldtorecord`) for **MedicScribe EMS**, designed in a calm dark clinical interface (`#111315` background, `#191C20` cards, `1dp` dividers, tabular numerals, and `>= 48dp` touch targets).
 
 ## Implemented Capabilities
 
 | Area | Details |
 | --- | --- |
-| **Voice Dictation & Notes (`CaptureScreen`)** | Live 16 kHz mono AAC microphone recording (`RECORD_AUDIO` runtime permission), 12-segment discrete LED audio level meter, temp audio cleanup after upload, editable Encounter ID & Responding Unit, Quick Dispatch Presets, and clinical notes editor. |
-| **Structured Handover (`HandoverScreen`)** | Demographics & Transfer Status, prominent Alerts / Allergies banner, color-coded Vitals Cards (`BP`, `HR`, `SpO2`, `RR`, `GCS`, `Blood Glucose`) with threshold badges, Medications & Procedures timelines with polarity status, Observations, Objective Narrative, Raw Transcript, and FHIR-lite JSON inspector. |
-| **Patient History & Search (`HistoryScreen`)** | Fetches `GET /api/patient-history` with offline `AsyncStorage` cache fallback, real-time filtering across Encounter ID, Chief Complaint, Unit, and symptoms, plus one-tap reload into Handover or direct PDF export. |
-| **Cryptographic Audit Ledger (`LedgerScreen`)** | Displays sequential SHA-256 chain blocks (`GET /api/ledger`) and runs Genesis-to-Tip integrity verification (`GET /api/ledger/verify`). |
-| **Native Android PDF Suite (`PdfScreen` + `EmsPdfModule.kt`)** | Resilient `GET /api/download-pdf/{encounter_id}` with automatic `POST /api/generate-pdf` fallback, native Android `PdfRenderer` page-by-page viewer, system Share Sheet (`FileProvider` + `Intent.ACTION_SEND`), and Android `PrintManager` wireless triage printing. |
-| **Server & Offline Resilience (`ServerSettingsModal`)** | Configurable FastAPI server URL (`http://127.0.0.1:8000` via ADB reverse, `http://10.0.2.2:8000` on Android Emulator, or Ambulance Wi-Fi LAN IP) with live `/api/health` readiness telemetry and cached offline demo mode. |
+| **Record (`CaptureScreen`)** | Encounter ID and Unit / Call Sign inputs, 16 kHz mono AAC recording (`RECORD_AUDIO` permission handling), live timer, flat audio level bar, temp audio cleanup after upload, clinical note editor, and optional sample presets. |
+| **Handover (`HandoverScreen`)** | Demographics, Chief Complaint, Transfer Status, Allergies / Critical Alerts banner when present, tabular Vitals Grid (`BP`, `HR`, `SpO2`, `RR`, `GCS`, `Glucose`) with abnormal markers, Medications & Procedures rows, Clinical Narrative, collapsible Raw Transcript & FHIR Bundle ID inspector, plus `Download PDF`, `Print`, and `Share`. |
+| **Patients (`HistoryScreen`)** | Chronological shift history (`GET /api/patient-history`) with single-line search by Encounter ID, Chief Complaint, Unit, or Symptoms, offline `AsyncStorage` cache fallback, and `Open` / `PDF` actions. |
+| **Audit (`LedgerScreen`)** | Chronological SHA-256 chain blocks (`GET /api/ledger`) with expandable full hashes and one-tap **Verify Chain Integrity** (`GET /api/ledger/verify`). |
+| **Native Android PDF Suite (`PdfScreen` + `EmsPdfModule.kt`)** | Resilient `GET /api/download-pdf/{encounter_id}` with automatic `POST /api/generate-pdf` fallback, native Android `PdfRenderer` page viewer, Share Sheet (`FileProvider` + `Intent.ACTION_SEND`), and Android `PrintManager` printing. |
+| **Server Settings (`ServerSettingsModal`)** | Configurable FastAPI server URL (`http://127.0.0.1:8000` via ADB reverse, `http://10.0.2.2:8000` on Android Emulator, or Ambulance Wi-Fi LAN IP) with `/api/health` connection diagnostics inside **Settings**. |
 
 ---
 
@@ -86,7 +86,7 @@ sdk.dir=C\:\\Users\\<you>\\AppData\\Local\\Android\\Sdk
    adb reverse tcp:8000 tcp:8000
    npm run android
    ```
-4. **Wireless / Ambulance LAN usage:** Tap the header status badge (`EDGE ON` / `OFFLINE`) inside the app, enter `http://<YOUR_PC_LAN_IP>:8000`, and tap **Save & Reconnect**. (`android:usesCleartextTraffic="true"` is configured in [AndroidManifest.xml](android/app/src/main/AndroidManifest.xml) for local edge HTTP servers.)
+4. **Wireless / Ambulance LAN usage:** Tap **Settings** in the top-right header inside the app, enter `http://<YOUR_PC_LAN_IP>:8000`, and tap **Save Settings**. (`android:usesCleartextTraffic="true"` is configured in [AndroidManifest.xml](android/app/src/main/AndroidManifest.xml) for local edge HTTP servers.)
 
 ---
 
@@ -128,10 +128,10 @@ android-app/
 │   ├── api.ts                           # FastAPI HTTP client, timeouts, audio upload & PDF fallback
 │   ├── storage.ts                       # AsyncStorage settings, encounter cache & presets
 │   ├── presets.ts                       # Quick dispatch scenario presets
-│   ├── theme.ts                         # Neobrutalist Night Mode palette & >=48dp ergonomics
+│   ├── theme.ts                         # Flat dark clinical palette, 8dp/16dp grid & >=48dp touch targets
 │   ├── types.ts                         # Aligned FastAPI + Field-to-Record TypeScript contracts
 │   ├── native/emsPdf.ts                 # JS bridge wrapper for EmsPdfModule
-│   ├── components/                      # ErrorBanner, LedMeter, ServerSettingsModal, StatusBadge, TacticalButton, TacticalCard
+│   ├── components/                      # ActionButton, AudioLevelBar, ErrorBanner, SectionCard, ServerSettingsModal, StatusBadge
 │   └── screens/                         # CaptureScreen, HandoverScreen, HistoryScreen, LedgerScreen, PdfScreen
 └── android/
     ├── gradle.properties                # New Architecture, Hermes & IPv4 JVM preference
@@ -150,7 +150,7 @@ android-app/
 ## Troubleshooting
 
 - **`adb` not recognized:** Ensure `ANDROID_HOME` and `%ANDROID_HOME%\platform-tools` are on `PATH`.
-- **App shows `OFFLINE` in emulator/phone:** Confirm the FastAPI backend is running (`http://127.0.0.1:8000/api/health`), then run `adb reverse tcp:8000 tcp:8000` (or choose `http://10.0.2.2:8000` inside **Edge Server Settings** for emulators). Note that if the `adb` server restarts, `adb reverse` rules clear and must be re-applied (or keep `adb nodaemon server` running).
+- **App fails to reach server in emulator/phone:** Confirm the FastAPI backend is running (`http://127.0.0.1:8000/api/health`), then run `adb reverse tcp:8000 tcp:8000` (or choose `http://10.0.2.2:8000` inside **Settings** for emulators). Note that if the `adb` server restarts, `adb reverse` rules clear and must be re-applied (or keep `adb nodaemon server` running).
 - **Blank/black screen on Windows emulator:** Launch with `-gpu swiftshader_indirect`.
 - **Gradle download hangs on Windows IPv6:** `android/gradle.properties` already includes `-Djava.net.preferIPv4Stack=true`.
 - **Reload JS bundle manually:** Press `r` inside the Metro terminal (`npm start`) or run `adb shell input keyevent 82` in the emulator to open the React Native dev menu.

@@ -1,15 +1,9 @@
-# MedicScribe EMS • Edge EMS AI
-### Offline Voice-to-Structured Clinical Handover System, Android Field App & Tamper-Evident Ledger
+# MedicScribe EMS • Offline Edge Clinical Handover System
+### Android Field App, Voice-to-JSON Clinical Pipeline & SHA-256 Audit Ledger
 
-[![Edge AI](https://img.shields.io/badge/Edge%20AI-100%25%20Offline%20CPU-00e599?style=for-the-badge&logo=cpu)](https://github.com/)
-[![ASR Engine](https://img.shields.io/badge/ASR-stt--engine%20%2B%20Silero%20VAD%20ONNX-ffe600?style=for-the-badge)](https://github.com/)
-[![Text-to-JSON](https://img.shields.io/badge/NLP-Field--to--Record%20Clinical%20JSON-00d2ff?style=for-the-badge)](https://github.com/)
-[![Android App](https://img.shields.io/badge/Android-EMS%20Tactical%20Night%20Mode-a855f7?style=for-the-badge)](https://github.com/)
-[![Cryptographic Audit](https://img.shields.io/badge/Ledger-SHA--256%20Cryptographic%20Chain-ff4d4d?style=for-the-badge)](https://github.com/)
+An offline, edge-deployed clinical dictation and electronic handover platform engineered for emergency first responders (paramedics, EMTs, triage nurses, and flight/tactical medics) with a **FastAPI edge backend** and a **React Native + Kotlin Android field app**.
 
-An entirely offline, edge-deployed clinical dictation and electronic handover platform engineered for emergency first responders (paramedics, EMTs, triage nurses, and tactical/combat medics) across **Web** and **Android**.
-
-MedicScribe EMS converts spoken on-scene field audio (WebM/Ogg from browsers or WAV/M4A/MP4/3GP from Android) or typed clinician notes into a structured, timestamped clinical record of physiological vitals, medications (with administration/negation/withheld/planned polarity), procedures, and clinical observations. It normalizes EMS slang and relative times, generates HL7 FHIR-lite R4 bundles, chains every encounter onto a tamper-evident SQLite SHA-256 audit ledger, and renders hospital-ready `fpdf2` clinical handover PDFs—**with zero cloud dependencies**.
+MedicScribe EMS converts spoken audio (`m4a` AAC, `wav` PCM, `mp4`, `3gp`, `ogg`, `webm`) or typed clinician notes into a structured, timestamped clinical record of physiological vitals, medications (with administration/negation/withheld/planned polarity), procedures, and observations. It normalizes EMS terminology and relative times, generates HL7 FHIR-lite R4 bundles, chains every encounter onto a tamper-evident SQLite SHA-256 audit ledger, and renders hospital-ready `fpdf2` handover PDFs with zero cloud dependencies.
 
 ---
 
@@ -26,13 +20,13 @@ MedicScribe EMS converts spoken on-scene field audio (WebM/Ogg from browsers or 
 - **EMS Slang, Vitals & FHIR-lite Conversion (`ai_engine.py`, `normalizer.py`):** Maps EMS terminology (`epi`, `narcan`, `nitro`, `asa`, `wide open`, `mikes`, `18g IV left AC`, `12-lead ECG`), physiological vitals (BP, HR, SpO2, RR, GCS, Blood Glucose), and allergies into `ClinicalExtraction` and HL7 FHIR R4 bundles. Optional local `.gguf` GBNF SLM and biomedical NER (`d4data/biomedical-ner-all`) are supported automatically when staged in `models/`.
 
 ### 3. Android Field App (`android-app/`)
-Built with React Native + TypeScript + Kotlin native Android bridges in a high-contrast **EMS Tactical / Ambulance Night Mode** Neobrutalist interface (`>= 48dp` glove-friendly touch targets):
-- **Capture Workspace:** On-device 16 kHz mono AAC recording with runtime `RECORD_AUDIO` handling, live 12-segment LED input meter, immediate temp-audio cleanup after upload, typed notes editor, Quick Dispatch Presets, and editable Encounter ID / Unit Call Sign.
-- **Handover Sheet:** Demographics & Transfer Status, prominent Alerts/Allergies banner, color-coded Vitals Cards with `CRIT`/`HIGH`/`LOW`/`NORM` threshold badges, Medications & Procedures timelines, Clinical Observations polarity, Narrative, Raw Transcript, and FHIR-lite JSON inspector.
-- **Patient History & Triage Search:** Live search/filtering over `GET /api/patient-history` with offline `AsyncStorage` cache fallback.
-- **Cryptographic Audit Ledger:** Sequential SHA-256 block inspector (`GET /api/ledger`) and one-tap Genesis-to-Tip integrity verification (`GET /api/ledger/verify`).
-- **Native Android PDF Preview, Share & Wireless Print (`EmsPdfModule.kt`):** Resilient `GET /api/download-pdf/{id}` with automatic `POST /api/generate-pdf` fallback, native `PdfRenderer` page-by-page viewer, `FileProvider` Share Sheet (`ACTION_SEND`), and Android `PrintManager` wireless triage printing.
-- **Configurable Edge Server:** Supports USB (`adb reverse tcp:8000 tcp:8000` -> `http://127.0.0.1:8000`), Emulator (`http://10.0.2.2:8000`), and custom Ambulance Wi-Fi LAN IPs.
+Built with React Native + TypeScript + Kotlin native Android modules in a calm, high-contrast dark clinical theme (`>= 48dp` touch targets and tabular numerals for fast reading in moving ambulances):
+- **Record:** On-device 16 kHz mono AAC recording with runtime `RECORD_AUDIO` handling, live recording timer, flat audio level bar, immediate temp-audio cleanup after upload, Encounter ID / Unit inputs, clinical notes editor, and optional sample case presets.
+- **Handover:** Patient summary (`Age/Sex`, `Chief Complaint`, `Encounter ID`, `Unit`, `Transfer Status`), red top-level Allergies / Critical Alerts banner when present, tabular Vitals Grid (`BP`, `HR`, `SpO2`, `RR`, `GCS`, `Glucose`) with abnormal flags, Medications & Procedures rows, Observations, Clinical Narrative, collapsible Raw Transcript & FHIR Bundle inspector, and direct `Export PDF` / `Share` / `Print` controls.
+- **Patients:** Chronological shift history (`GET /api/patient-history`) with single-line search by Encounter ID, Chief Complaint, Unit, or Symptoms, offline `AsyncStorage` cache fallback, and `Open` / `PDF` actions.
+- **Audit:** Sequential SQLite SHA-256 chain blocks (`GET /api/ledger`) with expandable full hashes and one-tap **Verify Chain Integrity** (`GET /api/ledger/verify`).
+- **Native Android PDF Viewer, Share & Print (`EmsPdfModule.kt`):** Resilient `GET /api/download-pdf/{id}` with automatic `POST /api/generate-pdf` fallback, native `PdfRenderer` page viewer, `FileProvider` Share Sheet (`ACTION_SEND`), and Android `PrintManager` wireless triage printing.
+- **Server Settings:** Supports USB (`adb reverse tcp:8000 tcp:8000` -> `http://127.0.0.1:8000`), Emulator (`http://10.0.2.2:8000`), and Ambulance Wi-Fi LAN IPs via **Settings** in the top app bar.
 
 ---
 
@@ -51,16 +45,14 @@ Coders-Nova/
 │   ├── nlp/                     # Field-to-Record clause segmentation, negation, entity linking & NER
 │   ├── tests/                   # Pytest unit, PDF workflow & FastAPI integration suite
 │   └── requirements.txt
-├── frontend/                    # React + Vite + Tailwind Neobrutalist EMS Web Dashboard
-│   └── src/
 ├── android-app/                 # React Native + Kotlin Native Android Field App
 │   ├── android/                 # Gradle project + EmsPdfModule.kt (PdfRenderer, FileProvider, PrintManager)
-│   ├── src/                     # Tactical Night Mode screens, components, API & storage
+│   ├── src/                     # Flat dark clinical screens, components, API & storage
 │   └── __tests__/
 ├── models/                      # Local offline Whisper, Silero VAD & optional GGUF weights
-├── docs/screenshots/            # Dashboard & handover visual references
-├── start.bat                    # Windows launcher (Backend + Web Frontend)
-└── start.sh                     # Unix launcher (Backend + Web Frontend)
+├── docs/screenshots/            # Reference screenshots
+├── start.bat                    # Windows launcher (FastAPI Edge Backend)
+└── start.sh                     # Unix launcher (FastAPI Edge Backend)
 ```
 
 ---
@@ -72,19 +64,11 @@ Coders-Nova/
 cd backend
 pip install -r requirements.txt
 python -m pytest -v
-python main.py
+python main.py      # Or use ../start.sh / ../start.bat from the repo root
 ```
 *Swagger UI: `http://127.0.0.1:8000/docs`*
 
-### 2. Web Frontend (Vite + React)
-```bash
-cd frontend
-npm install
-npm run dev      # http://localhost:5173
-npm run build
-```
-
-### 3. Android App (`android-app/`)
+### 2. Android App (`android-app/`)
 
 See also [android-app/README.md](android-app/README.md) for the full mobile module & native PDF breakdown.
 
@@ -143,7 +127,7 @@ npm start       # Starts Metro dev server on http://localhost:8081
    cd android-app
    npm run android
    ```
-3. **Wireless LAN mode (without USB):** Tap the top-right status pill (`EDGE ON` / `OFFLINE`) in the app to open **Edge Server Settings**, choose or enter `http://<PC_LAN_IP>:8000` (for example `http://192.168.1.100:8000`), and tap **Save & Reconnect**. Emulator users can also choose the built-in `http://10.0.2.2:8000` preset if `adb reverse` is not active.
+3. **Wireless LAN mode (without USB):** Tap **Settings** in the top app bar to open **Server Settings**, choose or enter `http://<PC_LAN_IP>:8000` (for example `http://192.168.1.100:8000`), and tap **Save Settings**. Emulator users can also choose the built-in `http://10.0.2.2:8000` preset if `adb reverse` is not active.
 
 #### Step 3: Tests, Typecheck, Lint & Standalone APK Build
 ```bash

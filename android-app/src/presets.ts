@@ -42,7 +42,7 @@ export const DISPATCH_PRESETS: DispatchPreset[] = [
   {
     id: 'audit',
     label: 'Negation & Audit Demo',
-    tag: 'NLP AUDIT',
+    tag: 'Audit Sample',
     unit: 'Medic 9',
     text:
       'Starting the patient record at 5:10 PM. At 5:12 PM paracetamol 500 mg orally was administered for fever. ' +

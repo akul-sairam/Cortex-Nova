@@ -12,9 +12,8 @@ import { fetchHealth } from '../api';
 import { SERVER_PRESETS, normalizeServerUrl } from '../storage';
 import { colors, font, radius, spacing, touchTargetMin } from '../theme';
 import type { HealthTelemetry } from '../types';
+import ActionButton from './ActionButton';
 import StatusBadge from './StatusBadge';
-import TacticalButton from './TacticalButton';
-import TacticalCard from './TacticalCard';
 
 interface Props {
   visible: boolean;
@@ -58,7 +57,7 @@ export default function ServerSettingsModal({
       setProbeResult(res);
     } catch (err: any) {
       setProbeResult(null);
-      setProbeError(err?.message ?? 'Connection check failed');
+      setProbeError(err?.message ?? 'Failed to reach backend server — check URL and connection.');
     } finally {
       setTesting(false);
     }
@@ -74,17 +73,17 @@ export default function ServerSettingsModal({
       <View style={styles.backdrop}>
         <View style={styles.sheet}>
           <View style={styles.header}>
-            <View>
-              <Text style={styles.headerTitle}>EDGE GATEWAY & ENGINE STATUS</Text>
-              <Text style={styles.headerSub}>Local FastAPI Server + Offline AI Diagnostics</Text>
-            </View>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
-              <Text style={styles.closeText}>X</Text>
+            <Text style={styles.headerTitle}>Server Settings</Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              onPress={onClose}
+              style={styles.closeBtn}>
+              <Text style={styles.closeText}>Close</Text>
             </TouchableOpacity>
           </View>
 
           <ScrollView contentContainerStyle={styles.body}>
-            <Text style={styles.label}>EDGE BACKEND URL (LAN IP / ADB / EMULATOR)</Text>
+            <Text style={styles.label}>Backend URL</Text>
             <TextInput
               value={urlInput}
               onChangeText={setUrlInput}
@@ -92,86 +91,73 @@ export default function ServerSettingsModal({
               autoCorrect={false}
               keyboardType="url"
               placeholder="http://127.0.0.1:8000"
-              placeholderTextColor={colors.textDim}
-              style={styles.input}
+              placeholderTextColor={colors.textMuted}
+              style={[styles.input, styles.monoInput]}
             />
 
             <View style={styles.presetRow}>
-              {SERVER_PRESETS.map(p => (
-                <TouchableOpacity
-                  key={p.url}
-                  onPress={() => setUrlInput(p.url)}
-                  style={[
-                    styles.presetChip,
-                    normalizeServerUrl(urlInput) === p.url && styles.presetChipActive,
-                  ]}>
-                  <Text
-                    style={[
-                      styles.presetText,
-                      normalizeServerUrl(urlInput) === p.url && styles.presetTextActive,
-                    ]}>
-                    {p.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
+              {SERVER_PRESETS.map(p => {
+                const selected = normalizeServerUrl(urlInput) === p.url;
+                return (
+                  <TouchableOpacity
+                    key={p.url}
+                    onPress={() => setUrlInput(p.url)}
+                    style={[styles.presetChip, selected && styles.presetChipActive]}>
+                    <Text style={[styles.presetText, selected && styles.presetTextActive]}>
+                      {p.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
 
-            <Text style={[styles.label, { marginTop: spacing.md }]}>DEFAULT RESPONDING UNIT CALL SIGN</Text>
+            <Text style={[styles.label, styles.unitLabelSpacing]}>Default Unit / Call Sign</Text>
             <TextInput
               value={unitInput}
               onChangeText={setUnitInput}
               placeholder="Medic 4"
-              placeholderTextColor={colors.textDim}
+              placeholderTextColor={colors.textMuted}
               style={styles.input}
             />
 
-            <TacticalButton
-              title="Test Edge Connection (/api/health)"
-              variant="cyan"
+            <ActionButton
+              title="Test Connection"
+              variant="secondary"
               loading={testing}
               onPress={handleTest}
-              style={{ marginTop: spacing.md }}
+              style={styles.testBtn}
             />
 
             {probeError ? (
-              <TacticalCard accentColor={colors.red} style={{ marginTop: spacing.md }}>
-                <StatusBadge label="EDGE OFFLINE / UNREACHABLE" tone="danger" />
+              <View style={styles.statusBoxError}>
+                <StatusBadge label="Server: Offline" tone="danger" />
                 <Text style={styles.diagErr}>{probeError}</Text>
                 <Text style={styles.diagHint}>
-                  USB: run `adb reverse tcp:8000 tcp:8000` and use http://127.0.0.1:8000.{'\n'}
-                  Emulator: use http://10.0.2.2:8000.{'\n'}
-                  Ambulance Wi-Fi LAN: use http://&lt;laptop-ip&gt;:8000.
+                  USB: run `adb reverse tcp:8000 tcp:8000` with http://127.0.0.1:8000.{'\n'}
+                  Emulator: http://10.0.2.2:8000.{'\n'}
+                  LAN Tablet: http://&lt;backend-ip&gt;:8000.
                 </Text>
-              </TacticalCard>
+              </View>
             ) : null}
 
             {probeResult ? (
-              <TacticalCard accentColor={colors.green} style={{ marginTop: spacing.md }}>
+              <View style={styles.statusBoxOk}>
                 <View style={styles.diagTop}>
-                  <StatusBadge label="EDGE ONLINE • ZERO CLOUD" tone="success" />
-                  <StatusBadge label={`BLOCK #${probeResult.ledger_block_height}`} tone="info" />
+                  <StatusBadge label="Server: Ready" tone="success" />
+                  <Text style={styles.blockCount}>Blocks: {probeResult.ledger_block_height}</Text>
                 </View>
                 <Text style={styles.diagLine}>
-                  ASR Engine: <Text style={styles.diagVal}>{probeResult.asr_engine || 'stt-engine'}</Text>
+                  Speech Model: {probeResult.whisper_model} ({probeResult.whisper_compute_type})
                 </Text>
                 <Text style={styles.diagLine}>
-                  Whisper Model: <Text style={styles.diagVal}>{probeResult.whisper_model} ({probeResult.whisper_compute_type})</Text>
+                  Extraction Engine: {probeResult.text_to_json_engine || probeResult.slm_engine || 'field-to-record-nlp'}
                 </Text>
-                <Text style={styles.diagLine}>
-                  Silero VAD: <Text style={styles.diagVal}>{probeResult.vad_available ? `READY (${probeResult.vad_backend})` : 'DISABLED'}</Text>
-                </Text>
-                <Text style={styles.diagLine}>
-                  Text-to-JSON: <Text style={styles.diagVal}>{probeResult.text_to_json_engine || probeResult.slm_engine}</Text>
-                </Text>
-                <Text style={styles.diagLine}>
-                  CPU Threads: <Text style={styles.diagVal}>{probeResult.cpu_threads}</Text>
-                </Text>
-              </TacticalCard>
+              </View>
             ) : null}
           </ScrollView>
 
           <View style={styles.footer}>
-            <TacticalButton title="Save Configuration" variant="yellow" onPress={handleSave} />
+            <ActionButton title="Save Settings" variant="primary" onPress={handleSave} />
           </View>
         </View>
       </View>
@@ -182,73 +168,68 @@ export default function ServerSettingsModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.78)',
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
     justifyContent: 'flex-end',
   },
   sheet: {
     backgroundColor: colors.surface,
     borderTopLeftRadius: radius.lg,
     borderTopRightRadius: radius.lg,
-    borderTopWidth: 2.5,
-    borderLeftWidth: 2,
-    borderRightWidth: 2,
-    borderColor: colors.yellow,
+    borderTopWidth: 1,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: colors.border,
     maxHeight: '90%',
   },
   header: {
-    backgroundColor: colors.yellow,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    borderTopLeftRadius: radius.md,
-    borderTopRightRadius: radius.md,
   },
   headerTitle: {
-    color: colors.inkOnAccent,
-    fontSize: font.body,
-    fontWeight: '900',
-    letterSpacing: 0.6,
-  },
-  headerSub: {
-    color: colors.inkOnAccent,
-    fontSize: font.small,
+    color: colors.text,
+    fontSize: font.section,
     fontWeight: '600',
   },
   closeBtn: {
-    minWidth: touchTargetMin,
     minHeight: touchTargetMin,
-    backgroundColor: colors.inkOnAccent,
-    borderRadius: radius.sm,
-    alignItems: 'center',
+    paddingHorizontal: spacing.sm,
     justifyContent: 'center',
   },
   closeText: {
-    color: colors.yellow,
+    color: colors.textSecondary,
     fontSize: font.body,
-    fontWeight: '900',
+    fontWeight: '600',
   },
   body: {
-    padding: spacing.lg,
+    padding: spacing.md,
   },
   label: {
-    fontSize: font.micro,
-    fontWeight: '800',
-    color: colors.textMuted,
-    letterSpacing: 0.8,
+    fontSize: font.small,
+    fontWeight: '600',
+    color: colors.textSecondary,
     marginBottom: spacing.xs,
+  },
+  unitLabelSpacing: {
+    marginTop: spacing.md,
   },
   input: {
     minHeight: touchTargetMin,
     backgroundColor: colors.surfaceInset,
-    borderWidth: 2,
-    borderColor: colors.borderStrong,
-    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
     paddingHorizontal: spacing.md,
     color: colors.text,
     fontSize: font.body,
+  },
+  monoInput: {
     fontFamily: 'monospace',
+    fontSize: font.body - 1,
   },
   presetRow: {
     flexDirection: 'row',
@@ -257,40 +238,60 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
   },
   presetChip: {
-    minHeight: 38,
+    minHeight: 40,
     paddingHorizontal: spacing.md,
     justifyContent: 'center',
     borderRadius: radius.sm,
-    borderWidth: 1.5,
-    borderColor: colors.borderStrong,
+    borderWidth: 1,
+    borderColor: colors.border,
     backgroundColor: colors.surfaceElevated,
   },
   presetChipActive: {
-    borderColor: colors.yellow,
-    backgroundColor: colors.yellowDim,
+    borderColor: colors.primary,
+    backgroundColor: colors.primarySurface,
   },
   presetText: {
     fontSize: font.small,
-    fontWeight: '700',
+    fontWeight: '500',
     color: colors.textSecondary,
   },
   presetTextActive: {
-    color: colors.yellow,
+    color: colors.text,
+  },
+  testBtn: {
+    marginTop: spacing.md,
+  },
+  statusBoxOk: {
+    marginTop: spacing.md,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.successSurface,
+    borderWidth: 1,
+    borderColor: colors.success,
+  },
+  statusBoxError: {
+    marginTop: spacing.md,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.dangerSurface,
+    borderWidth: 1,
+    borderColor: colors.danger,
   },
   diagTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: spacing.sm,
+  },
+  blockCount: {
+    fontSize: font.small,
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
   },
   diagLine: {
     fontSize: font.small,
-    color: colors.textMuted,
-    marginTop: 4,
-  },
-  diagVal: {
     color: colors.text,
-    fontWeight: '700',
-    fontFamily: 'monospace',
+    marginTop: 4,
   },
   diagErr: {
     color: colors.text,
@@ -298,16 +299,14 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
   },
   diagHint: {
-    color: colors.textMuted,
-    fontSize: font.micro,
+    color: colors.textSecondary,
+    fontSize: font.caption,
     marginTop: spacing.sm,
-    lineHeight: 16,
-    fontFamily: 'monospace',
+    lineHeight: 18,
   },
   footer: {
-    padding: spacing.lg,
-    borderTopWidth: 2,
+    padding: spacing.md,
+    borderTopWidth: 1,
     borderTopColor: colors.border,
-    backgroundColor: colors.surface,
   },
 });

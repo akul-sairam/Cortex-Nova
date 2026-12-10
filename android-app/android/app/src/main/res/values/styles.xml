@@ -1,9 +1,9 @@
 <resources>
-    <!-- EMS Tactical / Ambulance Night Mode base theme -->
+    <!-- Flat Dark Clinical Mode base theme -->
     <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="android:windowBackground">#090C12</item>
-        <item name="android:statusBarColor">#090C12</item>
-        <item name="android:navigationBarColor">#0D1119</item>
+        <item name="android:windowBackground">#111315</item>
+        <item name="android:statusBarColor">#111315</item>
+        <item name="android:navigationBarColor">#191C20</item>
         <item name="android:editTextBackground">@drawable/rn_edit_text_material</item>
     </style>
 </resources>

@@ -5,13 +5,14 @@ import {
   RefreshControl,
   StyleSheet,
   Text,
+  TouchableOpacity,
   View,
 } from 'react-native';
 import { fetchLedger, verifyLedgerChain } from '../api';
+import ActionButton from '../components/ActionButton';
 import ErrorBanner from '../components/ErrorBanner';
+import SectionCard from '../components/SectionCard';
 import StatusBadge from '../components/StatusBadge';
-import TacticalButton from '../components/TacticalButton';
-import TacticalCard from '../components/TacticalCard';
 import { colors, font, radius, spacing } from '../theme';
 import type { AuditBlock, LedgerVerificationResult } from '../types';
 
@@ -20,12 +21,19 @@ interface Props {
   refreshSignal: number;
 }
 
+const shortHash = (h?: string) => {
+  if (!h) return '—';
+  if (h.length <= 20) return h;
+  return `${h.slice(0, 12)}...${h.slice(-8)}`;
+};
+
 export default function LedgerScreen({ serverUrl, refreshSignal }: Props) {
   const [blocks, setBlocks] = useState<AuditBlock[]>([]);
   const [verification, setVerification] = useState<LedgerVerificationResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [verifying, setVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
   const loadLedgerData = useCallback(
     async (verifyToo = true) => {
@@ -41,7 +49,7 @@ export default function LedgerScreen({ serverUrl, refreshSignal }: Props) {
           setVerification(ver);
         }
       } catch (err: any) {
-        setErrorMsg(err?.message ?? 'Could not fetch cryptographic audit ledger.');
+        setErrorMsg(err?.message ?? 'Failed to reach backend — check Server Settings.');
       } finally {
         setLoading(false);
       }
@@ -56,7 +64,7 @@ export default function LedgerScreen({ serverUrl, refreshSignal }: Props) {
       const ver = await verifyLedgerChain(serverUrl);
       setVerification(ver);
     } catch (err: any) {
-      setErrorMsg(err?.message ?? 'Chain integrity verification failed.');
+      setErrorMsg(err?.message ?? 'Chain integrity check failed.');
     } finally {
       setVerifying(false);
     }
@@ -69,9 +77,9 @@ export default function LedgerScreen({ serverUrl, refreshSignal }: Props) {
   return (
     <View style={styles.container}>
       <View style={styles.topControls}>
-        <TacticalButton
-          title="Verify Chain Integrity (Genesis -> Tip)"
-          variant="yellow"
+        <ActionButton
+          title="Verify Chain Integrity"
+          variant="primary"
           loading={verifying}
           onPress={handleVerifyOnly}
         />
@@ -84,36 +92,34 @@ export default function LedgerScreen({ serverUrl, refreshSignal }: Props) {
             ]}>
             <View style={styles.verifyTop}>
               <StatusBadge
-                label={verification.is_valid ? 'VERIFIED • UNBROKEN' : 'TAMPER DETECTED'}
+                label={verification.is_valid ? 'Chain Valid' : 'Tamper Detected'}
                 tone={verification.is_valid ? 'success' : 'danger'}
               />
-              <Text style={styles.verifyCount}>
-                {verification.total_blocks} BLOCKS
-              </Text>
+              <Text style={styles.verifyCount}>{verification.total_blocks} blocks</Text>
             </View>
             <Text style={styles.verifyMsg}>{verification.message}</Text>
             {verification.broken_block_index != null ? (
               <Text style={styles.tamperWarn}>
-                BROKEN BLOCK INDEX: #{verification.broken_block_index}
+                Broken Block Index: #{verification.broken_block_index}
               </Text>
             ) : null}
             <Text numberOfLines={1} style={styles.tipHash}>
-              TIP HASH: {verification.latest_block_hash}
+              Tip Hash: {verification.latest_block_hash}
             </Text>
           </View>
         ) : null}
       </View>
 
       {errorMsg ? (
-        <View style={{ paddingHorizontal: spacing.md, paddingTop: spacing.sm }}>
+        <View style={styles.errorWrap}>
           <ErrorBanner message={errorMsg} onRetry={() => loadLedgerData(true)} />
         </View>
       ) : null}
 
       {loading && blocks.length === 0 ? (
         <View style={styles.center}>
-          <ActivityIndicator color={colors.yellow} size="large" />
-          <Text style={styles.loadingText}>Reading SHA-256 SQLite chain...</Text>
+          <ActivityIndicator color={colors.primary} size="large" />
+          <Text style={styles.loadingText}>Loading audit ledger...</Text>
         </View>
       ) : (
         <FlatList
@@ -124,27 +130,49 @@ export default function LedgerScreen({ serverUrl, refreshSignal }: Props) {
             <RefreshControl
               refreshing={loading}
               onRefresh={() => loadLedgerData(true)}
-              tintColor={colors.yellow}
+              tintColor={colors.primary}
             />
           }
-          renderItem={({ item }) => (
-            <TacticalCard accentColor={item.index === 0 ? colors.purple : colors.cyan}>
-              <View style={styles.blockTop}>
-                <StatusBadge
-                  label={`BLOCK #${item.index}`}
-                  tone={item.index === 0 ? 'purple' : 'info'}
-                />
-                <StatusBadge label={item.encounter_id} tone="warning" />
-              </View>
-              <Text style={styles.blockTs}>{item.timestamp}</Text>
-              <Text style={styles.hashLabel}>BLOCK SHA-256</Text>
-              <Text selectable style={styles.hashVal}>{item.block_hash}</Text>
-              <Text style={styles.hashLabel}>PAYLOAD SHA-256</Text>
-              <Text selectable style={styles.hashVal}>{item.payload_hash}</Text>
-              <Text style={styles.hashLabel}>PREVIOUS BLOCK SHA-256</Text>
-              <Text selectable style={styles.hashValDim}>{item.prev_hash}</Text>
-            </TacticalCard>
-          )}
+          renderItem={({ item }) => {
+            const expanded = expandedIndex === item.index;
+            return (
+              <SectionCard style={styles.blockCard}>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => setExpandedIndex(expanded ? null : item.index)}
+                  style={styles.blockBtn}>
+                  <View style={styles.blockTop}>
+                    <Text style={styles.blockNum}>Block #{item.index}</Text>
+                    <Text style={styles.encounterId}>{item.encounter_id}</Text>
+                  </View>
+                  <Text style={styles.blockTs}>{item.timestamp}</Text>
+                  <View style={styles.hashPreviewRow}>
+                    <Text style={styles.hashPreview}>{shortHash(item.block_hash)}</Text>
+                    <Text style={styles.expandHint}>
+                      {expanded ? 'Hide hashes' : 'Show full hash'}
+                    </Text>
+                  </View>
+
+                  {expanded ? (
+                    <View style={styles.fullHashes}>
+                      <Text style={styles.hashLabel}>Block Hash</Text>
+                      <Text selectable style={styles.hashVal}>
+                        {item.block_hash}
+                      </Text>
+                      <Text style={styles.hashLabel}>Payload Hash</Text>
+                      <Text selectable style={styles.hashVal}>
+                        {item.payload_hash}
+                      </Text>
+                      <Text style={styles.hashLabel}>Previous Hash</Text>
+                      <Text selectable style={styles.hashValDim}>
+                        {item.prev_hash}
+                      </Text>
+                    </View>
+                  ) : null}
+                </TouchableOpacity>
+              </SectionCard>
+            );
+          }}
         />
       )}
     </View>
@@ -156,22 +184,22 @@ const styles = StyleSheet.create({
   topControls: {
     padding: spacing.md,
     backgroundColor: colors.surface,
-    borderBottomWidth: 2,
+    borderBottomWidth: 1,
     borderBottomColor: colors.border,
     gap: spacing.sm,
   },
   verifyBanner: {
     padding: spacing.md,
     borderRadius: radius.md,
-    borderWidth: 2,
+    borderWidth: 1,
   },
   verifyOk: {
-    backgroundColor: colors.greenDim,
-    borderColor: colors.green,
+    backgroundColor: colors.successSurface,
+    borderColor: colors.success,
   },
   verifyTampered: {
-    backgroundColor: colors.redDim,
-    borderColor: colors.red,
+    backgroundColor: colors.dangerSurface,
+    borderColor: colors.danger,
   },
   verifyTop: {
     flexDirection: 'row',
@@ -181,52 +209,96 @@ const styles = StyleSheet.create({
   },
   verifyCount: {
     fontSize: font.small,
-    fontWeight: '900',
-    fontFamily: 'monospace',
-    color: colors.text,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
   },
   verifyMsg: {
-    fontSize: font.small,
-    fontWeight: '700',
+    fontSize: font.body - 1,
+    fontWeight: '500',
     color: colors.text,
   },
   tamperWarn: {
     fontSize: font.small,
-    fontWeight: '900',
-    color: colors.red,
+    fontWeight: '600',
+    color: colors.dangerText,
     marginTop: 4,
   },
   tipHash: {
-    fontSize: font.micro,
+    fontSize: font.caption,
     fontFamily: 'monospace',
-    color: colors.textMuted,
+    color: colors.textSecondary,
     marginTop: 6,
   },
+  errorWrap: { paddingHorizontal: spacing.md, paddingTop: spacing.md },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
-  loadingText: { color: colors.textMuted, fontSize: font.small, fontFamily: 'monospace' },
+  loadingText: { color: colors.textSecondary, fontSize: font.body },
   listContent: { padding: spacing.md, paddingBottom: spacing.xl * 2 },
-  blockTop: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs },
-  blockTs: {
-    fontSize: font.micro,
+  blockCard: { padding: 0 },
+  blockBtn: { padding: spacing.md },
+  blockTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  blockNum: {
+    fontSize: font.body,
+    fontWeight: '700',
+    color: colors.text,
+    fontVariant: ['tabular-nums'],
+  },
+  encounterId: {
+    fontSize: font.small,
     fontFamily: 'monospace',
-    color: colors.textMuted,
-    marginBottom: spacing.sm,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  blockTs: {
+    fontSize: font.caption,
+    fontFamily: 'monospace',
+    color: colors.textSecondary,
+    marginTop: 4,
+    fontVariant: ['tabular-nums'],
+  },
+  hashPreviewRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: spacing.sm,
+  },
+  hashPreview: {
+    fontSize: font.small,
+    fontFamily: 'monospace',
+    color: colors.textSecondary,
+  },
+  expandHint: {
+    fontSize: font.caption,
+    fontWeight: '600',
+    color: colors.primary,
+  },
+  fullHashes: {
+    marginTop: spacing.sm,
+    paddingTop: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
   },
   hashLabel: {
-    fontSize: 9,
-    fontWeight: '900',
-    color: colors.textMuted,
-    letterSpacing: 0.7,
-    marginTop: 4,
+    fontSize: font.caption,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    marginTop: 6,
   },
   hashVal: {
-    fontSize: 11,
+    fontSize: font.caption,
     fontFamily: 'monospace',
-    color: colors.cyan,
+    color: colors.text,
+    marginTop: 2,
   },
   hashValDim: {
-    fontSize: 11,
+    fontSize: font.caption,
     fontFamily: 'monospace',
-    color: colors.textDim,
+    color: colors.textMuted,
+    marginTop: 2,
   },
 });

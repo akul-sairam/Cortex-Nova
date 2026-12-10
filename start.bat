@@ -1,12 +1,11 @@
 @echo off
 setlocal
-title MedicScribe EMS Launcher
+title MedicScribe EMS Backend
 set "PROJECT_DIR=%~dp0"
 set "BACKEND_DIR=%PROJECT_DIR%backend"
-set "FRONTEND_DIR=%PROJECT_DIR%frontend"
 
 echo ==================================================
-echo  Starting MedicScribe EMS - Edge EMS AI System
+echo  Starting MedicScribe EMS - Offline Edge Backend
 echo ==================================================
 echo.
 
@@ -15,56 +14,24 @@ if not exist "%BACKEND_DIR%\main.py" (
     pause
     exit /b 1
 )
-if not exist "%FRONTEND_DIR%\package.json" (
-    echo ERROR: Frontend package file not found: "%FRONTEND_DIR%\package.json"
-    pause
-    exit /b 1
-)
 
-echo Starting FastAPI Backend (Port 8000)...
 if exist "%PROJECT_DIR%.venv\Scripts\python.exe" (
     set "PYTHON_EXE=%PROJECT_DIR%.venv\Scripts\python.exe"
 ) else (
     set "PYTHON_EXE=python"
-)
-if not exist "%PROJECT_DIR%.venv\Scripts\python.exe" (
     where python >nul 2>nul
     if errorlevel 1 (
-        echo ERROR: Python was not found. Install Python or create a project virtual environment.
+        echo ERROR: Python was not found. Install Python or create a .venv virtual environment.
         pause
         exit /b 1
     )
 )
-where npm >nul 2>nul
-if errorlevel 1 (
-    echo ERROR: npm was not found. Install Node.js and npm before starting the app.
-    pause
-    exit /b 1
-)
-if not exist "%FRONTEND_DIR%\node_modules\.bin\vite.cmd" (
-    echo ERROR: Frontend dependencies are not installed.
-    echo Run "npm ci" in "%FRONTEND_DIR%" and try again.
-    pause
-    exit /b 1
-)
 
-start "MedicScribe Backend" cmd /k "cd /d ""%BACKEND_DIR%"" && ""%PYTHON_EXE%"" main.py"
-
-timeout /t 2 /nobreak >nul
-
-echo Starting Vite Frontend (Port 5173)...
-start "MedicScribe Frontend" cmd /k "cd /d ""%FRONTEND_DIR%"" && npm run dev"
-
-timeout /t 3 /nobreak >nul
-
-echo Opening browser at http://localhost:5173...
-start http://localhost:5173
-
+echo Backend API : http://0.0.0.0:8000
+echo Swagger Docs: http://127.0.0.1:8000/docs
+echo Android USB : adb reverse tcp:8000 tcp:8000 (http://127.0.0.1:8000)
+echo Android Emu : http://10.0.2.2:8000
 echo.
-echo ==================================================
-echo  Application is running!
-echo  - Frontend: http://localhost:5173
-echo  - Backend API: http://localhost:8000/docs
-echo  - Android App: android-app\ (run with adb reverse tcp:8000 tcp:8000)
-echo ==================================================
-echo.
+
+cd /d "%BACKEND_DIR%"
+"%PYTHON_EXE%" main.py

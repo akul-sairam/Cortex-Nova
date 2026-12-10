@@ -10,10 +10,10 @@ import {
   View,
 } from 'react-native';
 import { fetchPatientHistory } from '../api';
+import ActionButton from '../components/ActionButton';
 import ErrorBanner from '../components/ErrorBanner';
+import SectionCard from '../components/SectionCard';
 import StatusBadge from '../components/StatusBadge';
-import TacticalButton from '../components/TacticalButton';
-import TacticalCard from '../components/TacticalCard';
 import { loadCachedHistory, saveCachedHistory } from '../storage';
 import { colors, font, radius, spacing, touchTargetMin } from '../theme';
 import type { PatientHistorySummary } from '../types';
@@ -74,7 +74,7 @@ export default function HistoryScreen({
           setItems(cached);
           setOfflineFallback(true);
         } else {
-          setErrorMsg(err?.message ?? 'Could not retrieve patient history.');
+          setErrorMsg(err?.message ?? 'Failed to reach backend — check Server Settings.');
         }
       } finally {
         setLoading(false);
@@ -90,7 +90,10 @@ export default function HistoryScreen({
 
   const filtered = useMemo(() => {
     return items.filter(item => {
-      if (filterMode === 'alerts' && (item.alerts_count || item.clinical_data?.flags_or_allergies?.length || 0) === 0) {
+      if (
+        filterMode === 'alerts' &&
+        (item.alerts_count || item.clinical_data?.flags_or_allergies?.length || 0) === 0
+      ) {
         return false;
       }
       if (filterMode === 'meds' && item.medications_count === 0) {
@@ -120,14 +123,13 @@ export default function HistoryScreen({
 
   return (
     <View style={styles.container}>
-      {/* TRIAGE SEARCH & FILTER BAR */}
       <View style={styles.searchBarWrap}>
         <View style={styles.searchRow}>
           <TextInput
             value={searchQuery}
             onChangeText={setSearchQuery}
-            placeholder="Search Encounter ID, Complaint, Unit, Meds..."
-            placeholderTextColor={colors.textDim}
+            placeholder="Search ID, complaint, unit, or symptom"
+            placeholderTextColor={colors.textMuted}
             style={styles.searchInput}
           />
           {searchQuery ? (
@@ -135,7 +137,7 @@ export default function HistoryScreen({
               onPress={() => setSearchQuery('')}
               style={styles.clearBtn}
               accessibilityRole="button">
-              <Text style={styles.clearText}>CLR</Text>
+              <Text style={styles.clearText}>Clear</Text>
             </TouchableOpacity>
           ) : null}
         </View>
@@ -143,9 +145,9 @@ export default function HistoryScreen({
         <View style={styles.filterRow}>
           {(
             [
-              { key: 'all', label: `ALL (${items.length})` },
-              { key: 'alerts', label: 'ALERTS' },
-              { key: 'meds', label: 'WITH MEDS' },
+              { key: 'all', label: `All (${items.length})` },
+              { key: 'alerts', label: 'Alerts' },
+              { key: 'meds', label: 'Medications' },
             ] as const
           ).map(chip => (
             <TouchableOpacity
@@ -158,20 +160,20 @@ export default function HistoryScreen({
               </Text>
             </TouchableOpacity>
           ))}
-          {offlineFallback ? <StatusBadge label="OFFLINE CACHE" tone="warning" /> : null}
+          {offlineFallback ? <StatusBadge label="Cached (Offline)" tone="warning" /> : null}
         </View>
       </View>
 
       {errorMsg ? (
-        <View style={{ paddingHorizontal: spacing.md, paddingTop: spacing.sm }}>
+        <View style={styles.errorWrap}>
           <ErrorBanner message={errorMsg} onRetry={() => loadHistory(false)} />
         </View>
       ) : null}
 
       {loading && items.length === 0 ? (
         <View style={styles.center}>
-          <ActivityIndicator color={colors.green} size="large" />
-          <Text style={styles.loadingText}>Loading edge patient records...</Text>
+          <ActivityIndicator color={colors.primary} size="large" />
+          <Text style={styles.loadingText}>Loading patient records...</Text>
         </View>
       ) : (
         <FlatList
@@ -182,76 +184,65 @@ export default function HistoryScreen({
             <RefreshControl
               refreshing={refreshing}
               onRefresh={() => loadHistory(true)}
-              tintColor={colors.green}
+              tintColor={colors.primary}
             />
           }
           ListEmptyComponent={
-            <TacticalCard>
+            <SectionCard>
               <Text style={styles.emptyTitle}>
-                {searchQuery ? 'No Matching Encounters' : 'No Patient History Recorded Yet'}
+                {searchQuery ? 'No matching encounters' : 'No patients recorded yet'}
               </Text>
               <Text style={styles.emptyBody}>
                 {searchQuery
-                  ? 'Clear your triage search filter to see all shift records.'
-                  : 'Dictate or process a clinical note in Capture to seal your first encounter.'}
+                  ? 'Clear the search filter to show all shift records.'
+                  : 'Record or type clinical notes in Record to create the first handover.'}
               </Text>
-            </TacticalCard>
+            </SectionCard>
           }
           renderItem={({ item }) => (
-            <TacticalCard accentColor={colors.green}>
-              <TouchableOpacity
-                activeOpacity={0.85}
-                onPress={() => onSelectPatient(item)}>
+            <SectionCard>
+              <TouchableOpacity activeOpacity={0.75} onPress={() => onSelectPatient(item)}>
                 <View style={styles.cardTop}>
-                  <StatusBadge label={item.encounter_id} tone="warning" />
-                  <StatusBadge label={item.patient?.call_sign_or_unit || 'Medic'} tone="info" />
+                  <Text style={styles.encounterText}>{item.encounter_id}</Text>
                   <Text style={styles.timeText}>{formatTs(item.timestamp)}</Text>
                 </View>
 
-                <Text style={styles.patientHead}>
-                  {item.patient?.age ? `${item.patient.age} Y/O` : 'Adult'} • {item.patient?.gender || 'Unknown'}
+                <Text style={styles.complaintText}>
+                  {item.patient?.chief_complaint || 'Acute EMS Presentation'}
                 </Text>
 
-                {item.patient?.chief_complaint ? (
-                  <StatusBadge
-                    label={item.patient.chief_complaint}
-                    tone="danger"
-                    style={{ marginTop: spacing.xs }}
-                  />
-                ) : null}
+                <Text style={styles.metaText}>
+                  {item.patient?.age ? `${item.patient.age} y/o` : 'Adult'} ·{' '}
+                  {item.patient?.gender || 'Unknown'} · {item.patient?.call_sign_or_unit || 'Medic'}
+                </Text>
 
                 {item.vitals_summary ? (
-                  <Text style={styles.vitalsPill}>{item.vitals_summary}</Text>
+                  <Text style={styles.vitalsLine}>{item.vitals_summary}</Text>
                 ) : null}
 
                 <Text style={styles.countsLine}>
-                  {item.medications_count} Med(s) • {item.procedures_count} Procedure(s) • Block #{item.block_index}
+                  {item.medications_count} Meds · {item.procedures_count} Procedures · Block #
+                  {item.block_index}
                 </Text>
-
-                {item.narrative_summary ? (
-                  <Text numberOfLines={2} style={styles.narrativePreview}>
-                    {item.narrative_summary}
-                  </Text>
-                ) : null}
               </TouchableOpacity>
 
               <View style={styles.cardActions}>
-                <TacticalButton
-                  title="Open Handover"
-                  variant="surface"
+                <ActionButton
+                  title="Open"
+                  variant="secondary"
                   compact
                   onPress={() => onSelectPatient(item)}
-                  style={{ flex: 1 }}
+                  style={styles.flexOne}
                 />
-                <TacticalButton
-                  title="Handover PDF"
-                  variant="green"
+                <ActionButton
+                  title="PDF"
+                  variant="primary"
                   compact
                   onPress={() => onDownloadPatientPdf(item)}
-                  style={{ flex: 1 }}
+                  style={styles.flexOne}
                 />
               </View>
-            </TacticalCard>
+            </SectionCard>
           )}
         />
       )}
@@ -264,91 +255,102 @@ const styles = StyleSheet.create({
   searchBarWrap: {
     padding: spacing.md,
     backgroundColor: colors.surface,
-    borderBottomWidth: 2,
+    borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },
-  searchRow: { flexDirection: 'row', gap: spacing.xs, alignItems: 'center' },
+  searchRow: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
   searchInput: {
     flex: 1,
     minHeight: touchTargetMin,
     backgroundColor: colors.surfaceInset,
-    borderWidth: 2,
-    borderColor: colors.borderStrong,
-    borderRadius: radius.sm,
-    paddingHorizontal: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
     color: colors.text,
-    fontSize: font.small,
-    fontFamily: 'monospace',
+    fontSize: font.body,
   },
   clearBtn: {
     minWidth: touchTargetMin,
     minHeight: touchTargetMin,
     backgroundColor: colors.surfaceElevated,
-    borderWidth: 1.5,
-    borderColor: colors.borderStrong,
-    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  clearText: { color: colors.yellow, fontSize: font.micro, fontWeight: '900' },
+  clearText: { color: colors.textSecondary, fontSize: font.small, fontWeight: '600' },
   filterRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: spacing.xs,
+    gap: spacing.sm,
     marginTop: spacing.sm,
     alignItems: 'center',
   },
   filterChip: {
     minHeight: 36,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: 12,
     borderRadius: radius.sm,
-    borderWidth: 1.5,
-    borderColor: colors.borderStrong,
+    borderWidth: 1,
+    borderColor: colors.border,
     backgroundColor: colors.surfaceInset,
     justifyContent: 'center',
   },
   filterChipActive: {
-    borderColor: colors.green,
-    backgroundColor: colors.greenDim,
+    borderColor: colors.primary,
+    backgroundColor: colors.primarySurface,
   },
-  filterText: { fontSize: font.micro, fontWeight: '800', color: colors.textMuted },
-  filterTextActive: { color: colors.green },
+  filterText: { fontSize: font.small, fontWeight: '500', color: colors.textSecondary },
+  filterTextActive: { color: colors.text, fontWeight: '600' },
+  errorWrap: { paddingHorizontal: spacing.md, paddingTop: spacing.md },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
-  loadingText: { color: colors.textMuted, fontSize: font.small, fontFamily: 'monospace' },
+  loadingText: { color: colors.textSecondary, fontSize: font.body },
   listContent: { padding: spacing.md, paddingBottom: spacing.xl * 2 },
-  emptyTitle: { fontSize: font.title, fontWeight: '900', color: colors.text },
-  emptyBody: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs },
-  cardTop: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs },
-  timeText: {
-    marginLeft: 'auto',
-    fontSize: font.micro,
-    fontFamily: 'monospace',
-    color: colors.textMuted,
+  emptyTitle: { fontSize: font.section, fontWeight: '600', color: colors.text },
+  emptyBody: { fontSize: font.body - 1, color: colors.textSecondary, marginTop: spacing.xs },
+  cardTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: spacing.sm,
   },
-  patientHead: { fontSize: font.title, fontWeight: '900', color: colors.text, marginTop: spacing.sm },
-  vitalsPill: {
-    marginTop: spacing.sm,
+  encounterText: {
     fontSize: font.small,
     fontFamily: 'monospace',
-    fontWeight: '800',
-    color: colors.cyan,
-    backgroundColor: colors.surfaceInset,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 5,
-    borderRadius: radius.sm,
-    alignSelf: 'flex-start',
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  timeText: {
+    fontSize: font.caption,
+    fontFamily: 'monospace',
+    color: colors.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  complaintText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: colors.text,
+    marginTop: spacing.xs,
+  },
+  metaText: {
+    fontSize: font.body - 1,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  vitalsLine: {
+    marginTop: spacing.sm,
+    fontSize: font.small,
+    color: colors.text,
+    fontVariant: ['tabular-nums'],
   },
   countsLine: {
     marginTop: spacing.xs,
     fontSize: font.small,
-    fontWeight: '700',
     color: colors.textSecondary,
-  },
-  narrativePreview: {
-    marginTop: spacing.xs,
-    fontSize: font.small,
-    color: colors.textMuted,
-    fontStyle: 'italic',
+    fontVariant: ['tabular-nums'],
   },
   cardActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
+  flexOne: { flex: 1 },
 });

@@ -17,11 +17,10 @@ import Sound, {
   OutputFormatAndroidType,
 } from 'react-native-nitro-sound';
 import { processClinicalAudio, processClinicalText } from '../api';
+import ActionButton from '../components/ActionButton';
+import AudioLevelBar from '../components/AudioLevelBar';
 import ErrorBanner from '../components/ErrorBanner';
-import LedMeter from '../components/LedMeter';
-import StatusBadge from '../components/StatusBadge';
-import TacticalButton from '../components/TacticalButton';
-import TacticalCard from '../components/TacticalCard';
+import SectionCard from '../components/SectionCard';
 import { deleteLocalAudioFile } from '../native/emsPdf';
 import { DISPATCH_PRESETS } from '../presets';
 import { colors, font, radius, spacing, touchTargetMin } from '../theme';
@@ -44,7 +43,6 @@ const normalizeDbToPercent = (dbValue?: number): number => {
   if (dbValue === undefined || Number.isNaN(dbValue)) {
     return 0;
   }
-  // Android MediaRecorder maxAmplitude -> dB returns approx -60 dB (silence) to 0 dB (peak)
   const clampedDb = Math.max(-60, Math.min(0, dbValue));
   return Math.round(((clampedDb + 60) / 60) * 100);
 };
@@ -63,7 +61,7 @@ async function ensureMicPermission(): Promise<boolean> {
     PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
     {
       title: 'Microphone Permission Required',
-      message: 'MedicScribe EMS requires microphone access to record on-scene clinical dictation.',
+      message: 'MedicScribe EMS needs microphone access to record clinical dictation.',
       buttonPositive: 'Allow',
       buttonNegative: 'Deny',
     },
@@ -71,7 +69,7 @@ async function ensureMicPermission(): Promise<boolean> {
   if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
     Alert.alert(
       'Permission Blocked',
-      'Microphone permission was permanently denied. Enable Microphone in Android App Settings or enter typed notes below.',
+      'Microphone access was disabled. Enable Microphone in Android App Settings or type clinical notes below.',
     );
     return false;
   }
@@ -95,7 +93,7 @@ export default function CaptureScreen({
   const [playing, setPlaying] = useState(false);
 
   const [processing, setProcessing] = useState(false);
-  const [processingStage, setProcessingStage] = useState('');
+  const [processingMessage, setProcessingMessage] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -110,7 +108,7 @@ export default function CaptureScreen({
         Sound.removePlaybackEndListener();
         Sound.stopPlayer().catch(() => {});
       } catch {
-        // Cleanup guard
+        // Ignore cleanup race on unmount
       }
     };
   }, []);
@@ -122,7 +120,7 @@ export default function CaptureScreen({
     try {
       await deleteLocalAudioFile(pathToClean);
     } catch {
-      // Non-fatal temp cleanup
+      // Non-fatal temp file cleanup
     }
   };
 
@@ -136,7 +134,7 @@ export default function CaptureScreen({
     try {
       const granted = await ensureMicPermission();
       if (!granted) {
-        setErrorMsg('Microphone permission denied. Use Typed Clinical Notes below or grant Mic permission.');
+        setErrorMsg('Microphone permission denied. Type clinical notes below or allow Microphone permission.');
         return;
       }
 
@@ -169,13 +167,13 @@ export default function CaptureScreen({
       timerRef.current = setInterval(() => setSeconds(prev => prev + 1), 1000);
     } catch (err: any) {
       Sound.removeRecordBackListener();
-      setErrorMsg(`Failed to start microphone recorder: ${err?.message ?? String(err)}`);
+      setErrorMsg(`Could not start microphone recorder: ${err?.message ?? String(err)}`);
     } finally {
       setRecordBusy(false);
     }
   };
 
-  const stopRecordingAndUpload = async (autoProcess: boolean) => {
+  const stopRecordingAndUpload = async () => {
     if (recordBusy) {
       return;
     }
@@ -191,13 +189,13 @@ export default function CaptureScreen({
       setAudioLevel(0);
       setRecordedAudioPath(path);
 
-      if (autoProcess && path) {
+      if (path) {
         await handleProcessAudioFile(path);
       }
     } catch (err: any) {
       setRecording(false);
       setAudioLevel(0);
-      setErrorMsg(`Could not finalize audio capture: ${err?.message ?? String(err)}`);
+      setErrorMsg(`Could not stop audio recording cleanly: ${err?.message ?? String(err)}`);
     } finally {
       setRecordBusy(false);
     }
@@ -225,8 +223,9 @@ export default function CaptureScreen({
 
   const handleProcessAudioFile = async (audioPath: string) => {
     setProcessing(true);
-    setProcessingStage('Uploading audio -> Silero VAD + Whisper INT8 ASR -> Field-to-Record JSON...');
+    setProcessingMessage('Transcribing dictation and extracting clinical handover...');
     setErrorMsg(null);
+    let succeeded = false;
     try {
       const resp = await processClinicalAudio(
         audioPath,
@@ -234,27 +233,30 @@ export default function CaptureScreen({
         callSign,
         serverUrl,
       );
+      succeeded = true;
       setNoteText(resp.transcript);
       onEncounterProcessed(resp);
     } catch (err: any) {
-      setErrorMsg(err?.message ?? 'Audio pipeline error. Check Edge Server status or retry.');
+      setErrorMsg(err?.message ?? 'Failed to reach backend — check Server Settings or retry.');
     } finally {
-      // Immediately purge temporary audio recording from flash storage after upload
       await cleanupTempAudio(audioPath);
       setRecordedAudioPath(null);
       setPlaying(false);
+      if (succeeded || errorMsg === null) {
+        // Temp buffer always cleaned up after upload attempt
+      }
       setProcessing(false);
-      setProcessingStage('');
+      setProcessingMessage('');
     }
   };
 
   const handleProcessTypedText = async () => {
     if (!noteText.trim()) {
-      setErrorMsg('Enter clinical notes or record voice dictation before processing.');
+      setErrorMsg('Enter clinical notes or record audio before processing.');
       return;
     }
     setProcessing(true);
-    setProcessingStage('Running Field-to-Record Text-to-JSON -> HL7 FHIR -> SHA-256 Ledger...');
+    setProcessingMessage('Extracting clinical handover from notes...');
     setErrorMsg(null);
     try {
       const resp = await processClinicalText(
@@ -265,10 +267,10 @@ export default function CaptureScreen({
       );
       onEncounterProcessed(resp);
     } catch (err: any) {
-      setErrorMsg(err?.message ?? 'Failed to process clinical notes.');
+      setErrorMsg(err?.message ?? 'Failed to reach backend — check Server Settings.');
     } finally {
       setProcessing(false);
-      setProcessingStage('');
+      setProcessingMessage('');
     }
   };
 
@@ -291,121 +293,92 @@ export default function CaptureScreen({
         <ErrorBanner message={errorMsg} onDismiss={() => setErrorMsg(null)} />
       ) : null}
 
-      {/* INCIDENT & UNIT IDENTIFIERS */}
-      <TacticalCard accentColor={colors.cyan}>
-        <View style={styles.cardHeaderRow}>
-          <Text style={styles.sectionLabel}>DISPATCH IDENTIFIERS</Text>
-          <StatusBadge label="FIELD READY" tone="info" />
-        </View>
+      <SectionCard>
         <View style={styles.rowGap}>
           <View style={styles.halfField}>
-            <Text style={styles.fieldLabel}>RESPONDING UNIT</Text>
-            <TextInput
-              value={callSign}
-              onChangeText={onChangeCallSign}
-              placeholder="Medic 4"
-              placeholderTextColor={colors.textDim}
-              style={styles.input}
-            />
-          </View>
-          <View style={styles.halfField}>
-            <Text style={styles.fieldLabel}>ENCOUNTER ID (OPTIONAL)</Text>
+            <Text style={styles.fieldLabel}>Encounter ID</Text>
             <TextInput
               value={encounterId}
               onChangeText={setEncounterId}
               autoCapitalize="characters"
-              placeholder="AUTO-GENERATE"
-              placeholderTextColor={colors.textDim}
+              placeholder="Auto-generated"
+              placeholderTextColor={colors.textMuted}
+              style={[styles.input, styles.monoInput]}
+            />
+          </View>
+          <View style={styles.halfField}>
+            <Text style={styles.fieldLabel}>Unit / Call Sign</Text>
+            <TextInput
+              value={callSign}
+              onChangeText={onChangeCallSign}
+              placeholder="Medic 4"
+              placeholderTextColor={colors.textMuted}
               style={styles.input}
             />
           </View>
         </View>
-      </TacticalCard>
+      </SectionCard>
 
-      {/* VOICE DICTATION MODULE */}
-      <TacticalCard accentColor={recording ? colors.red : colors.yellow}>
-        <View style={styles.cardHeaderRow}>
-          <Text style={styles.sectionLabel}>VOICE DICTATION (16 KHZ EDGE ASR)</Text>
-          <StatusBadge
-            label={recording ? 'LIVE MIC' : 'STANDBY'}
-            tone={recording ? 'danger' : 'success'}
-          />
-        </View>
-
-        <View style={styles.micCenter}>
+      <SectionCard>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Voice Dictation</Text>
           <Text style={[styles.timer, recording && styles.timerActive]}>
             {formatClockTimer(seconds)}
           </Text>
-
-          <TouchableOpacity
-            accessibilityRole="button"
-            activeOpacity={0.85}
-            disabled={recordBusy || processing}
-            onPress={() => (recording ? stopRecordingAndUpload(true) : startRecording())}
-            style={[
-              styles.micOuterRing,
-              recording ? styles.micOuterActive : styles.micOuterIdle,
-            ]}>
-            <View
-              style={[
-                styles.micInnerButton,
-                recording ? styles.micInnerActive : styles.micInnerIdle,
-              ]}>
-              <Text style={[styles.micBtnTitle, recording && styles.micBtnTitleActive]}>
-                {recording ? 'STOP & PROCESS' : 'TAP TO RECORD'}
-              </Text>
-              <Text style={[styles.micBtnSub, recording && styles.micBtnSubActive]}>
-                {recording ? 'TAP TO SEND TO ASR' : 'GLOVE-FRIENDLY PTT'}
-              </Text>
-            </View>
-          </TouchableOpacity>
         </View>
 
-        <LedMeter levelPercent={audioLevel} recording={recording} />
+        <AudioLevelBar levelPercent={audioLevel} recording={recording} />
+
+        <ActionButton
+          title={recording ? 'Stop Recording' : 'Record Audio'}
+          variant={recording ? 'danger' : 'primary'}
+          large
+          disabled={recordBusy || processing}
+          onPress={() => (recording ? stopRecordingAndUpload() : startRecording())}
+          style={styles.recordBtn}
+        />
 
         {recordedAudioPath && !recording ? (
           <View style={styles.recordedBar}>
-            <TacticalButton
+            <ActionButton
               title={playing ? 'Stop Playback' : 'Play Clip'}
-              variant="surface"
+              variant="secondary"
               compact
               onPress={handleTogglePlayback}
-              style={{ flex: 1 }}
+              style={styles.flexOne}
             />
-            <TacticalButton
+            <ActionButton
               title="Discard"
-              variant="red"
+              variant="danger"
               compact
               onPress={async () => {
                 await cleanupTempAudio(recordedAudioPath);
                 setRecordedAudioPath(null);
               }}
-              style={{ flex: 1 }}
+              style={styles.flexOne}
             />
           </View>
         ) : null}
-      </TacticalCard>
+      </SectionCard>
 
-      {/* PROCESSING PROGRESS BANNER */}
       {processing ? (
-        <TacticalCard accentColor={colors.cyan} style={styles.processingBox}>
+        <SectionCard style={styles.processingCard}>
           <View style={styles.processingRow}>
-            <ActivityIndicator color={colors.cyan} size="small" />
-            <Text style={styles.processingText}>{processingStage}</Text>
+            <ActivityIndicator color={colors.primary} size="small" />
+            <Text style={styles.processingText}>{processingMessage}</Text>
           </View>
-        </TacticalCard>
+        </SectionCard>
       ) : null}
 
-      {/* TYPED CLINICAL NOTES & QUICK DISPATCH PRESETS */}
-      <TacticalCard accentColor={colors.green}>
-        <View style={styles.cardHeaderRow}>
-          <Text style={styles.sectionLabel}>TYPED NOTES & QUICK DISPATCH PRESETS</Text>
+      <SectionCard>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Clinical Notes</Text>
           {noteText.trim() ? (
             <TouchableOpacity
               onPress={() => setNoteText('')}
               style={styles.clearBtn}
               accessibilityRole="button">
-              <Text style={styles.clearText}>CLEAR</Text>
+              <Text style={styles.clearText}>Clear</Text>
             </TouchableOpacity>
           ) : null}
         </View>
@@ -419,8 +392,7 @@ export default function CaptureScreen({
               key={preset.id}
               onPress={() => applyPreset(preset.id)}
               style={styles.presetChip}
-              activeOpacity={0.8}>
-              <Text style={styles.presetTag}>{preset.tag}</Text>
+              activeOpacity={0.75}>
               <Text style={styles.presetLabel}>{preset.label}</Text>
             </TouchableOpacity>
           ))}
@@ -431,22 +403,22 @@ export default function CaptureScreen({
           onChangeText={setNoteText}
           multiline
           textAlignVertical="top"
-          placeholder="Dictated speech appears here, or type / select a preset above to run Field-to-Record Text-to-JSON..."
-          placeholderTextColor={colors.textDim}
+          placeholder="Dictated transcript appears here, or enter on-scene notes directly..."
+          placeholderTextColor={colors.textMuted}
           style={styles.notesInput}
         />
 
         <View style={styles.notesFooter}>
-          <Text style={styles.charCount}>{noteText.length} CHARS • OFFLINE EDGE</Text>
-          <TacticalButton
-            title="Process Clinical Notes"
-            variant="yellow"
+          <Text style={styles.charCount}>{noteText.length} characters</Text>
+          <ActionButton
+            title="Generate Handover"
+            variant="primary"
             loading={processing}
             disabled={!noteText.trim() || recording}
             onPress={handleProcessTypedText}
           />
         </View>
-      </TacticalCard>
+      </SectionCard>
     </ScrollView>
   );
 }
@@ -454,18 +426,6 @@ export default function CaptureScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   content: { padding: spacing.md, paddingBottom: spacing.xl * 2 },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing.sm,
-  },
-  sectionLabel: {
-    fontSize: font.micro,
-    fontWeight: '900',
-    color: colors.textSecondary,
-    letterSpacing: 0.8,
-  },
   rowGap: {
     flexDirection: 'row',
     gap: spacing.sm,
@@ -473,100 +433,60 @@ const styles = StyleSheet.create({
   halfField: {
     flex: 1,
   },
+  flexOne: {
+    flex: 1,
+  },
   fieldLabel: {
-    fontSize: font.micro,
-    fontWeight: '800',
-    color: colors.textMuted,
-    marginBottom: 4,
-    letterSpacing: 0.6,
+    fontSize: font.small,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    marginBottom: spacing.xs,
   },
   input: {
     minHeight: touchTargetMin,
     backgroundColor: colors.surfaceInset,
-    borderWidth: 2,
-    borderColor: colors.borderStrong,
-    borderRadius: radius.sm,
-    paddingHorizontal: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
     color: colors.text,
-    fontSize: font.small,
-    fontWeight: '700',
-    fontFamily: 'monospace',
+    fontSize: font.body,
   },
-  micCenter: {
+  monoInput: {
+    fontFamily: 'monospace',
+    fontSize: font.body - 1,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
-    marginVertical: spacing.md,
+    marginBottom: spacing.sm,
+  },
+  sectionTitle: {
+    fontSize: font.section,
+    fontWeight: '600',
+    color: colors.text,
   },
   timer: {
-    fontSize: font.hero,
-    fontWeight: '900',
-    fontFamily: 'monospace',
+    fontSize: font.timer,
+    fontWeight: '700',
     color: colors.text,
-    marginBottom: spacing.md,
-    letterSpacing: 2,
+    fontVariant: ['tabular-nums'],
   },
   timerActive: {
-    color: colors.red,
+    color: colors.danger,
   },
-  micOuterRing: {
-    width: 164,
-    height: 164,
-    borderRadius: 82,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 3,
-  },
-  micOuterIdle: {
-    backgroundColor: colors.yellowDim,
-    borderColor: colors.yellow,
-  },
-  micOuterActive: {
-    backgroundColor: colors.redDim,
-    borderColor: colors.red,
-  },
-  micInnerButton: {
-    width: 132,
-    height: 132,
-    borderRadius: 66,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.sm,
-    borderWidth: 2.5,
-    borderColor: colors.shadow,
-  },
-  micInnerIdle: {
-    backgroundColor: colors.yellow,
-  },
-  micInnerActive: {
-    backgroundColor: colors.red,
-  },
-  micBtnTitle: {
-    color: colors.inkOnAccent,
-    fontSize: font.body,
-    fontWeight: '900',
-    textAlign: 'center',
-    letterSpacing: 0.4,
-  },
-  micBtnTitleActive: {
-    color: '#FFFFFF',
-  },
-  micBtnSub: {
-    color: colors.inkOnAccent,
-    fontSize: 9,
-    fontWeight: '800',
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  micBtnSubActive: {
-    color: '#FFE4E6',
+  recordBtn: {
+    marginTop: spacing.md,
   },
   recordedBar: {
     flexDirection: 'row',
     gap: spacing.sm,
-    marginTop: spacing.md,
+    marginTop: spacing.sm,
   },
-  processingBox: {
-    backgroundColor: colors.cyanDim,
-    borderColor: colors.cyan,
+  processingCard: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primarySurface,
   },
   processingRow: {
     flexDirection: 'row',
@@ -576,56 +496,47 @@ const styles = StyleSheet.create({
   processingText: {
     flex: 1,
     color: colors.text,
-    fontSize: font.small,
-    fontWeight: '800',
-    fontFamily: 'monospace',
+    fontSize: font.body,
+    fontWeight: '500',
   },
   clearBtn: {
-    minHeight: 32,
+    minHeight: 36,
     paddingHorizontal: spacing.sm,
     justifyContent: 'center',
   },
   clearText: {
-    color: colors.orange,
-    fontSize: font.micro,
-    fontWeight: '900',
+    color: colors.textSecondary,
+    fontSize: font.small,
+    fontWeight: '600',
   },
   presetsScroll: {
     gap: spacing.sm,
     paddingBottom: spacing.sm,
   },
   presetChip: {
-    minHeight: touchTargetMin,
+    minHeight: 40,
     backgroundColor: colors.surfaceElevated,
-    borderWidth: 1.5,
-    borderColor: colors.borderStrong,
+    borderWidth: 1,
+    borderColor: colors.border,
     borderRadius: radius.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
+    paddingHorizontal: 12,
     justifyContent: 'center',
   },
-  presetTag: {
-    color: colors.yellow,
-    fontSize: 9,
-    fontWeight: '900',
-    letterSpacing: 0.7,
-  },
   presetLabel: {
-    color: colors.text,
+    color: colors.textSecondary,
     fontSize: font.small,
-    fontWeight: '700',
+    fontWeight: '500',
   },
   notesInput: {
     minHeight: 140,
     backgroundColor: colors.surfaceInset,
-    borderWidth: 2,
-    borderColor: colors.borderStrong,
-    borderRadius: radius.sm,
-    padding: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    padding: 12,
     color: colors.text,
-    fontSize: font.small,
-    lineHeight: 21,
-    fontFamily: 'monospace',
+    fontSize: font.body,
+    lineHeight: 22,
     marginTop: spacing.xs,
   },
   notesFooter: {
@@ -633,9 +544,8 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   charCount: {
-    fontSize: font.micro,
-    fontWeight: '800',
-    color: colors.textMuted,
-    fontFamily: 'monospace',
+    fontSize: font.small,
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
   },
 });

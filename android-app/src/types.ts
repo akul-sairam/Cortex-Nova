@@ -179,7 +179,7 @@ export interface PdfPagePreview {
   height: number;
 }
 
-export type MainTabKey = 'capture' | 'handover' | 'patients' | 'ledger';
+export type MainTabKey = 'record' | 'handover' | 'patients' | 'audit';
 
 export type RootStackParamList = {
   Workspace: undefined;
@@ -188,6 +188,8 @@ export type RootStackParamList = {
     clinicalData: ClinicalExtraction;
     auditBlock?: AuditBlock | null;
     callSign?: string;
+    fhirBundleId?: string | null;
+    transcript?: string | null;
     serverUrl?: string;
   };
 };

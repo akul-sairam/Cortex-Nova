@@ -1,64 +1,35 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Resolve project root directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
-
-echo "=================================================="
-echo " Starting MedicScribe EMS • Edge EMS AI System"
-echo "=================================================="
-
-cleanup() {
-    echo ""
-    echo "Stopping servers..."
-    kill "$BACKEND_PID" 2>/dev/null
-    kill "$FRONTEND_PID" 2>/dev/null
-    exit 0
-}
-
-trap cleanup SIGINT SIGTERM EXIT
-
 BACKEND_DIR="$SCRIPT_DIR/backend"
-FRONTEND_DIR="$SCRIPT_DIR/frontend"
 
-# 1. Start Backend
-echo "Starting FastAPI Backend on http://127.0.0.1:8000..."
-cd "$BACKEND_DIR"
-if [ -f "$SCRIPT_DIR/.venv/Scripts/python.exe" ]; then
+if [ ! -f "$BACKEND_DIR/main.py" ]; then
+    echo "ERROR: Backend entry point not found at $BACKEND_DIR/main.py" >&2
+    exit 1
+fi
+
+echo "=================================================="
+echo " Starting MedicScribe EMS - Offline Edge Backend"
+echo "=================================================="
+
+if [ -x "$SCRIPT_DIR/.venv/Scripts/python.exe" ]; then
     PYTHON_BIN="$SCRIPT_DIR/.venv/Scripts/python.exe"
-elif [ -f "$SCRIPT_DIR/.venv/bin/python" ]; then
+elif [ -x "$SCRIPT_DIR/.venv/bin/python" ]; then
     PYTHON_BIN="$SCRIPT_DIR/.venv/bin/python"
+elif command -v python3 &> /dev/null; then
+    PYTHON_BIN="python3"
 else
     PYTHON_BIN="python"
 fi
-"$PYTHON_BIN" main.py &
-BACKEND_PID=$!
 
-sleep 2
-
-# 2. Start Frontend
-echo "Starting Vite Frontend on http://localhost:5173..."
-cd "$FRONTEND_DIR"
-npm run dev &
-FRONTEND_PID=$!
-
-sleep 2
-echo ""
-echo "=================================================="
-echo " Application is running!"
-echo " Frontend:    http://localhost:5173"
-echo " Backend API: http://localhost:8000/docs"
-echo " Android App: android-app/ (adb reverse tcp:8000 tcp:8000)"
-echo " Press Ctrl+C in this terminal to stop all servers."
-echo "=================================================="
+echo "Backend API : http://0.0.0.0:8000"
+echo "Swagger Docs: http://127.0.0.1:8000/docs"
+echo "Android USB : adb reverse tcp:8000 tcp:8000 (http://127.0.0.1:8000)"
+echo "Android Emu : http://10.0.2.2:8000"
+echo "Press Ctrl+C to stop the backend server."
 echo ""
 
-if command -v start &> /dev/null; then
-    start http://localhost:5173 2>/dev/null || true
-elif command -v xdg-open &> /dev/null; then
-    xdg-open http://localhost:5173 2>/dev/null || true
-elif command -v open &> /dev/null; then
-    open http://localhost:5173 2>/dev/null || true
-fi
-
-wait
+cd "$BACKEND_DIR"
+exec "$PYTHON_BIN" main.py

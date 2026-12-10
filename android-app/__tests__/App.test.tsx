@@ -52,7 +52,7 @@ describe('MedicScribe EMS Android App', () => {
     jest.clearAllMocks();
   });
 
-  test('renders tactical EMS workspace without crashing', async () => {
+  test('renders clinical EMS workspace without crashing', async () => {
     (globalThis as any).fetch = jest.fn(async () => ({
       ok: true,
       status: 200,
@@ -149,6 +149,48 @@ describe('MedicScribe EMS Android App', () => {
     expect(result.method).toBe('post_fallback');
     expect(result.fileName).toBe('handover_EMS-999_7.pdf');
     expect(result.sizeBytes).toBe(6);
+  });
+
+  test('downloadResilientPdf falls back to POST /api/generate-pdf without an auditBlock', async () => {
+    const fakePdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]).buffer;
+    const mockFetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ detail: 'Not found' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (k: string) =>
+            k.toLowerCase() === 'content-type' ? 'application/pdf' : null,
+        },
+        arrayBuffer: async () => fakePdf,
+      });
+    (globalThis as any).fetch = mockFetch;
+
+    const result = await downloadResilientPdf({
+      encounterId: 'UNSAVED-1',
+      clinicalData: {
+        patient: { call_sign_or_unit: 'Medic 4' },
+        vitals: [],
+        medications: [],
+        procedures: [],
+        narrative_summary: 'Unsaved encounter test',
+        flags_or_allergies: [],
+      },
+      auditBlock: null,
+      fhirBundleId: 'bundle-unsaved-1',
+      transcript: 'Patient report',
+      serverUrl: 'http://127.0.0.1:8000',
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(result.method).toBe('post_fallback');
+    expect(result.fileName).toBe('handover_UNSAVED-1_0.pdf');
   });
 
   test('fetchHealth and processClinicalText talk to FastAPI endpoints', async () => {

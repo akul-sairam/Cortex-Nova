@@ -35,49 +35,31 @@ import type {
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
-const TABS: Array<{ key: MainTabKey; label: string; shortTag: string }> = [
-  { key: 'capture', label: 'Capture', shortTag: 'MIC' },
-  { key: 'handover', label: 'Handover', shortTag: 'ePCR' },
-  { key: 'patients', label: 'Patients', shortTag: 'HIST' },
-  { key: 'ledger', label: 'Ledger', shortTag: 'HASH' },
+const TABS: Array<{ key: MainTabKey; label: string }> = [
+  { key: 'record', label: 'Record' },
+  { key: 'handover', label: 'Handover' },
+  { key: 'patients', label: 'Patients' },
+  { key: 'audit', label: 'Audit' },
 ];
 
-const formatIstOrLocalClock = () => {
-  try {
-    return new Date().toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    });
-  } catch {
-    return '--:--:--';
-  }
-};
-
-function TacticalWorkspace({ navigation }: { navigation: any }) {
+function ClinicalWorkspace({ navigation }: { navigation: any }) {
   const insets = useSafeAreaInsets();
-  const [activeTab, setActiveTab] = useState<MainTabKey>('capture');
+  const [activeTab, setActiveTab] = useState<MainTabKey>('record');
 
   const [serverUrl, setServerUrl] = useState(DEFAULT_SERVER_URL);
   const [callSign, setCallSign] = useState(DEFAULT_CALL_SIGN);
   const [health, setHealth] = useState<HealthTelemetry | null>(null);
-  const [checkingHealth, setCheckingHealth] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [activeEncounter, setActiveEncounter] = useState<ProcessNoteResponse | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
-  const [clockText, setClockText] = useState(formatIstOrLocalClock);
 
   const refreshHealth = useCallback(async (targetUrl: string) => {
-    setCheckingHealth(true);
     try {
       const h = await fetchHealth(targetUrl);
       setHealth(h);
     } catch {
       setHealth(null);
-    } finally {
-      setCheckingHealth(false);
     }
   }, []);
 
@@ -91,10 +73,8 @@ function TacticalWorkspace({ navigation }: { navigation: any }) {
       if (last) setActiveEncounter(last);
       await refreshHealth(cfg.serverUrl);
     })();
-    const clockId = setInterval(() => setClockText(formatIstOrLocalClock()), 1000);
     return () => {
       mounted = false;
-      clearInterval(clockId);
     };
   }, [refreshHealth]);
 
@@ -117,7 +97,16 @@ function TacticalWorkspace({ navigation }: { navigation: any }) {
       encounter_id: item.encounter_id,
       transcript: item.transcript || item.narrative_summary || '',
       clinical_data: item.clinical_data,
-      fhir_bundle: null,
+      fhir_bundle: item.fhir_bundle_id
+        ? {
+            resourceType: 'Bundle',
+            id: item.fhir_bundle_id,
+            type: 'document',
+            timestamp: item.timestamp,
+            total: 0,
+            entry: [],
+          }
+        : null,
       audit_block: item.audit_block,
       processing_time_ms: 0,
     };
@@ -130,64 +119,38 @@ function TacticalWorkspace({ navigation }: { navigation: any }) {
     clinicalData: ProcessNoteResponse['clinical_data'],
     auditBlock?: ProcessNoteResponse['audit_block'],
     unit?: string,
+    fhirBundleId?: string | null,
+    transcript?: string | null,
   ) => {
     navigation.navigate('PdfViewer', {
       encounterId: encId,
       clinicalData,
       auditBlock: auditBlock ?? null,
       callSign: unit || callSign,
+      fhirBundleId: fhirBundleId ?? null,
+      transcript: transcript ?? null,
       serverUrl,
     });
   };
 
-  const isOnline = health?.status === 'online';
-
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
-      {/* EMS TACTICAL TOP BAR */}
       <View style={styles.topBar}>
-        <View style={styles.brandGroup}>
-          <View style={styles.crossBadge}>
-            <Text style={styles.crossText}>+</Text>
-          </View>
-          <View>
-            <Text style={styles.brandTitle}>MEDICSCRIBE EMS</Text>
-            <Text style={styles.brandSub}>{clockText} • {callSign}</Text>
-          </View>
+        <View>
+          <Text style={styles.brandTitle}>MedicScribe EMS</Text>
+          <Text style={styles.brandSub}>Unit: {callSign}</Text>
         </View>
 
         <TouchableOpacity
           accessibilityRole="button"
           onPress={() => setSettingsOpen(true)}
-          style={[
-            styles.statusPill,
-            checkingHealth
-              ? styles.statusChecking
-              : isOnline
-              ? styles.statusOnline
-              : styles.statusOffline,
-          ]}>
-          <View
-            style={[
-              styles.statusDot,
-              {
-                backgroundColor: checkingHealth
-                  ? colors.yellow
-                  : isOnline
-                  ? colors.green
-                  : colors.red,
-              },
-            ]}
-          />
-          <Text style={styles.statusLabel}>
-            {checkingHealth ? 'SYNC...' : isOnline ? 'EDGE ON' : 'OFFLINE'}
-          </Text>
+          style={styles.settingsBtn}>
+          <Text style={styles.settingsLabel}>Settings</Text>
         </TouchableOpacity>
       </View>
 
-      {/* ACTIVE WORKSPACE */}
       <View style={styles.workspaceBody}>
-        {activeTab === 'capture' ? (
+        {activeTab === 'record' ? (
           <CaptureScreen
             serverUrl={serverUrl}
             callSign={callSign}
@@ -199,9 +162,9 @@ function TacticalWorkspace({ navigation }: { navigation: any }) {
         {activeTab === 'handover' ? (
           <HandoverScreen
             encounter={activeEncounter}
-            onGoCapture={() => setActiveTab('capture')}
+            serverUrl={serverUrl}
+            onGoRecord={() => setActiveTab('record')}
             onGoPatients={() => setActiveTab('patients')}
-            onGoLedger={() => setActiveTab('ledger')}
             onOpenPdf={() => {
               if (!activeEncounter) return;
               handleOpenPdf(
@@ -209,6 +172,8 @@ function TacticalWorkspace({ navigation }: { navigation: any }) {
                 activeEncounter.clinical_data,
                 activeEncounter.audit_block,
                 activeEncounter.clinical_data.patient?.call_sign_or_unit || callSign,
+                activeEncounter.fhir_bundle?.id ?? null,
+                activeEncounter.transcript ?? null,
               );
             }}
           />
@@ -225,17 +190,18 @@ function TacticalWorkspace({ navigation }: { navigation: any }) {
                 item.clinical_data,
                 item.audit_block,
                 item.patient?.call_sign_or_unit || callSign,
+                item.fhir_bundle_id ?? null,
+                item.transcript ?? null,
               )
             }
           />
         ) : null}
 
-        {activeTab === 'ledger' ? (
+        {activeTab === 'audit' ? (
           <LedgerScreen serverUrl={serverUrl} refreshSignal={refreshSignal} />
         ) : null}
       </View>
 
-      {/* GLOVE-FRIENDLY BOTTOM TACTICAL NAVIGATION */}
       <View style={[styles.bottomNav, { paddingBottom: Math.max(insets.bottom, spacing.xs) }]}>
         {TABS.map(tab => {
           const active = activeTab === tab.key;
@@ -244,10 +210,9 @@ function TacticalWorkspace({ navigation }: { navigation: any }) {
               key={tab.key}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
-              activeOpacity={0.8}
+              activeOpacity={0.75}
               onPress={() => setActiveTab(tab.key)}
               style={[styles.navTab, active && styles.navTabActive]}>
-              <Text style={[styles.navTag, active && styles.navTagActive]}>{tab.shortTag}</Text>
               <Text style={[styles.navLabel, active && styles.navLabelActive]}>{tab.label}</Text>
             </TouchableOpacity>
           );
@@ -280,7 +245,7 @@ const navTheme = {
     card: colors.surface,
     text: colors.text,
     border: colors.border,
-    primary: colors.yellow,
+    primary: colors.primary,
   },
 };
 
@@ -298,20 +263,20 @@ export default function App() {
         <Stack.Navigator
           screenOptions={{
             headerStyle: { backgroundColor: colors.surface },
-            headerTitleStyle: { color: colors.text, fontWeight: '900' },
-            headerTintColor: colors.yellow,
+            headerTitleStyle: { color: colors.text, fontWeight: '600' },
+            headerTintColor: colors.primary,
             headerShadowVisible: false,
             contentStyle: { backgroundColor: colors.background },
           }}>
           <Stack.Screen
             name="Workspace"
-            component={TacticalWorkspace}
+            component={ClinicalWorkspace}
             options={{ headerShown: false }}
           />
           <Stack.Screen
             name="PdfViewer"
             options={({ route }) => ({
-              title: `PDF • ${route.params.encounterId}`,
+              title: `PDF · ${route.params.encounterId}`,
             })}>
             {props => <PdfScreen {...props} serverUrl={activeServerUrl} />}
           </Stack.Screen>
@@ -328,78 +293,37 @@ const styles = StyleSheet.create({
   },
   topBar: {
     backgroundColor: colors.surface,
-    borderBottomWidth: 2,
+    borderBottomWidth: 1,
     borderBottomColor: colors.border,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    paddingVertical: spacing.sm + 2,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  brandGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  crossBadge: {
-    width: 38,
-    height: 38,
-    borderRadius: radius.sm,
-    backgroundColor: colors.yellow,
-    borderWidth: 2,
-    borderColor: colors.shadow,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  crossText: {
-    color: colors.inkOnAccent,
-    fontSize: 24,
-    fontWeight: '900',
-    lineHeight: 26,
-  },
   brandTitle: {
     color: colors.text,
-    fontSize: font.body,
-    fontWeight: '900',
-    letterSpacing: 0.6,
-  },
-  brandSub: {
-    color: colors.textMuted,
-    fontSize: font.micro,
-    fontFamily: 'monospace',
+    fontSize: font.section,
     fontWeight: '700',
   },
-  statusPill: {
-    minHeight: touchTargetMin - 6,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.sm,
-    borderWidth: 2,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+  brandSub: {
+    color: colors.textSecondary,
+    fontSize: font.small,
+    marginTop: 1,
   },
-  statusOnline: {
-    backgroundColor: colors.greenDim,
-    borderColor: colors.green,
+  settingsBtn: {
+    minHeight: touchTargetMin,
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceElevated,
+    justifyContent: 'center',
   },
-  statusOffline: {
-    backgroundColor: colors.redDim,
-    borderColor: colors.red,
-  },
-  statusChecking: {
-    backgroundColor: colors.yellowDim,
-    borderColor: colors.yellow,
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  statusLabel: {
-    color: colors.text,
-    fontSize: font.micro,
-    fontWeight: '900',
-    letterSpacing: 0.6,
+  settingsLabel: {
+    color: colors.textSecondary,
+    fontSize: font.small,
+    fontWeight: '600',
   },
   workspaceBody: {
     flex: 1,
@@ -407,7 +331,7 @@ const styles = StyleSheet.create({
   bottomNav: {
     flexDirection: 'row',
     backgroundColor: colors.surface,
-    borderTopWidth: 2,
+    borderTopWidth: 1,
     borderTopColor: colors.border,
     paddingTop: spacing.xs,
     paddingHorizontal: spacing.xs,
@@ -415,35 +339,24 @@ const styles = StyleSheet.create({
   },
   navTab: {
     flex: 1,
-    minHeight: 54,
+    minHeight: 52,
     borderRadius: radius.sm,
-    borderWidth: 1.5,
-    borderColor: 'transparent',
+    borderTopWidth: 2,
+    borderTopColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 4,
   },
   navTabActive: {
-    backgroundColor: colors.yellowDim,
-    borderColor: colors.yellow,
-  },
-  navTag: {
-    fontSize: 10,
-    fontWeight: '900',
-    fontFamily: 'monospace',
-    color: colors.textMuted,
-    letterSpacing: 0.8,
-  },
-  navTagActive: {
-    color: colors.yellow,
+    backgroundColor: colors.primarySurface,
+    borderTopColor: colors.primary,
   },
   navLabel: {
-    fontSize: font.small,
-    fontWeight: '800',
+    fontSize: font.body - 1,
+    fontWeight: '500',
     color: colors.textSecondary,
-    marginTop: 2,
   },
   navLabelActive: {
     color: colors.text,
+    fontWeight: '600',
   },
 });

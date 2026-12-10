@@ -243,6 +243,8 @@ export async function downloadResilientPdf(params: {
   clinicalData: ClinicalExtraction;
   auditBlock?: AuditBlock | null;
   callSign?: string;
+  fhirBundleId?: string | null;
+  transcript?: string | null;
   serverUrl?: string;
 }): Promise<DownloadedPdfResult> {
   const {
@@ -250,6 +252,8 @@ export async function downloadResilientPdf(params: {
     clinicalData,
     auditBlock,
     callSign = 'Medic 1',
+    fhirBundleId,
+    transcript,
     serverUrl = DEFAULT_SERVER_URL,
   } = params;
   const base = normalizeServerUrl(serverUrl);
@@ -268,19 +272,19 @@ export async function downloadResilientPdf(params: {
     const contentType = (getRes.headers.get('content-type') || '').toLowerCase();
     if (getRes.ok && contentType.includes('application/pdf')) {
       response = getRes;
-    } else if (getRes.status !== 404 && !auditBlock) {
+    } else if (getRes.status !== 404 && !clinicalData) {
       throw new ApiError(await parseErrorDetail(getRes, 'PDF download failed'), getRes.status);
     }
   } catch (err) {
-    if (!auditBlock) {
+    if (!clinicalData) {
       throw err;
     }
   }
 
   // Strategy 2: Automatic fallback to POST /api/generate-pdf
   if (!response) {
-    if (!auditBlock) {
-      throw new ApiError(`PDF not found for encounter ${encounterId} and no audit block is available for fallback.`);
+    if (!clinicalData) {
+      throw new ApiError(`PDF not found for encounter ${encounterId} and no clinical data is available.`);
     }
     method = 'post_fallback';
     const postRes = await fetchWithTimeout(
@@ -293,9 +297,11 @@ export async function downloadResilientPdf(params: {
         },
         body: JSON.stringify({
           clinical_data: clinicalData,
-          audit_block: auditBlock,
+          audit_block: auditBlock ?? null,
           encounter_id: encounterId,
           call_sign: callSign,
+          fhir_bundle_id: fhirBundleId ?? null,
+          transcript: transcript ?? null,
         }),
       },
       TIMEOUTS.PDF,
