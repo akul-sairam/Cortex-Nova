@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<paths>
-    <cache-path name="ems_handovers" path="handovers/" />
-    <cache-path name="ems_pdf_pages" path="pdf_pages/" />
-    <files-path name="ems_files" path="." />
-</paths>
