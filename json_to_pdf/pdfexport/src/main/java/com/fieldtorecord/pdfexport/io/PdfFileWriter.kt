@@ -1,0 +1,89 @@
+package com.fieldtorecord.pdfexport.io
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import java.util.UUID
+
+object PdfFileWriter {
+    fun sanitizeFileName(fileName: String, defaultName: String = "report"): String {
+        val sanitized = fileName
+            .replace(Regex("[^A-Za-z0-9_.-]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_', '.', ' ')
+            .take(120)
+        val base = sanitized.ifBlank { defaultName }
+        return if (base.lowercase().endsWith(".pdf")) base else "$base.pdf"
+    }
+
+    fun writeToUri(context: Context, uri: Uri): OutputStream =
+        context.contentResolver.openOutputStream(uri)
+            ?: throw IllegalStateException("Could not open output stream for URI")
+
+    fun writeToCache(context: Context, fileName: String): Pair<File, OutputStream> {
+        val dir = File(context.cacheDir, "pdf_exports")
+        if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Could not create PDF cache directory")
+        dir.listFiles()?.filter { it.isFile && it.lastModified() < System.currentTimeMillis() - 24 * 60 * 60 * 1000 }
+            ?.forEach { it.delete() }
+        val file = File(dir, sanitizeFileName(fileName))
+        return file to FileOutputStream(file)
+    }
+
+    fun writeToDownloads(context: Context, fileName: String): Pair<Uri?, OutputStream> {
+        val safeName = sanitizeFileName(fileName)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = android.content.ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create MediaStore download")
+            val stream = resolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Could not open MediaStore output stream")
+            return uri to PendingDownloadStream(stream) {
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+        }
+
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: throw IllegalStateException("External Downloads directory unavailable")
+        if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Could not create Downloads directory")
+        val file = File(dir, safeName)
+        return null to FileOutputStream(file)
+    }
+
+    fun legacyPublicDownloadPath(context: Context, fileName: String): Pair<File, OutputStream> {
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: throw IllegalStateException("External Downloads directory unavailable")
+        if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Could not create Downloads directory")
+        val file = File(dir, sanitizeFileName(fileName))
+        return file to FileOutputStream(file)
+    }
+
+    private class PendingDownloadStream(
+        private val delegate: OutputStream,
+        private val complete: () -> Unit,
+    ) : OutputStream() {
+        override fun write(b: Int) = delegate.write(b)
+        override fun write(b: ByteArray) = delegate.write(b)
+        override fun write(b: ByteArray, off: Int, len: Int) = delegate.write(b, off, len)
+        override fun flush() = delegate.flush()
+        override fun close() {
+            try {
+                delegate.close()
+            } finally {
+                complete()
+            }
+        }
+    }
+}
