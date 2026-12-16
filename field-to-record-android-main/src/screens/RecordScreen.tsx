@@ -13,11 +13,6 @@ import {
   Linking,
 } from 'react-native';
 import Sound from 'react-native-nitro-sound';
-import {
-  connectLiveTranscription,
-  type LiveTranscriptEvent,
-  type LiveTranscriptionSession,
-} from '../liveTranscription';
 import { PdfExport } from '../native/PdfExport';
 import { saveHistoryItem } from '../storage';
 import Button from '../components/Button';
@@ -87,7 +82,6 @@ export default function RecordScreen({
   const [audioLevel, setAudioLevel] = useState(0);
   const recordingRef = useRef(false);
   const nativeRecordingRef = useRef(false);
-  const liveSessionRef = useRef<LiveTranscriptionSession | null>(null);
   const liveSubscriptionRef = useRef<{ remove: () => void } | null>(null);
   const transcriptSegmentsRef = useRef(new Map<number, string>());
 
@@ -107,7 +101,6 @@ export default function RecordScreen({
         recordingRef.current = false;
       }
       liveSubscriptionRef.current?.remove();
-      liveSessionRef.current?.cancel();
     };
   }, []);
 
@@ -163,51 +156,47 @@ export default function RecordScreen({
       setLiveTranscript('');
       setLiveStatus('');
       if (Platform.OS === 'android') {
-        let session: LiveTranscriptionSession | null = null;
-        let subscription: { remove: () => void } | null = null;
+        const audioSubscription = PdfExport.addLiveAudioListener(event => {
+          if (event.error) {
+            setLiveStatus(`On-device speech recognition stopped (${event.error}).`);
+          } else if (event.level !== undefined) {
+            setAudioLevel(event.level);
+          }
+        });
+        const transcriptSubscription = PdfExport.addOnDeviceTranscriptListener(event => {
+          if (!event.text) {
+            return;
+          }
+          transcriptSegmentsRef.current.set(event.utteranceId, event.text);
+          const text = [...transcriptSegmentsRef.current.entries()]
+            .sort(([left], [right]) => left - right)
+            .map(([, segment]) => segment)
+            .filter(Boolean)
+            .join(' ');
+          setLiveTranscript(text);
+        });
+        if (!audioSubscription || !transcriptSubscription) {
+          audioSubscription?.remove();
+          throw new Error('On-device speech recognition is unavailable');
+        }
         try {
-          session = await connectLiveTranscription(
-            (event: LiveTranscriptEvent) => {
-              transcriptSegmentsRef.current.set(event.utterance_id, event.text);
-              const text = [...transcriptSegmentsRef.current.entries()]
-                .sort(([left], [right]) => left - right)
-                .map(([, segment]) => segment)
-                .filter(Boolean)
-                .join(' ');
-              setLiveTranscript(text);
-            },
-            message => {
-              setLiveStatus(
-                `Live transcription stopped (${message}). Recording continues; transcription will run after you stop.`,
-              );
-            },
-          );
-          subscription = PdfExport.addLiveAudioListener(event => {
-            if (event.error) {
-              setLiveStatus(
-                `Live transcription stopped (${event.error}). Recording continues; transcription will run after you stop.`,
-              );
-            } else if (event.pcmBase64) {
-              setAudioLevel(event.level ?? 0);
-              session?.sendPcmBase64(event.pcmBase64);
-            }
-          });
           const nativeCapture = PdfExport.startLiveAudioCapture();
           if (!nativeCapture) {
-            throw new Error('Native live audio capture is unavailable');
+            throw new Error('On-device microphone capture is unavailable');
           }
           await nativeCapture;
-          liveSessionRef.current = session;
-          liveSubscriptionRef.current = subscription;
           nativeRecordingRef.current = true;
-          setLiveStatus('Live transcription connected');
-        } catch {
-          subscription?.remove();
-          session?.cancel();
-          setLiveStatus(
-            'Live transcription unavailable. The recording will be transcribed after you stop.',
-          );
-          await startFallbackRecording();
+          setLiveStatus('On-device speech ready — works without internet');
+          liveSubscriptionRef.current = {
+            remove: () => {
+              audioSubscription.remove();
+              transcriptSubscription.remove();
+            },
+          };
+        } catch (error) {
+          audioSubscription.remove();
+          transcriptSubscription.remove();
+          throw error;
         }
       } else {
         await startFallbackRecording();
@@ -223,8 +212,6 @@ export default function RecordScreen({
   };
 
   const clearLiveSession = () => {
-    liveSessionRef.current?.cancel();
-    liveSessionRef.current = null;
     liveSubscriptionRef.current?.remove();
     liveSubscriptionRef.current = null;
   };
@@ -232,28 +219,18 @@ export default function RecordScreen({
   const stop = async () => {
     setBusy(true);
     try {
-      const path = nativeRecordingRef.current
+      const nativeRecording = nativeRecordingRef.current
         ? await (PdfExport.stopLiveAudioCapture() ??
             Promise.reject(new Error('Could not stop audio capture')))
-        : await Sound.stopRecorder();
+        : null;
+      const path = nativeRecording?.audioPath ?? await Sound.stopRecorder();
       nativeRecordingRef.current = false;
       Sound.removeRecordBackListener();
       setRecording(false);
       setSeconds(0);
       setAudioLevel(0);
-      let streamedTranscript: string | undefined;
-      const liveSession = liveSessionRef.current;
-      liveSessionRef.current = null;
-      if (liveSession) {
-        try {
-          streamedTranscript = await liveSession.finish();
-        } catch {
-          setLiveStatus('Using the completed recording for transcription.');
-        } finally {
-          liveSubscriptionRef.current?.remove();
-          liveSubscriptionRef.current = null;
-        }
-      }
+      const streamedTranscript = nativeRecording?.transcript;
+      clearLiveSession();
       onAudioRecorded(path, streamedTranscript);
     } catch (e) {
       nativeRecordingRef.current = false;
@@ -269,10 +246,11 @@ export default function RecordScreen({
   const cancel = async () => {
     setBusy(true);
     try {
-      const path = nativeRecordingRef.current
+      const nativeRecording = nativeRecordingRef.current
         ? await (PdfExport.stopLiveAudioCapture() ??
             Promise.reject(new Error('Could not stop audio capture')))
-        : await Sound.stopRecorder();
+        : null;
+      const path = nativeRecording?.audioPath ?? await Sound.stopRecorder();
       nativeRecordingRef.current = false;
       Sound.removeRecordBackListener();
       clearLiveSession();

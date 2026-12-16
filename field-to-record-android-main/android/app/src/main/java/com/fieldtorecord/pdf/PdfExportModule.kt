@@ -15,7 +15,6 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
-import android.util.Base64
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -25,6 +24,9 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.fieldtorecord.pdfexport.io.PdfExportManager
 import com.fieldtorecord.pdfexport.io.PdfExportResult
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +38,7 @@ import java.io.FileInputStream
 import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.util.zip.ZipInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -47,16 +50,22 @@ class PdfExportModule(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val liveCaptureLock = Any()
     @Volatile private var liveCapture: LiveAudioCapture? = null
+    @Volatile private var speechModel: Model? = null
 
     private class LiveAudioCapture(
         val recorder: AudioRecord,
+        val recognizer: Recognizer,
         val output: RandomAccessFile,
         val file: File,
     ) {
         @Volatile var running = true
         @Volatile var bytesWritten = 0L
         var thread: Thread? = null
+        var utteranceId = 0
+        val finalSegments = mutableListOf<String>()
     }
+
+    private data class LiveAudioResult(val audioPath: String, val transcript: String)
 
     override fun getName(): String = "PdfExportModule"
 
@@ -81,6 +90,8 @@ class PdfExportModule(
             it.output.close()
         }
         synchronized(liveCaptureLock) { liveCapture = null }
+        speechModel?.close()
+        speechModel = null
         scope.cancel()
         super.invalidate()
     }
@@ -103,8 +114,13 @@ class PdfExportModule(
     fun stopLiveAudioCapture(promise: Promise) {
         scope.launch {
             try {
-                val path = stopLiveCapture()
-                withContext(Dispatchers.Main) { promise.resolve(path) }
+                val result = stopLiveCapture()
+                withContext(Dispatchers.Main) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putString("audioPath", result.audioPath)
+                        putString("transcript", result.transcript)
+                    })
+                }
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
                     promise.reject("LIVE_AUDIO_STOP_ERROR", t.message ?: "Could not stop microphone capture", t)
@@ -117,23 +133,33 @@ class PdfExportModule(
         synchronized(liveCaptureLock) {
             check(liveCapture == null) { "A microphone recording is already active" }
 
+            val recognizer = Recognizer(loadSpeechModel(), 16000.0f)
             val sampleRate = 16000
             val minBufferSize = AudioRecord.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
-            check(minBufferSize > 0) { "Android could not configure 16 kHz microphone capture" }
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBufferSize * 2, 8192),
-            )
+            if (minBufferSize <= 0) {
+                recognizer.close()
+                throw IllegalStateException("Android could not configure 16 kHz microphone capture")
+            }
+            val recorder = try {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBufferSize * 2, 8192),
+                )
+            } catch (t: Throwable) {
+                recognizer.close()
+                throw t
+            }
             val file = File(reactContext.cacheDir, "live-${UUID.randomUUID()}.wav")
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 recorder.release()
+                recognizer.close()
                 throw IllegalStateException("Android microphone recorder failed to initialize")
             }
 
@@ -143,7 +169,7 @@ class PdfExportModule(
                 output = audioOutput
                 audioOutput.setLength(0)
                 writeWavHeader(audioOutput, 0)
-                val capture = LiveAudioCapture(recorder, audioOutput, file)
+                val capture = LiveAudioCapture(recorder, recognizer, audioOutput, file)
                 recorder.startRecording()
                 liveCapture = capture
                 capture.thread = Thread({ readLiveAudio(capture) }, "FieldToRecordAudio").apply {
@@ -154,6 +180,7 @@ class PdfExportModule(
             } catch (t: Throwable) {
                 liveCapture = null
                 recorder.release()
+                recognizer.close()
                 output?.close()
                 file.delete()
                 throw t
@@ -172,7 +199,7 @@ class PdfExportModule(
                     capture.bytesWritten += count
                     pending.write(buffer, 0, count)
                     if (pending.size() >= 2048) {
-                        emitLiveAudioChunk(pending.toByteArray())
+                        processSpeechAudio(capture, pending.toByteArray())
                         pending.reset()
                     }
                 } else if (capture.running) {
@@ -180,17 +207,20 @@ class PdfExportModule(
                 }
             }
             if (pending.size() > 0) {
-                emitLiveAudioChunk(pending.toByteArray())
+                processSpeechAudio(capture, pending.toByteArray())
             }
+            emitTranscript(capture, capture.recognizer.finalResult, true)
         } catch (t: Throwable) {
             if (capture.running) {
                 capture.running = false
                 emitLiveAudioError(t.message ?: "Microphone capture failed")
             }
+        } finally {
+            capture.recognizer.close()
         }
     }
 
-    private fun emitLiveAudioChunk(pcm: ByteArray) {
+    private fun processSpeechAudio(capture: LiveAudioCapture, pcm: ByteArray) {
         var sumSquares = 0.0
         var sampleCount = 0
         var index = 0
@@ -204,11 +234,85 @@ class PdfExportModule(
         }
         val level = if (sampleCount == 0) 0.0 else
             kotlin.math.sqrt(sumSquares / sampleCount) / 32768.0
-        val payload = Arguments.createMap().apply {
-            putString("pcmBase64", Base64.encodeToString(pcm, Base64.NO_WRAP))
+        emitDeviceEvent("LiveAudioLevel", Arguments.createMap().apply {
             putDouble("level", level.coerceIn(0.0, 1.0))
+        })
+        val completed = capture.recognizer.acceptWaveForm(pcm, pcm.size)
+        emitTranscript(
+            capture,
+            if (completed) capture.recognizer.result else capture.recognizer.partialResult,
+            completed,
+        )
+    }
+
+    private fun emitTranscript(capture: LiveAudioCapture, resultJson: String, isFinal: Boolean) {
+        val key = if (isFinal) "text" else "partial"
+        val text = JSONObject(resultJson).optString(key).trim()
+        if (text.isEmpty()) {
+            return
         }
-        emitDeviceEvent("LiveAudioChunk", payload)
+        emitDeviceEvent("OnDeviceTranscript", Arguments.createMap().apply {
+            putString("text", text)
+            putInt("utteranceId", capture.utteranceId)
+            putBoolean("isFinal", isFinal)
+        })
+        if (isFinal) {
+            capture.finalSegments.add(text)
+            capture.utteranceId += 1
+        }
+    }
+
+    private fun loadSpeechModel(): Model {
+        speechModel?.let { return it }
+        synchronized(this) {
+            speechModel?.let { return it }
+            val modelName = "vosk-model-small-en-us-0.15"
+            val modelRoot = File(reactContext.filesDir, "offline-speech")
+            val modelDirectory = File(modelRoot, modelName)
+            val readyMarker = File(modelRoot, "$modelName.ready")
+            if (!readyMarker.isFile || !File(modelDirectory, "am/final.mdl").isFile) {
+                modelRoot.deleteRecursively()
+                check(modelRoot.mkdirs()) { "Could not prepare on-device speech model storage" }
+                val rootPath = modelRoot.canonicalPath + File.separator
+                ZipInputStream(reactContext.assets.open("$modelName.zip")).use { zip ->
+                    var entry = zip.nextEntry
+                    val buffer = ByteArray(16 * 1024)
+                    while (entry != null) {
+                        val outputFile = File(modelRoot, entry.name)
+                        check(outputFile.canonicalPath.startsWith(rootPath)) {
+                            "Invalid path in on-device speech model"
+                        }
+                        if (entry.isDirectory) {
+                            check(outputFile.isDirectory || outputFile.mkdirs()) {
+                                "Could not unpack on-device speech model"
+                            }
+                        } else {
+                            outputFile.parentFile?.let { parent ->
+                                check(parent.isDirectory || parent.mkdirs()) {
+                                    "Could not unpack on-device speech model"
+                                }
+                            }
+                            FileOutputStream(outputFile).use { output ->
+                                var count = zip.read(buffer)
+                                while (count >= 0) {
+                                    if (count > 0) {
+                                        output.write(buffer, 0, count)
+                                    }
+                                    count = zip.read(buffer)
+                                }
+                            }
+                        }
+                        zip.closeEntry()
+                        entry = zip.nextEntry
+                    }
+                }
+                check(File(modelDirectory, "am/final.mdl").isFile) {
+                    "The embedded on-device speech model is incomplete"
+                }
+                readyMarker.writeText("vosk-model-small-en-us-0.15")
+            }
+            return Model(modelDirectory.absolutePath).also { speechModel = it }
+        }
     }
 
     private fun emitLiveAudioError(message: String) {
@@ -224,7 +328,7 @@ class PdfExportModule(
         }
     }
 
-    private fun stopLiveCapture(): String {
+    private fun stopLiveCapture(): LiveAudioResult {
         val capture = synchronized(liveCaptureLock) {
             liveCapture.also { it?.running = false }
         } ?: throw IllegalStateException("No microphone recording is active")
@@ -262,7 +366,7 @@ class PdfExportModule(
         failure?.let {
             throw it
         }
-        return capture.file.absolutePath
+        return LiveAudioResult(capture.file.absolutePath, capture.finalSegments.joinToString(" "))
     }
 
     private fun writeWavHeader(output: RandomAccessFile, dataLength: Long) {

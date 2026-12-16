@@ -3,7 +3,7 @@
 
 An offline, edge-deployed clinical dictation and handover system linking four modular components with zero cloud dependency:
 
-1. **Voice-to-Text (`speech-to-text-engine-main/`)** — Silero VAD v5 ONNX (`silero_vad.onnx`) + `faster-whisper` (`Systran/faster-whisper-base.en` INT8, `HF_HUB_OFFLINE=1`) + clinical ITN post-processing + in-memory `wave` and PyAV container decoding (`.wav`, `.mp4`, `.m4a`, `.aac`, `.ogg`, `.webm`) with anti-hallucination thresholds and silence gating.
+1. **Voice-to-Text (`speech-to-text-engine-main/`)** — Silero VAD v5 ONNX (`silero_vad.onnx`) + `faster-whisper` (`Systran/faster-whisper-base.en` INT8, `HF_HUB_OFFLINE=1`) + clinical ITN post-processing + in-memory `wave` and PyAV container decoding (`.wav`, `.mp4`, `.m4a`, `.aac`, `.ogg`, `.webm`) with anti-hallucination thresholds and silence gating. The Android app also bundles a small English Vosk model and transcribes locally without a laptop or network.
 2. **Text-to-JSON (`Field-to-Record-main/`)** — Deterministic clinical NLP pipeline (`event_segmenter.py`, `rule_extractor.py`, `negation_detector.py`, `normalizer.py`, `entity_linker.py`) + optional offline biomedical NER (`d4data/biomedical-ner-all`) producing structured JSON conforming to `clinical_event_schema.json`.
 3. **Unified Edge Gateway (`edge_server/`)** — Local FastAPI server (`:8000`) bridging `speech-to-text-engine-main` and `Field-to-Record-main`, maintaining a SQLite WAL SHA-256 hash-chain audit ledger (`ledger.py`), and mapping extracted bundles into on-device `json_to_pdf` payloads (`pdf_mapper.py`).
 4. **JSON-to-PDF & Android Field App (`json_to_pdf/` + `field-to-record-android-main/`)** — React Native `0.88.2` app directly linked to the Kotlin `:pdfexport` Gradle module (`PdfExportModule.kt` -> `PdfExportManager` -> `JsonToPdfMapper` -> `NativePdfRenderer`), generating paginated PDFs on-device via `android.graphics.pdf.PdfDocument` with native `Downloads` export, `FileProvider` sharing, and Android `PrintManager` preview.
@@ -27,7 +27,7 @@ An offline, edge-deployed clinical dictation and handover system linking four mo
 
 - **Top Status Header (`TIME | SYNC STATUS`):** Live shift clock/recording timer on the left and live edge backend & pending-sync status badge on the right (`GET /api/health`).
 - **Bottom Menu (`REC | VIEW REC | PROFILE`):**
-  - **`REC` (`RecordScreen`):** Centered **`MIC`** records 16 kHz mono audio. Android streams microphone PCM to `/ws/transcribe` for interim text while you speak and saves a WAV for review; if streaming is unavailable, the completed recording is uploaded for transcription. iOS retains file-based transcription after Stop. The screen also has a lower **`TEXT`** dictation panel (`Sample` / `Save Draft` / `Extract JSON`) routing directly to `NoteScreen`.
+  - **`REC` (`RecordScreen`):** Centered **`MIC`** records 16 kHz mono audio and runs bundled Vosk English speech recognition on-device, showing interim text with no laptop, network, or speech server. The recording remains available for playback. The screen also has a typed dictation panel.
   - **`VIEW REC` (`HistoryScreen`):** Debounced searchable shift record list combining synced SQLite audit records and lazy-loaded local `AsyncStorage` offline drafts, with direct **Open Note**, **Export PDF**, and **Extract & Seal** actions.
   - **`PROFILE` (`ProfileScreen`):** Clinician Name & Unit/Call Sign settings, **Verify SHA-256 Audit Chain** (`GET /api/ledger/verify`), and **Sync Offline Drafts**. (Backend routing concurrently probes `10.0.2.2:8000` for Emulator and `127.0.0.1:8000` for USB `adb reverse`.)
 
@@ -189,12 +189,14 @@ cd field-to-record-android-main
 npm install
 cd android
 $env:JAVA_HOME = 'C:\Program Files\Java\jdk-17'
-.\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=x86_64
+.\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleDebug '-PreactNativeArchitectures=armeabi-v7a,arm64-v8a'
 ```
-*(Omit `-PreactNativeArchitectures=x86_64` to build all ABIs configured in `gradle.properties` for physical devices.)*
+This phone build includes both 32-bit and 64-bit ARM ABIs. The minimum supported Android version is 7.0 (API 24).
 
 Launch on the emulator:
 ```powershell
+# For an x86_64 emulator, build its emulator-only APK first; do not install this APK on a phone.
+.\gradlew.bat :app:assembleDebug '-PreactNativeArchitectures=x86_64'
 emulator -avd MedicScribe_API34 -no-boot-anim -gpu auto
 adb wait-for-device
 adb reverse tcp:8000 tcp:8000
@@ -202,7 +204,9 @@ adb install -r field-to-record-android-main\android\app\build\outputs\apk\debug\
 adb shell am start -n com.fieldtorecord/.MainActivity
 ```
 
-> **Endpoint routing:** The app defaults to `http://10.0.2.2:8000` for Android Emulator and includes a one-tap `127.0.0.1:8000` preset under **PROFILE** for USB `adb reverse`, plus editable LAN IP support.
+> **Standalone Android use:** Speech recognition is performed on-device with the bundled English (US) model. On the first recording, the app unpacks the model into private app storage; ensure roughly 40 MB of free space for the packaged model plus its extracted files. If the optional edge server is unavailable, the app preserves the dictation as an explicitly unsealed transcript-only draft and does not infer clinical events.
+
+> **Optional edge server:** Start `.\start_backend.ps1` to enable structured clinical extraction and audit-ledger features. For a phone on Wi-Fi, set **PROFILE → EDGE SERVER** to the computer's LAN IPv4 address. This is not required for recording or speech transcription.
 
 ---
 
@@ -222,5 +226,5 @@ npm test
 
 # Native Android PDF unit tests & APK build
 cd android
-.\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=x86_64
+.\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleDebug '-PreactNativeArchitectures=armeabi-v7a,arm64-v8a'
 ```

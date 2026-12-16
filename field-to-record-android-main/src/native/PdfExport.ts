@@ -14,10 +14,20 @@ export type NativeUploadResponse = {
   body: string;
 };
 
+export type LiveAudioRecording = {
+  audioPath: string;
+  transcript: string;
+};
+
 export type LiveAudioEvent = {
-  pcmBase64?: string;
   level?: number;
   error?: string;
+};
+
+export type OnDeviceTranscriptEvent = {
+  text: string;
+  utteranceId: number;
+  isFinal: boolean;
 };
 
 type PdfExportNativeModule = {
@@ -36,7 +46,7 @@ type PdfExportNativeModule = {
     timeoutMs: number,
   ): Promise<NativeUploadResponse>;
   startLiveAudioCapture?(): Promise<string>;
-  stopLiveAudioCapture?(): Promise<string>;
+  stopLiveAudioCapture?(): Promise<LiveAudioRecording>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 };
@@ -63,7 +73,7 @@ export const PdfExport = {
     }
     return mod.startLiveAudioCapture();
   },
-  stopLiveAudioCapture(): Promise<string> | null {
+  stopLiveAudioCapture(): Promise<LiveAudioRecording> | null {
     if (Platform.OS !== 'android') {
       return null;
     }
@@ -81,19 +91,40 @@ export const PdfExport = {
     }
     const mod = requireModule();
     const emitter = new NativeEventEmitter(mod);
-    const chunks = emitter.addListener('LiveAudioChunk', (event: unknown) => {
-      const chunk = event as { pcmBase64?: string; level?: number };
-      callback({ pcmBase64: chunk.pcmBase64, level: chunk.level });
+    const levels = emitter.addListener('LiveAudioLevel', (event: unknown) => {
+      callback({ level: (event as { level?: number }).level });
     });
     const errors = emitter.addListener('LiveAudioError', (event: unknown) =>
       callback({ error: (event as { message?: string }).message }),
     );
     return {
       remove: () => {
-        chunks.remove();
+        levels.remove();
         errors.remove();
       },
     };
+  },
+  addOnDeviceTranscriptListener(
+    callback: (event: OnDeviceTranscriptEvent) => void,
+  ): { remove: () => void } | null {
+    if (Platform.OS !== 'android') {
+      return null;
+    }
+    const mod = requireModule();
+    const emitter = new NativeEventEmitter(mod);
+    const subscription = emitter.addListener('OnDeviceTranscript', (event: unknown) => {
+      const transcript = event as {
+        text?: string;
+        utteranceId?: number;
+        isFinal?: boolean;
+      };
+      callback({
+        text: transcript.text ?? '',
+        utteranceId: transcript.utteranceId ?? 0,
+        isFinal: transcript.isFinal ?? false,
+      });
+    });
+    return { remove: () => subscription.remove() };
   },
   exportToDownloads(jsonString: string, fileNamePrefix: string): Promise<PdfExportOutput> {
     return requireModule().exportToDownloads(jsonString, fileNamePrefix);

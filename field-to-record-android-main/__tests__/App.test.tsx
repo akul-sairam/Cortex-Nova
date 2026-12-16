@@ -54,7 +54,7 @@ jest.mock('react-native-safe-area-context', () => {
 });
 
 import App from '../App';
-import { checkBackend, transcribeAudio } from '../src/api';
+import { checkBackend, extractNote, transcribeAudio } from '../src/api';
 import { connectLiveTranscription } from '../src/liveTranscription';
 import { NativeModules } from 'react-native';
 import {
@@ -198,6 +198,19 @@ test('checkBackend probes local endpoints concurrently and caches responsive URL
   const health = await checkBackend();
   expect(health?.status).toBe('ok');
   expect(mockStore['edge-server-url-v1']).toBe('http://127.0.0.1:8000');
+});
+
+test('extractNote creates an explicitly unsealed transcript draft when offline', async () => {
+  (globalThis as { fetch?: unknown }).fetch = jest.fn().mockRejectedValue(
+    new Error('Network request failed'),
+  );
+
+  const note = await extractNote('Administered medication; review dose and route.');
+
+  expect(note.auditHash).toBe('UNSEALED-OFFLINE');
+  expect(note.entry).toEqual([]);
+  expect(note.transcript).toBe('Administered medication; review dose and route.');
+  expect(note.warnings?.[0]).toContain('No clinical events were inferred');
 });
 
 test('transcribeAudio uses native PdfExportModule multipart upload when present', async () => {

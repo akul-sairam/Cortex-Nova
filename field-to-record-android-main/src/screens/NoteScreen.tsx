@@ -60,7 +60,7 @@ export default function NoteScreen({ navigation, route }: Props) {
           id: n.encounterId || `ENC-${Date.now()}`,
           title: summarize(n),
           time: n.timestamp || new Date().toISOString(),
-          status: 'verified',
+          status: n.auditHash === 'UNSEALED-OFFLINE' ? 'pending' : 'verified',
           transcript: n.transcript || transcript,
           note: n,
         });

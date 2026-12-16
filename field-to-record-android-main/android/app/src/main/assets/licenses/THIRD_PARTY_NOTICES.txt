@@ -1,0 +1,14 @@
+Offline English speech recognition uses:
+
+Vosk Android library 0.3.75
+Copyright Alpha Cephei Inc.
+https://github.com/alphacep/vosk-api
+Licensed under Apache License 2.0. See APACHE-2.0.txt.
+
+Vosk model: vosk-model-small-en-us-0.15
+Copyright Alpha Cephei Inc.
+https://alphacephei.com/vosk/models
+Licensed under Apache License 2.0. See APACHE-2.0.txt.
+
+The model archive is bundled at:
+../vosk-model-small-en-us-0.15.zip

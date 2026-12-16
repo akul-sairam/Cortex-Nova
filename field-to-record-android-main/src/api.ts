@@ -237,32 +237,57 @@ export async function transcribeAudio(audioPath: string): Promise<TranscribeResu
 
 export async function extractNote(transcript: string): Promise<ClinicalNote> {
   const profile = await loadProfile();
-  const res = await fetchWithFailover(
-    '/api/extract',
-    () => ({
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        transcript,
-        unit: profile.unitCallSign,
-        clinician: profile.clinicianName,
-      }),
-    }),
-    30000,
-  );
-  if (!res.ok) {
-    let detail = `Extraction failed (${res.status})`;
-    try {
-      const errBody = await res.json();
-      if (errBody?.detail) {
-        detail = String(errBody.detail);
-      }
-    } catch {
-      // Keep status message
-    }
-    throw new Error(detail);
+  const offlineNote: ClinicalNote = {
+    resourceType: 'Bundle',
+    encounterId: `DRAFT-${Date.now()}`,
+    timestamp: new Date().toISOString(),
+    unit: profile.unitCallSign,
+    clinician: profile.clinicianName,
+    title: 'Offline transcript — review required',
+    transcript,
+    auditHash: 'UNSEALED-OFFLINE',
+    entry: [],
+    observations: [],
+    vitals: [],
+    alerts: [],
+    historicalContext: [],
+    warnings: [
+      'OFFLINE TRANSCRIPT ONLY: No clinical events were inferred. Review the source dictation and enter all medications, procedures, observations, and vital signs before clinical use.',
+    ],
+  };
+  if (!(await checkBackend())) {
+    return offlineNote;
   }
-  return (await res.json()) as ClinicalNote;
+  try {
+    const res = await fetchWithFailover(
+      '/api/extract',
+      () => ({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          transcript,
+          unit: profile.unitCallSign,
+          clinician: profile.clinicianName,
+        }),
+      }),
+      30000,
+    );
+    if (!res.ok) {
+      let detail = `Extraction failed (${res.status})`;
+      try {
+        const errBody = await res.json();
+        if (errBody?.detail) {
+          detail = String(errBody.detail);
+        }
+      } catch {
+        // Keep status message
+      }
+      throw new Error(detail);
+    }
+    return (await res.json()) as ClinicalNote;
+  } catch {
+    return offlineNote;
+  }
 }
 
 export async function getHistory(): Promise<{

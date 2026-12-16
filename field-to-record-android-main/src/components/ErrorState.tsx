@@ -1,5 +1,5 @@
 import React from 'react';
-import { Text, StyleSheet } from 'react-native';
+import { Platform, Text, StyleSheet } from 'react-native';
 import Card from './Card';
 import Button from './Button';
 import StatusBadge from './StatusBadge';
@@ -11,9 +11,13 @@ export default function ErrorState({ message, onRetry }: Props) {
   return (
     <Card style={{ borderColor: colors.danger }}>
       <StatusBadge label="Problem" tone="danger" />
-      <Text style={styles.title}>Something went wrong</Text>
+      <Text style={styles.title}>Transcription failed</Text>
       <Text style={styles.body}>{message}</Text>
-      <Text style={styles.hint}>Check that the backend device is connected, then try again.</Text>
+      <Text style={styles.hint}>
+        {Platform.OS === 'android'
+          ? 'Android transcription runs on this phone and does not need a server. Try again; if it keeps failing, check microphone permission and available storage.'
+          : 'Check that the speech backend is running and reachable, then try again.'}
+      </Text>
       <Button title="Try again" onPress={onRetry} />
     </Card>
   );

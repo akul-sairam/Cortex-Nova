@@ -1,8 +1,8 @@
 # Field to Record: Android App
 
-React Native (TypeScript) Android app for the offline clinical note generator.
-The paramedic records a voice note, the app turns it into a transcript and a
-structured clinical note, and then produces a PDF handover document.
+React Native (TypeScript) Android app for offline field dictation. The app
+records a voice note, transcribes it on-device using its bundled English Vosk
+model, and can produce a PDF handover document without a laptop or network.
 
 ## Current status
 
@@ -13,11 +13,14 @@ structured clinical note, and then produces a PDF handover document.
 | Playback of the recording | Done |
 | History saved on the phone | Done |
 | Error and "try again" screens | Done |
-| Speech-to-text, note extraction, PDF, audit check | **Not connected yet** (runs on sample data) |
+| On-device English speech-to-text, audio playback, PDF export | Available offline |
+| Structured clinical extraction and audit ledger | Optional edge backend; offline mode saves an unsealed transcript-only draft |
 
-The app starts in **sample mode** (`USE_MOCK = true` in `src/api.ts`), so the
-transcript, note and PDF screens show fixed example data. Only the audio
-recording is real.
+Speech recognition uses the bundled Vosk small English model and does not
+require an account, laptop, internet connection, or speech server. The first
+recording unpacks the model into private app storage. When the edge backend is
+unavailable, the app preserves the transcript as an unsealed draft and clearly
+warns that no clinical events were inferred.
 
 ## Requirements
 
@@ -71,45 +74,21 @@ In the emulator side toolbar click `...` > Microphone > turn on
 **Enable Host Microphone Access**. On a real phone, allow the microphone
 when the app asks.
 
-## Connect to the backend (when it is ready)
+## Optional edge backend
 
-All backend calls are in one file: `src/api.ts`.
-
-```ts
-export const USE_MOCK = true;                    // true = sample data, false = real backend
-export const BASE_URL = 'http://localhost:8000'; // backend address
-```
-
-1. Set `USE_MOCK = false`.
-2. Set `BASE_URL` to the backend address.
-3. If the backend runs on a laptop and the phone is connected by USB:
-
-```bash
-adb reverse tcp:8000 tcp:8000
-```
-
-The app then reaches the laptop at `http://localhost:8000`.
-
-Endpoints used (the two marked "placeholder" must be updated to match the
-real backend):
-
-| Purpose | Endpoint |
-| --- | --- |
-| Audio to transcript | `POST /api/transcribe` (placeholder) |
-| Transcript to structured note | `POST /api/extract` (placeholder) |
-| Generate PDF | `POST /api/generate-pdf` |
-| Download PDF with audit check | `GET /api/download-pdf/{encounter_id}` |
-
-Android blocks plain `http://` by default, so cleartext traffic must be allowed
-in `android/app/src/main/AndroidManifest.xml` before connecting to a local
-backend (not added yet).
+The app works offline for recording, English speech transcription, review,
+transcript-only drafts, and PDF export. To enable server-based structured
+clinical extraction and ledger verification, start the repository backend
+with `.\start_backend.ps1` and configure its URL under **Profile → Edge
+Server**. A physical phone and computer must be on the same Wi-Fi; use the
+computer's LAN IPv4 address, not `127.0.0.1` or `10.0.2.2`.
 
 ## Project structure
 
 ```
 App.tsx                     Navigation (screens and header)
 src/
-  api.ts                    All backend calls and the USE_MOCK switch
+  api.ts                    Backend calls and offline transcript-note fallback
   storage.ts                Saves note history on the phone
   theme.ts                  Colors, spacing, font sizes
   types.ts                  Navigation types
@@ -133,9 +112,8 @@ git push
 
 ## Known limitations
 
-- The recorder saves **.mp4 (AAC)**, not WAV. Confirm that the speech model accepts it.
-- The PDF screen is not connected to the PDF service yet.
-- The History status shows "Sample" until the audit check is connected.
+- The bundled speech model is English (US); recognition quality may vary with accent, noise, and clinical terminology.
+- Structured clinical extraction and audit sealing require the optional edge backend. Offline notes are transcript-only and explicitly marked unsealed for manual review.
 
 ## Troubleshooting
 
