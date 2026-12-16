@@ -191,8 +191,22 @@ class PdfExportModule(
     }
 
     private fun emitLiveAudioChunk(pcm: ByteArray) {
+        var sumSquares = 0.0
+        var sampleCount = 0
+        var index = 0
+        while (index + 1 < pcm.size) {
+            val unsignedSample = (pcm[index].toInt() and 0xFF) or
+                ((pcm[index + 1].toInt() and 0xFF) shl 8)
+            val sample = if (unsignedSample >= 0x8000) unsignedSample - 0x10000 else unsignedSample
+            sumSquares += sample.toDouble() * sample
+            sampleCount++
+            index += 2
+        }
+        val level = if (sampleCount == 0) 0.0 else
+            kotlin.math.sqrt(sumSquares / sampleCount) / 32768.0
         val payload = Arguments.createMap().apply {
             putString("pcmBase64", Base64.encodeToString(pcm, Base64.NO_WRAP))
+            putDouble("level", level.coerceIn(0.0, 1.0))
         }
         emitDeviceEvent("LiveAudioChunk", payload)
     }

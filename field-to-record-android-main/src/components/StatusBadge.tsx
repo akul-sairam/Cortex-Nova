@@ -22,8 +22,11 @@ const styles = StyleSheet.create({
   badge: {
     alignSelf: 'flex-start',
     paddingVertical: spacing.xs,
-    paddingHorizontal: spacing.sm,
+    paddingHorizontal: spacing.md,
     borderRadius: radius.round,
+    minHeight: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  text: { fontSize: font.small, fontWeight: '600' },
+  text: { fontSize: font.small, fontWeight: '800', letterSpacing: 0.2 },
 });

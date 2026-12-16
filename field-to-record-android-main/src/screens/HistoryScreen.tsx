@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   View,
   Text,
@@ -66,12 +67,16 @@ const HistoryRowCard = memo(function HistoryRowCardInner({
           <>
             <TouchableOpacity
               style={styles.cardBtn}
-              onPress={() => onOpenNoteCard(item)}>
+              onPress={() => onOpenNoteCard(item)}
+              accessibilityRole="button"
+              accessibilityLabel={`Open note ${item.id}`}>
               <Text style={styles.cardBtnText}>Open Note</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.cardBtn, styles.cardBtnPrimary]}
-              onPress={() => onOpenPdfCard(item)}>
+              onPress={() => onOpenPdfCard(item)}
+              accessibilityRole="button"
+              accessibilityLabel={`Export PDF for ${item.id}`}>
               <Text style={styles.cardBtnPrimaryText}>Export PDF</Text>
             </TouchableOpacity>
           </>
@@ -100,8 +105,10 @@ export default function HistoryScreen({
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [verification, setVerification] = useState<LedgerVerifyResult | null>(null);
+  const [filter, setFilter] = useState<'all' | 'sealed' | 'drafts'>('all');
 
   useEffect(() => {
     const id = setTimeout(() => setDebouncedQuery(query), 150);
@@ -110,10 +117,13 @@ export default function HistoryScreen({
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await getHistory();
       setItems(res.items);
       setVerification(res.verification);
+    } catch (e: unknown) {
+      setLoadError(e instanceof Error ? e.message : 'Could not load saved records.');
     } finally {
       setLoading(false);
     }
@@ -177,16 +187,19 @@ export default function HistoryScreen({
 
   const filtered = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
-    if (!q) {
-      return items;
-    }
-    return items.filter(
-      item =>
+    return items.filter(item => {
+      const matchesStatus =
+        filter === 'all' ||
+        (filter === 'sealed' && item.status === 'verified') ||
+        (filter === 'drafts' && item.status === 'pending');
+      const matchesQuery =
+        !q ||
         item.id.toLowerCase().includes(q) ||
         item.title.toLowerCase().includes(q) ||
-        (item.transcript || '').toLowerCase().includes(q),
-    );
-  }, [debouncedQuery, items]);
+        (item.transcript || '').toLowerCase().includes(q);
+      return matchesStatus && matchesQuery;
+    });
+  }, [debouncedQuery, filter, items]);
 
   const renderHistoryItem = useCallback(
     ({ item }: { item: HistoryItem }) => (
@@ -203,6 +216,10 @@ export default function HistoryScreen({
 
   return (
     <View style={styles.container}>
+      <View style={styles.heading}>
+        <Text style={styles.screenTitle}>HISTORY</Text>
+        <Text style={styles.headingHint}>Saved encounters and offline drafts</Text>
+      </View>
       <View style={styles.searchBarRow}>
         <TextInput
           style={styles.searchInput}
@@ -210,15 +227,45 @@ export default function HistoryScreen({
           onChangeText={setQuery}
           placeholder="Search ID, medication, or dictation..."
           placeholderTextColor={colors.textMuted}
+          accessibilityLabel="Search history"
         />
         {query.length > 0 ? (
-          <TouchableOpacity style={styles.clearBtn} onPress={() => setQuery('')}>
-            <Text style={styles.clearText}>Clear</Text>
+          <TouchableOpacity
+            style={styles.clearBtn}
+            onPress={() => setQuery('')}
+            accessibilityRole="button"
+            accessibilityLabel="Clear search">
+            <Text style={styles.clearText}>CLEAR</Text>
           </TouchableOpacity>
         ) : null}
-        <TouchableOpacity style={styles.refreshBtn} onPress={load}>
-          <Text style={styles.refreshText}>Refresh</Text>
+        <TouchableOpacity
+          style={styles.refreshBtn}
+          onPress={load}
+          accessibilityRole="button"
+          accessibilityLabel="Refresh history">
+          <Text style={styles.refreshText}>REFRESH</Text>
         </TouchableOpacity>
+      </View>
+      <View style={styles.filters}>
+        {([
+          ['all', `ALL  ·  ${items.length}`],
+          ['sealed', `SEALED  ·  ${items.filter(item => item.status === 'verified').length}`],
+          ['drafts', `DRAFTS  ·  ${items.filter(item => item.status === 'pending').length}`],
+        ] as const).map(([key, label]) => {
+          const selected = filter === key;
+          return (
+            <TouchableOpacity
+              key={key}
+              style={[styles.filterChip, selected && styles.filterChipSelected]}
+              onPress={() => setFilter(key)}
+              activeOpacity={0.78}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              accessibilityLabel={label}>
+              <Text style={[styles.filterText, selected && styles.filterTextSelected]}>{label}</Text>
+            </TouchableOpacity>
+          );
+        })}
       </View>
 
       <FlatList
@@ -231,21 +278,39 @@ export default function HistoryScreen({
         windowSize={5}
         removeClippedSubviews
         ListHeaderComponent={
-          verification && !verification.valid ? (
-            <Card style={{ borderColor: colors.danger, backgroundColor: colors.dangerBg }}>
-              <StatusBadge label="Ledger Integrity Alert" tone="danger" />
-              <Text style={styles.tamperText}>
-                {verification.reason || 'Audit chain mismatch detected in edge ledger.'}
-              </Text>
-            </Card>
-          ) : undefined
+          <View>
+            {loadError ? (
+              <Card style={{ borderColor: colors.danger }}>
+                <StatusBadge label="HISTORY UNAVAILABLE" tone="danger" />
+                <Text style={styles.tamperText}>{loadError}</Text>
+                <TouchableOpacity style={styles.retryButton} onPress={load} accessibilityRole="button">
+                  <Text style={styles.refreshText}>TRY AGAIN</Text>
+                </TouchableOpacity>
+              </Card>
+            ) : null}
+            {verification && !verification.valid ? (
+              <Card style={{ borderColor: colors.danger, backgroundColor: colors.dangerBg }}>
+                <StatusBadge label="LEDGER INTEGRITY ALERT" tone="danger" />
+                <Text style={styles.tamperText}>
+                  {verification.reason || 'Audit chain mismatch detected in edge ledger.'}
+                </Text>
+              </Card>
+            ) : null}
+          </View>
         }
         ListEmptyComponent={
-          <Text style={styles.empty}>
-            {loading
-              ? 'Loading records...'
-              : 'No records yet. Use REC (MIC or TEXT) to create one.'}
-          </Text>
+          <View style={styles.emptyState}>
+            {loading ? <ActivityIndicator color={colors.primary} size="large" /> : null}
+            <Text style={styles.empty}>
+              {loading
+                ? 'Loading records…'
+                : loadError
+                  ? 'Try refreshing when your connection is available.'
+                  : query || filter !== 'all'
+                    ? 'No records match this search or filter.'
+                    : 'No records yet. Start a dictation from Record.'}
+            </Text>
+          </View>
         }
         renderItem={renderHistoryItem}
       />
@@ -255,11 +320,14 @@ export default function HistoryScreen({
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
+  heading: { paddingHorizontal: spacing.md, paddingTop: spacing.md },
+  screenTitle: { fontSize: font.heading, lineHeight: 34, fontWeight: '900', color: colors.text },
+  headingHint: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs },
   searchBarRow: {
     flexDirection: 'row',
     gap: spacing.sm,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm,
     paddingBottom: spacing.sm,
   },
   searchInput: {
@@ -269,7 +337,8 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: radius.sm,
     paddingHorizontal: spacing.md,
-    paddingVertical: 10,
+    minHeight: 52,
+    paddingVertical: spacing.sm,
     fontSize: font.small,
     color: colors.text,
   },
@@ -279,7 +348,7 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: radius.sm,
     paddingHorizontal: spacing.md,
-    minHeight: 48,
+    minHeight: 52,
     justifyContent: 'center',
   },
   clearBtn: {
@@ -288,24 +357,31 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: radius.sm,
     paddingHorizontal: spacing.sm,
-    minHeight: 48,
+    minHeight: 52,
     justifyContent: 'center',
   },
-  clearText: { fontSize: font.small, fontWeight: '600', color: colors.textMuted },
-  tamperText: { fontSize: font.small, fontWeight: '700', color: colors.danger, marginTop: spacing.xs },
-  refreshText: { fontSize: font.small, fontWeight: '700', color: colors.primary },
+  clearText: { fontSize: 12, fontWeight: '800', color: colors.textMuted },
+  tamperText: { fontSize: font.body, fontWeight: '700', color: colors.danger, marginTop: spacing.sm },
+  refreshText: { fontSize: 12, fontWeight: '900', color: colors.primary },
+  filters: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.md, paddingBottom: spacing.sm },
+  filterChip: { flex: 1, minHeight: 44, paddingHorizontal: spacing.xs, borderRadius: radius.round, borderWidth: 1.5, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
+  filterChipSelected: { borderColor: colors.primary, backgroundColor: colors.surfaceRaised },
+  filterText: { fontSize: 11, fontWeight: '800', color: colors.textMuted, textAlign: 'center' },
+  filterTextSelected: { color: colors.primary },
+  retryButton: { minHeight: 48, justifyContent: 'center', marginTop: spacing.xs },
   list: { flex: 1 },
-  content: { padding: spacing.lg, paddingTop: spacing.sm },
+  content: { padding: spacing.md, paddingTop: spacing.sm, paddingBottom: spacing.xl },
   rowHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   idText: { fontSize: 12, fontFamily: 'monospace', color: colors.textMuted },
-  title: { fontSize: font.title, fontWeight: '700', color: colors.text, marginTop: spacing.sm },
+  title: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text, marginTop: spacing.sm },
   time: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs },
   snippet: { fontSize: font.small, color: colors.text, marginTop: spacing.sm, lineHeight: 19 },
-  empty: { textAlign: 'center', color: colors.textMuted, marginTop: spacing.xl, fontSize: font.body },
+  emptyState: { alignItems: 'center', gap: spacing.md, marginTop: spacing.xl, padding: spacing.md },
+  empty: { textAlign: 'center', color: colors.textMuted, fontSize: font.body, lineHeight: 24 },
   actionsRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
   cardBtn: {
     flex: 1,
-    minHeight: 46,
+    minHeight: 52,
     paddingVertical: 10,
     borderRadius: radius.sm,
     borderWidth: 1,
@@ -315,5 +391,5 @@ const styles = StyleSheet.create({
   },
   cardBtnPrimary: { backgroundColor: colors.primary },
   cardBtnText: { color: colors.primary, fontWeight: '700', fontSize: font.small },
-  cardBtnPrimaryText: { color: '#FFFFFF', fontWeight: '700', fontSize: font.small },
+  cardBtnPrimaryText: { color: '#FFFFFF', fontWeight: '800', fontSize: font.small },
 });

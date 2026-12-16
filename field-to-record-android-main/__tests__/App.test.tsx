@@ -94,11 +94,12 @@ test('renders main 3-tab layout cleanly', async () => {
     tree = ReactTestRenderer.create(<App />);
   });
   const serialized = JSON.stringify(tree?.toJSON());
-  expect(serialized).toContain('REC');
-  expect(serialized).toContain('VIEW REC');
+  expect(serialized).toContain('RECORD');
+  expect(serialized).toContain('HISTORY');
   expect(serialized).toContain('PROFILE');
-  expect(serialized).toContain('MIC');
-  expect(serialized).toContain('TEXT');
+  expect(serialized).toContain('TAP TO RECORD');
+  expect(serialized).toContain('TYPED NOTES');
+  expect(serialized).toContain('EXTRACT JSON');
   await ReactTestRenderer.act(async () => {
     tree?.unmount();
   });

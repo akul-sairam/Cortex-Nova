@@ -1,37 +1,82 @@
 import React from 'react';
-import { TouchableOpacity, Text, StyleSheet } from 'react-native';
+import {
+  ActivityIndicator,
+  TouchableOpacity,
+  Text,
+  StyleSheet,
+} from 'react-native';
 import { colors, radius, spacing, font } from '../theme';
 
 type Props = {
   title: string;
   onPress: () => void;
-  variant?: 'primary' | 'danger' | 'outline';
+  variant?: 'primary' | 'danger' | 'emergency' | 'secondary' | 'outline';
   disabled?: boolean;
+  loading?: boolean;
+  compact?: boolean;
+  accessibilityLabel?: string;
+  testID?: string;
 };
 
-export default function Button({ title, onPress, variant = 'primary', disabled }: Props) {
+export default function Button({
+  title,
+  onPress,
+  variant = 'primary',
+  disabled,
+  loading = false,
+  compact = false,
+  accessibilityLabel,
+  testID,
+}: Props) {
+  const isDisabled = disabled || loading;
+  const textStyle =
+    variant === 'outline' || variant === 'secondary'
+      ? styles.secondaryText
+      : styles.text;
+  const labelStyle = compact ? styles.compactText : null;
   return (
     <TouchableOpacity
-      style={[styles.base, styles[variant], disabled && styles.disabled]}
+      style={[styles.base, compact && styles.compact, styles[variant], isDisabled && styles.disabled]}
       onPress={onPress}
-      disabled={disabled}
-      activeOpacity={0.8}>
-      <Text style={[styles.text, variant === 'outline' && styles.outlineText]}>{title}</Text>
+      disabled={isDisabled}
+      activeOpacity={0.78}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel || title}
+      testID={testID}>
+      {loading ? (
+        <ActivityIndicator color={variant === 'outline' || variant === 'secondary' ? colors.primary : '#FFFFFF'} />
+      ) : (
+        <Text style={[textStyle, labelStyle]}>{title}</Text>
+      )}
     </TouchableOpacity>
   );
 }
 
 const styles = StyleSheet.create({
   base: {
-    paddingVertical: spacing.md,
+    minHeight: 56,
+    paddingVertical: spacing.sm,
     paddingHorizontal: spacing.lg,
     borderRadius: radius.md,
     alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
   },
-  primary: { backgroundColor: colors.primary },
-  danger: { backgroundColor: colors.danger },
-  outline: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.primary },
-  disabled: { opacity: 0.5 },
-  text: { color: '#fff', fontSize: font.body, fontWeight: '600' },
-  outlineText: { color: colors.primary },
+  compact: { paddingHorizontal: spacing.sm },
+  compactText: { fontSize: font.small, lineHeight: 18 },
+  primary: { backgroundColor: colors.primary, borderColor: colors.primary },
+  danger: { backgroundColor: colors.danger, borderColor: colors.danger },
+  emergency: { backgroundColor: '#B42332', borderColor: '#FF6571', borderWidth: 2 },
+  secondary: { backgroundColor: colors.surfaceRaised, borderColor: colors.border },
+  outline: { backgroundColor: 'transparent', borderColor: colors.border },
+  disabled: { opacity: 0.55 },
+  text: {
+    color: '#FFFFFF',
+    fontSize: font.body,
+    lineHeight: 22,
+    fontWeight: '800',
+    textAlign: 'center',
+    letterSpacing: 0.35,
+  },
+  secondaryText: { color: colors.text },
 });

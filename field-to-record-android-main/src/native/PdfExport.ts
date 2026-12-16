@@ -16,6 +16,7 @@ export type NativeUploadResponse = {
 
 export type LiveAudioEvent = {
   pcmBase64?: string;
+  level?: number;
   error?: string;
 };
 
@@ -80,9 +81,10 @@ export const PdfExport = {
     }
     const mod = requireModule();
     const emitter = new NativeEventEmitter(mod);
-    const chunks = emitter.addListener('LiveAudioChunk', (event: unknown) =>
-      callback({ pcmBase64: (event as { pcmBase64?: string }).pcmBase64 }),
-    );
+    const chunks = emitter.addListener('LiveAudioChunk', (event: unknown) => {
+      const chunk = event as { pcmBase64?: string; level?: number };
+      callback({ pcmBase64: chunk.pcmBase64, level: chunk.level });
+    });
     const errors = emitter.addListener('LiveAudioError', (event: unknown) =>
       callback({ error: (event as { message?: string }).message }),
     );

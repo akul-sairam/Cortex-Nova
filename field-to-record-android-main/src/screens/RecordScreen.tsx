@@ -20,6 +20,9 @@ import {
 } from '../liveTranscription';
 import { PdfExport } from '../native/PdfExport';
 import { saveHistoryItem } from '../storage';
+import Button from '../components/Button';
+import Card from '../components/Card';
+import StatusBadge from '../components/StatusBadge';
 import { colors, spacing, font, radius } from '../theme';
 
 type Props = {
@@ -37,6 +40,9 @@ const formatTime = (total: number) => {
   const s = (total % 60).toString().padStart(2, '0');
   return `${m}:${s}`;
 };
+
+const meteringToLevel = (metering?: number) =>
+  metering === undefined ? 0 : Math.max(0, Math.min(1, (metering + 60) / 60));
 
 const requestMic = async (): Promise<'granted' | 'denied' | 'blocked'> => {
   if (Platform.OS !== 'android') {
@@ -75,16 +81,15 @@ export default function RecordScreen({
   const [recording, setRecording] = useState(false);
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
-  const [textOpen, setTextOpen] = useState(false);
   const [typedText, setTypedText] = useState('');
   const [liveTranscript, setLiveTranscript] = useState('');
   const [liveStatus, setLiveStatus] = useState('');
+  const [audioLevel, setAudioLevel] = useState(0);
   const recordingRef = useRef(false);
   const nativeRecordingRef = useRef(false);
   const liveSessionRef = useRef<LiveTranscriptionSession | null>(null);
   const liveSubscriptionRef = useRef<{ remove: () => void } | null>(null);
   const transcriptSegmentsRef = useRef(new Map<number, string>());
-  const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
 
   useEffect(() => {
     recordingRef.current = recording;
@@ -97,6 +102,7 @@ export default function RecordScreen({
           PdfExport.stopLiveAudioCapture()?.catch(() => {});
         } else {
           Sound.stopRecorder().catch(() => {});
+          Sound.removeRecordBackListener();
         }
         recordingRef.current = false;
       }
@@ -121,8 +127,20 @@ export default function RecordScreen({
     return () => clearInterval(id);
   }, [recording]);
 
+  const startFallbackRecording = async () => {
+    Sound.addRecordBackListener(event => {
+      setAudioLevel(meteringToLevel(event.currentMetering));
+    });
+    await Sound.startRecorder(
+      undefined,
+      { AudioSamplingRate: 16000, AudioChannels: 1 },
+      true,
+    );
+  };
+
   const start = async () => {
     setBusy(true);
+    setAudioLevel(0);
     try {
       const micState = await requestMic();
       if (micState === 'blocked') {
@@ -170,6 +188,7 @@ export default function RecordScreen({
                 `Live transcription stopped (${event.error}). Recording continues; transcription will run after you stop.`,
               );
             } else if (event.pcmBase64) {
+              setAudioLevel(event.level ?? 0);
               session?.sendPcmBase64(event.pcmBase64);
             }
           });
@@ -188,24 +207,26 @@ export default function RecordScreen({
           setLiveStatus(
             'Live transcription unavailable. The recording will be transcribed after you stop.',
           );
-          await Sound.startRecorder(undefined, {
-            AudioSamplingRate: 16000,
-            AudioChannels: 1,
-          });
+          await startFallbackRecording();
         }
       } else {
-        await Sound.startRecorder(undefined, {
-          AudioSamplingRate: 16000,
-          AudioChannels: 1,
-        });
+        await startFallbackRecording();
       }
       setSeconds(0);
       setRecording(true);
     } catch (e) {
+      Sound.removeRecordBackListener();
       Alert.alert('Could not start recording', String(e));
     } finally {
       setBusy(false);
     }
+  };
+
+  const clearLiveSession = () => {
+    liveSessionRef.current?.cancel();
+    liveSessionRef.current = null;
+    liveSubscriptionRef.current?.remove();
+    liveSubscriptionRef.current = null;
   };
 
   const stop = async () => {
@@ -216,8 +237,10 @@ export default function RecordScreen({
             Promise.reject(new Error('Could not stop audio capture')))
         : await Sound.stopRecorder();
       nativeRecordingRef.current = false;
+      Sound.removeRecordBackListener();
       setRecording(false);
       setSeconds(0);
+      setAudioLevel(0);
       let streamedTranscript: string | undefined;
       const liveSession = liveSessionRef.current;
       liveSessionRef.current = null;
@@ -234,12 +257,37 @@ export default function RecordScreen({
       onAudioRecorded(path, streamedTranscript);
     } catch (e) {
       nativeRecordingRef.current = false;
-      liveSessionRef.current?.cancel();
-      liveSessionRef.current = null;
-      liveSubscriptionRef.current?.remove();
-      liveSubscriptionRef.current = null;
+      clearLiveSession();
+      Sound.removeRecordBackListener();
       setRecording(false);
       Alert.alert('Could not stop recording', String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancel = async () => {
+    setBusy(true);
+    try {
+      const path = nativeRecordingRef.current
+        ? await (PdfExport.stopLiveAudioCapture() ??
+            Promise.reject(new Error('Could not stop audio capture')))
+        : await Sound.stopRecorder();
+      nativeRecordingRef.current = false;
+      Sound.removeRecordBackListener();
+      clearLiveSession();
+      await PdfExport.deleteLocalFile(path);
+      setRecording(false);
+      setSeconds(0);
+      setAudioLevel(0);
+      setLiveTranscript('');
+      setLiveStatus('Recording canceled. Ready for the next dictation.');
+    } catch (e) {
+      nativeRecordingRef.current = false;
+      clearLiveSession();
+      Sound.removeRecordBackListener();
+      setRecording(false);
+      Alert.alert('Could not cancel recording', String(e));
     } finally {
       setBusy(false);
     }
@@ -262,7 +310,6 @@ export default function RecordScreen({
       Alert.alert('Empty text', 'Enter clinical dictation text first.');
       return;
     }
-    setTextOpen(false);
     onSubmitText(cleaned);
   };
 
@@ -281,9 +328,8 @@ export default function RecordScreen({
         transcript: cleaned,
       });
       setTypedText('');
-      setTextOpen(false);
       onPendingUpdated();
-      Alert.alert('Saved locally', 'Draft saved offline. Open VIEW REC or PROFILE to sync later.');
+      Alert.alert('Saved locally', 'Draft saved offline. Open History or Profile to sync later.');
     } catch (e) {
       Alert.alert('Save failed', String(e));
     }
@@ -294,272 +340,185 @@ export default function RecordScreen({
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <ScrollView
-        ref={scrollRef}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled">
-        <View style={styles.micStage}>
+        <View style={styles.heading}>
+          <Text style={styles.title}>FIELD DICTATION</Text>
+          <Text style={styles.subtitle}>Speak naturally. Review the transcript before handover.</Text>
+        </View>
+
+        <Card style={recording ? styles.recordCardActive : styles.recordCard}>
           <TouchableOpacity
             style={[
-              styles.micBox,
-              recording && styles.micBoxActive,
-              busy && styles.micBoxBusy,
+              styles.recordButton,
+              recording ? styles.recordButtonActive : undefined,
+              busy ? styles.busy : undefined,
             ]}
             onPress={toggleRecording}
             disabled={busy}
-            activeOpacity={0.8}>
-            <Text style={[styles.micTimer, recording && styles.micTextActive]}>
-              {formatTime(seconds)}
+            activeOpacity={0.82}
+            accessibilityRole="button"
+            accessibilityLabel={recording ? 'Stop and transcribe recording' : 'Start recording'}
+            accessibilityState={{ disabled: busy }}
+            testID="record-toggle">
+            <View style={[styles.recordDot, recording && styles.recordDotActive]} />
+            <Text style={[styles.recordTitle, recording && styles.recordTextActive]}>
+              {busy ? 'PLEASE WAIT' : recording ? 'STOP & TRANSCRIBE' : 'TAP TO RECORD'}
             </Text>
-            <Text style={[styles.micTitle, recording && styles.micTextActive]}>
-              {recording ? 'STOP MIC' : 'MIC'}
-            </Text>
-            <Text style={[styles.micSub, recording && styles.micSubActive]}>
-              {recording ? 'Recording in progress' : 'Tap to dictate'}
+            <Text style={[styles.recordHint, recording && styles.recordTextActive]}>
+              {recording ? 'Tap to finish this recording' : 'Microphone dictation'}
             </Text>
           </TouchableOpacity>
-          {liveStatus ? (
-            <Text style={styles.liveStatus}>{liveStatus}</Text>
+
+          <View style={styles.timerRow}>
+            <Text style={styles.timerLabel}>{recording ? 'RECORDING' : 'READY'}</Text>
+            <Text style={[styles.timer, recording && styles.timerActive]}>{formatTime(seconds)}</Text>
+          </View>
+          {recording ? (
+            <View
+              style={styles.meterTrack}
+              accessibilityLabel={`Audio level ${Math.round(audioLevel * 100)} percent`}
+              accessibilityRole="progressbar"
+              accessibilityValue={{ min: 0, max: 100, now: Math.round(audioLevel * 100) }}>
+              <View style={[styles.meterFill, { width: `${Math.max(3, audioLevel * 100)}%` }]} />
+            </View>
           ) : null}
-          {liveTranscript ? (
-            <Text
-              accessibilityLiveRegion="polite"
-              style={styles.liveTranscript}
-            >
-              {liveTranscript}
+          {recording ? (
+            <Button
+              title="CANCEL RECORDING"
+              variant="outline"
+              onPress={cancel}
+              disabled={busy}
+            />
+          ) : null}
+          {liveStatus ? (
+            <Text style={styles.liveStatus} accessibilityLiveRegion="polite">
+              {liveStatus}
             </Text>
           ) : null}
-        </View>
+        </Card>
 
-        <View style={styles.textDock}>
-          {textOpen ? (
-            <View style={styles.textEditorBox}>
-              <View style={styles.textHeaderRow}>
-                <Text style={styles.textSectionTitle}>TEXT DICTATION</Text>
-                <View style={styles.headerActions}>
-                  <TouchableOpacity
-                    onPress={() => setTypedText(SAMPLE_CLINICAL_NOTE)}
-                    style={styles.miniLinkBtn}>
-                    <Text style={styles.miniLinkText}>Sample</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => setTextOpen(false)}
-                    style={styles.miniLinkBtn}>
-                    <Text style={styles.miniLinkText}>Close</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
+        {recording && liveTranscript ? (
+          <Card style={styles.liveCard}>
+            <StatusBadge label="LIVE TRANSCRIPT" tone="success" />
+            <Text accessibilityLiveRegion="polite" style={styles.liveTranscript}>
+              {liveTranscript}
+            </Text>
+          </Card>
+        ) : null}
 
-              <TextInput
-                style={styles.input}
-                multiline
-                numberOfLines={4}
-                value={typedText}
-                onChangeText={setTypedText}
-                placeholder="Type drug, dose, route, time, procedures, or observations..."
-                placeholderTextColor={colors.textMuted}
-                textAlignVertical="top"
-              />
-
-              <View style={styles.textButtons}>
-                <TouchableOpacity
-                  style={[styles.actionBtn, styles.secondaryBtn]}
-                  onPress={handleSaveDraft}>
-                  <Text style={styles.secondaryBtnText}>Save Draft</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.actionBtn, styles.primaryBtn]}
-                  onPress={handleExtractText}>
-                  <Text style={styles.primaryBtnText}>Extract JSON</Text>
-                </TouchableOpacity>
-              </View>
+        <Card>
+          <View style={styles.sectionHeading}>
+            <View>
+              <Text style={styles.sectionTitle}>TYPED NOTES</Text>
+              <Text style={styles.sectionHint}>For text dictation or a quick correction</Text>
             </View>
-          ) : (
             <TouchableOpacity
-              style={styles.textTrigger}
-              onPress={() => {
-                setTextOpen(true);
-                setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
-              }}
-              activeOpacity={0.8}>
-              <Text style={styles.textTriggerLabel}>TEXT</Text>
-              <Text style={styles.textTriggerHint}>
-                Type or paste clinical text directly
-              </Text>
+              style={styles.sampleButton}
+              onPress={() => setTypedText(SAMPLE_CLINICAL_NOTE)}
+              accessibilityRole="button"
+              accessibilityLabel="Load sample note">
+              <Text style={styles.sampleText}>SAMPLE</Text>
             </TouchableOpacity>
-          )}
-        </View>
+          </View>
+          <TextInput
+            style={styles.input}
+            multiline
+            value={typedText}
+            onChangeText={setTypedText}
+            placeholder="Type or paste medication, dose, route, time, procedures, or observations..."
+            placeholderTextColor={colors.textMuted}
+            textAlignVertical="top"
+            accessibilityLabel="Typed clinical notes"
+          />
+          <View style={styles.textButtons}>
+            <Button
+              title="SAVE DRAFT"
+              variant="secondary"
+              onPress={handleSaveDraft}
+              disabled={!typedText.trim()}
+            />
+            <Button
+              title="EXTRACT JSON"
+              onPress={handleExtractText}
+              disabled={!typedText.trim()}
+            />
+          </View>
+        </Card>
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.background,
+  container: { flex: 1, backgroundColor: colors.background },
+  scrollContent: { padding: spacing.md, paddingBottom: spacing.xl },
+  heading: { marginBottom: spacing.md },
+  title: {
+    fontSize: font.heading,
+    lineHeight: 34,
+    fontWeight: '900',
+    color: colors.text,
+    letterSpacing: 0.3,
   },
-  scrollContent: {
-    flexGrow: 1,
-    justifyContent: 'space-between',
-    padding: spacing.lg,
-  },
-  micStage: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 280,
-  },
-  micBox: {
-    width: 220,
-    height: 220,
-    backgroundColor: colors.surface,
-    borderWidth: 2.5,
-    borderColor: colors.text,
+  subtitle: { fontSize: font.body, color: colors.textMuted, marginTop: spacing.xs, lineHeight: 23 },
+  recordCard: { borderWidth: 2, borderColor: colors.border },
+  recordCardActive: { borderWidth: 2, borderColor: colors.danger },
+  recordButton: {
+    minHeight: 116,
     borderRadius: radius.md,
+    borderWidth: 1.5,
+    borderColor: colors.primary,
+    backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
     padding: spacing.md,
   },
-  micBoxActive: {
-    backgroundColor: colors.danger,
-    borderColor: colors.danger,
+  recordButtonActive: { backgroundColor: colors.danger, borderColor: colors.danger },
+  busy: { opacity: 0.62 },
+  recordDot: { width: 14, height: 14, borderRadius: 7, backgroundColor: '#FFFFFF', marginBottom: spacing.xs },
+  recordDotActive: { backgroundColor: '#FFFFFF' },
+  recordTitle: { fontSize: 20, fontWeight: '900', color: '#FFFFFF', letterSpacing: 0.45, textAlign: 'center' },
+  recordHint: { fontSize: font.small, color: '#FFFFFF', marginTop: spacing.xs, textAlign: 'center' },
+  recordTextActive: { color: '#FFFFFF' },
+  timerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginVertical: spacing.md,
   },
-  micBoxBusy: {
-    opacity: 0.65,
-  },
-  micTimer: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: colors.textMuted,
-    fontVariant: ['tabular-nums'],
-    marginBottom: spacing.sm,
-  },
-  micTitle: {
-    fontSize: 32,
-    fontWeight: '800',
-    color: colors.text,
-    letterSpacing: 1,
-  },
-  micSub: {
-    fontSize: font.small,
-    color: colors.textMuted,
-    marginTop: spacing.xs,
-  },
-  micTextActive: {
-    color: '#FFFFFF',
-  },
-  micSubActive: {
-    color: '#FEE4E2',
-  },
-  liveStatus: {
-    fontSize: font.small,
-    color: colors.textMuted,
-    textAlign: 'center',
-    marginTop: spacing.md,
-  },
-  liveTranscript: {
-    width: '100%',
-    fontSize: font.body,
-    lineHeight: 24,
-    color: colors.text,
-    textAlign: 'center',
-    marginTop: spacing.md,
+  timerLabel: { fontSize: font.small, fontWeight: '800', color: colors.textMuted, letterSpacing: 0.6 },
+  timer: { fontSize: font.heading, fontWeight: '900', color: colors.text, fontVariant: ['tabular-nums'] },
+  timerActive: { color: colors.danger },
+  meterTrack: { height: 8, backgroundColor: colors.background, borderRadius: radius.round, overflow: 'hidden', marginBottom: spacing.md },
+  meterFill: { height: '100%', backgroundColor: colors.success, borderRadius: radius.round },
+  liveStatus: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.sm, lineHeight: 19 },
+  liveCard: { borderColor: colors.success },
+  liveTranscript: { color: colors.text, fontSize: font.body, lineHeight: 24, marginTop: spacing.sm },
+  sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.md },
+  sectionTitle: { color: colors.text, fontSize: font.title, fontWeight: '900' },
+  sectionHint: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.xs },
+  sampleButton: {
+    minHeight: 44,
+    minWidth: 88,
+    borderRadius: radius.sm,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
     paddingHorizontal: spacing.sm,
   },
-  textDock: {
-    marginTop: spacing.md,
-  },
-  textTrigger: {
-    backgroundColor: colors.surface,
-    borderWidth: 2,
-    borderColor: colors.text,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  textTriggerLabel: {
-    fontSize: font.body,
-    fontWeight: '800',
-    color: colors.text,
-    letterSpacing: 0.5,
-  },
-  textTriggerHint: {
-    fontSize: font.small,
-    color: colors.textMuted,
-  },
-  textEditorBox: {
-    backgroundColor: colors.surface,
-    borderWidth: 2,
-    borderColor: colors.text,
-    borderRadius: radius.md,
-    padding: spacing.md,
-  },
-  textHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: spacing.sm,
-  },
-  textSectionTitle: {
-    fontSize: font.small,
-    fontWeight: '800',
-    color: colors.text,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    gap: spacing.md,
-  },
-  miniLinkBtn: {
-    paddingVertical: 2,
-    paddingHorizontal: 4,
-  },
-  miniLinkText: {
-    fontSize: font.small,
-    fontWeight: '700',
-    color: colors.primary,
-  },
+  sampleText: { color: colors.primary, fontSize: font.small, fontWeight: '900', letterSpacing: 0.3 },
   input: {
-    minHeight: 96,
-    borderWidth: 1,
+    minHeight: 132,
+    borderWidth: 1.5,
     borderColor: colors.border,
     borderRadius: radius.sm,
-    padding: spacing.sm,
+    padding: spacing.md,
     fontSize: font.body,
+    lineHeight: 23,
     color: colors.text,
     backgroundColor: colors.background,
   },
-  textButtons: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    marginTop: spacing.sm,
-  },
-  actionBtn: {
-    flex: 1,
-    minHeight: 48,
-    paddingVertical: 12,
-    borderRadius: radius.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  primaryBtn: {
-    backgroundColor: colors.primary,
-  },
-  secondaryBtn: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.text,
-  },
-  primaryBtnText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-    fontSize: font.small,
-  },
-  secondaryBtnText: {
-    color: colors.text,
-    fontWeight: '700',
-    fontSize: font.small,
-  },
+  textButtons: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
 });

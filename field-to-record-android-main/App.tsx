@@ -128,14 +128,14 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
 export default function App() {
   return (
     <SafeAreaProvider style={styles.shell} initialMetrics={initialWindowMetrics}>
-      <StatusBar barStyle="dark-content" />
+      <StatusBar barStyle="light-content" />
       <NavigationContainer>
         <Stack.Navigator
           initialRouteName="MainTabs"
           screenOptions={{
             headerStyle: { backgroundColor: colors.surface },
             headerTitleStyle: { color: colors.text, fontWeight: '700' },
-            headerTintColor: colors.primary,
+            headerTintColor: colors.text,
             headerShadowVisible: false,
             contentStyle: { backgroundColor: colors.background },
           }}>

@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, TouchableOpacity, Text, StyleSheet } from 'react-native';
-import { colors, spacing } from '../theme';
+import { colors, spacing, radius, font } from '../theme';
 import type { BottomTabKey } from '../types';
 
 type Props = {
@@ -9,26 +9,53 @@ type Props = {
 };
 
 const TABS: Array<{ key: BottomTabKey; label: string }> = [
-  { key: 'Record', label: 'REC' },
-  { key: 'ViewRecords', label: 'VIEW REC' },
+  { key: 'Record', label: 'RECORD' },
+  { key: 'ViewRecords', label: 'HISTORY' },
   { key: 'Profile', label: 'PROFILE' },
 ];
+
+function TabMark({ tab, active }: { tab: BottomTabKey; active: boolean }) {
+  const markColor = active ? colors.primary : colors.textMuted;
+  if (tab === 'Record') {
+    return <View style={[styles.recordMark, { backgroundColor: markColor }]} />;
+  }
+  if (tab === 'ViewRecords') {
+    return (
+      <View style={styles.historyMark}>
+        <View style={[styles.historyLine, { backgroundColor: markColor }]} />
+        <View style={[styles.historyLine, { backgroundColor: markColor }]} />
+        <View style={[styles.historyLine, { backgroundColor: markColor }]} />
+      </View>
+    );
+  }
+  return (
+    <View style={styles.profileMark}>
+      <View style={[styles.profileHead, { backgroundColor: markColor }]} />
+      <View style={[styles.profileBody, { backgroundColor: markColor }]} />
+    </View>
+  );
+}
 
 export default function BottomNavBar({ activeTab, onSelect }: Props) {
   return (
     <View style={styles.bar}>
-      {TABS.map((tab, index) => {
+      {TABS.map(tab => {
         const active = tab.key === activeTab;
         return (
           <TouchableOpacity
             key={tab.key}
             style={[
               styles.tab,
-              index < TABS.length - 1 && styles.divider,
               active && styles.activeTab,
             ]}
             onPress={() => onSelect(tab.key)}
-            activeOpacity={0.75}>
+            activeOpacity={0.78}
+            accessibilityRole="button"
+            accessibilityState={{ selected: active }}
+            accessibilityLabel={tab.label}
+            testID={`tab-${tab.key}`}>
+            {active ? <View style={styles.activeIndicator} /> : null}
+            <TabMark tab={tab.key} active={active} />
             <Text style={[styles.label, active && styles.activeLabel]}>{tab.label}</Text>
           </TouchableOpacity>
         );
@@ -41,30 +68,43 @@ const styles = StyleSheet.create({
   bar: {
     flexDirection: 'row',
     backgroundColor: colors.surface,
-    borderTopWidth: 2,
-    borderTopColor: colors.text,
-    minHeight: 58,
+    borderTopWidth: 1.5,
+    borderTopColor: colors.border,
+    minHeight: 76,
+    paddingHorizontal: spacing.xs,
+    paddingTop: spacing.xs,
   },
   tab: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: spacing.md,
+    minHeight: 68,
+    gap: spacing.xs,
+    borderRadius: spacing.sm,
+    overflow: 'hidden',
   },
-  divider: {
-    borderRightWidth: 2,
-    borderRightColor: colors.text,
-  },
-  activeTab: {
-    backgroundColor: '#EBF2FF',
+  activeTab: { backgroundColor: colors.surfaceRaised },
+  activeIndicator: {
+    position: 'absolute',
+    top: 0,
+    width: 42,
+    height: 3,
+    borderRadius: radius.round,
+    backgroundColor: colors.primary,
   },
   label: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: font.small,
+    fontWeight: '800',
     color: colors.textMuted,
     letterSpacing: 0.4,
   },
   activeLabel: {
     color: colors.primary,
   },
+  recordMark: { width: 16, height: 16, borderRadius: 8 },
+  historyMark: { width: 20, height: 18, justifyContent: 'space-between', paddingVertical: 2 },
+  historyLine: { height: 3, borderRadius: 2, width: 20 },
+  profileMark: { width: 22, height: 20, alignItems: 'center', justifyContent: 'flex-end' },
+  profileHead: { width: 8, height: 8, borderRadius: 4, position: 'absolute', top: 0 },
+  profileBody: { width: 18, height: 9, borderTopLeftRadius: 9, borderTopRightRadius: 9 },
 });

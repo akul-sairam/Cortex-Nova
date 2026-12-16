@@ -44,7 +44,7 @@ export default function TopStatusHeader({
       badgeBg = colors.warningBg;
       badgeFg = colors.warning;
     } else {
-      syncLabel = 'SYNCED';
+      syncLabel = 'ONLINE';
       badgeBg = colors.successBg;
       badgeFg = colors.success;
     }
@@ -57,7 +57,6 @@ export default function TopStatusHeader({
   return (
     <View style={styles.bar}>
       <View style={styles.left}>
-        <Text style={styles.caption}>TIME</Text>
         <Text style={styles.time}>{clock}</Text>
         {recordingSeconds !== null && recordingSeconds !== undefined ? (
           <Text style={styles.recElapsed}>
@@ -68,7 +67,6 @@ export default function TopStatusHeader({
       </View>
 
       <View style={styles.right}>
-        <Text style={styles.caption}>SYNC STATUS</Text>
         <View style={[styles.pill, { backgroundColor: badgeBg }]}>
           <View style={[styles.dot, { backgroundColor: badgeFg }]} />
           <Text style={[styles.pillText, { color: badgeFg }]}>{syncLabel}</Text>
@@ -80,14 +78,15 @@ export default function TopStatusHeader({
 
 const styles = StyleSheet.create({
   bar: {
+    minHeight: 58,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     backgroundColor: colors.surface,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderBottomWidth: 2,
-    borderBottomColor: colors.text,
+    paddingVertical: spacing.xs,
+    borderBottomWidth: 1.5,
+    borderBottomColor: colors.border,
   },
   left: {
     flexDirection: 'row',
@@ -99,21 +98,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
   },
-  caption: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.textMuted,
-    letterSpacing: 0.5,
-  },
   time: {
-    fontSize: font.body,
-    fontWeight: '700',
+    fontSize: font.title,
+    fontWeight: '800',
     color: colors.text,
     fontVariant: ['tabular-nums'],
   },
   recElapsed: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: font.small,
+    fontWeight: '800',
     color: colors.danger,
     fontVariant: ['tabular-nums'],
   },
@@ -122,16 +115,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
+    paddingVertical: spacing.xs,
     borderRadius: radius.round,
+    minHeight: 38,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   dot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
+    width: 9,
+    height: 9,
+    borderRadius: 5,
   },
-  pillText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
+  pillText: { fontSize: font.small, fontWeight: '800' },
 });
