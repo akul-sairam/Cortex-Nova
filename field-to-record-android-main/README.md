@@ -1,8 +1,9 @@
 # Field to Record: Android App
 
 React Native (TypeScript) Android app for offline field dictation. The app
-records a voice note, transcribes it on-device using its bundled English Vosk
-model, and can produce a PDF handover document without a laptop or network.
+shows a live Vosk preview while recording, then refines the final transcript
+on-device with a bundled quantized MedASR model. It can produce a PDF handover
+document without a laptop or network.
 
 ## Current status
 
@@ -13,18 +14,41 @@ model, and can produce a PDF handover document without a laptop or network.
 | Playback of the recording | Done |
 | History saved on the phone | Done |
 | Error and "try again" screens | Done |
-| On-device English speech-to-text, audio playback, PDF export | Available offline |
+| Live preview, MedASR final transcription, audio playback, PDF export | Available offline |
 | Structured clinical extraction and audit ledger | Optional edge backend; offline mode saves an unsealed transcript-only draft |
 
-Speech recognition uses the bundled Vosk small English model and does not
-require an account, laptop, internet connection, or speech server. The first
-recording unpacks the model into private app storage. When the edge backend is
-unavailable, the app preserves the transcript as an unsealed draft and clearly
-warns that no clinical events were inferred.
+Vosk provides a quick, general-English live preview. After recording, the app
+uses the bundled INT8 MedASR model for a medical-domain final pass; both run
+locally and do not require an account, laptop, internet connection, or speech
+server. MedASR's first transcription copies its approximately 107 MB model to
+private app storage. The app asks the user to accept the included model terms
+before each MedASR run. The live preview may differ from the final transcript.
+Long recordings are inferred in 30-second windows with 2-second overlap to
+limit memory use.
+
+This is an educational/demo project, not a medical device or clinical
+decision-support system. Do not use it for diagnosis, treatment, or patient
+care. Verify medication names, doses, routes, and times manually. MedASR's
+model card reports 30-second transcription in under 10 seconds and roughly
+300 MB peak memory on one mid-range phone; these figures have not been
+independently verified and performance on other devices is unknown. The APK
+is larger because it bundles both offline models.
+
+The MedASR weights and quantized derivative are subject to Google's HAI-DEF
+Terms of Use and Prohibited Use Policy. Copies are included in
+`android/app/src/main/assets/licenses/`. Read `NOTICE.txt` before distributing
+the APK. The optional edge backend can perform structured extraction; offline
+mode preserves the reviewed transcript as an unsealed draft and does not infer
+clinical events.
+
+The bundled ONNX graph was inspected directly: it expects `input_features`
+with shape `[1, time_steps, 128]` plus a Boolean `attention_mask`, and returns
+`logits` with 512 classes. The model-card example uses different tensor names
+and dimensions, so keep the implementation aligned with the actual graph.
 
 ## Requirements
 
-- Node.js LTS (v20 or newer)
+- Node.js LTS (v22.11.0 or newer; see `package.json`)
 - JDK 17
 - Android Studio with the Android SDK, and an emulator or a real Android phone
 - `ANDROID_HOME` set to your SDK folder, and `platform-tools` added to `Path`
@@ -39,9 +63,9 @@ adb --version
 
 ## Run the app
 
-```bash
-git clone https://github.com/bhargavi151/field-to-record-android.git
-cd field-to-record-android
+```powershell
+git clone https://github.com/akul-sairam/Coders-Nova.git
+cd Coders-Nova\field-to-record-android-main
 npm install
 ```
 
@@ -68,6 +92,22 @@ npx react-native start
 
 Press `r` in the Metro window to reload the app.
 
+### Build phone APKs
+
+From `field-to-record-android-main/android`, build separate APKs for 64-bit
+and 32-bit ARM phones:
+
+```powershell
+.\gradlew.bat assembleDebug -PenableAbiSplits '-PreactNativeArchitectures=arm64-v8a,armeabi-v7a'
+```
+
+The outputs are in `app/build/outputs/apk/debug/`:
+`app-arm64-v8a-debug.apk` for 64-bit ARM phones and
+`app-armeabi-v7a-debug.apk` for 32-bit ARM phones. Install the APK matching
+the phone's CPU ABI. These debug APKs are large because they bundle both
+offline speech models and ONNX Runtime. Android 7.0 (API 24) or newer is
+required.
+
 ## Microphone on the emulator
 
 In the emulator side toolbar click `...` > Microphone > turn on
@@ -87,13 +127,23 @@ computer's LAN IPv4 address, not `127.0.0.1` or `10.0.2.2`.
 
 ```
 App.tsx                     Navigation (screens and header)
+android/app/src/main/
+  assets/
+    medasr/                 INT8 ONNX model, 512-token vocabulary, mel filters
+    licenses/               HAI-DEF terms/policy, required NOTICE, third-party licenses
+    vosk-model-small-en-us-0.15.zip
+  java/com/fieldtorecord/pdf/
+    PdfExportModule.kt      AudioRecord capture, Vosk live preview, MedASR/ONNX inference, PDF bridge
 src/
-  api.ts                    Backend calls and offline transcript-note fallback
+  api.ts                    Edge backend calls and offline transcript-note fallback
+  native/PdfExport.ts       Typed Android bridge for audio, ASR, and PDF operations
   storage.ts                Saves note history on the phone
   theme.ts                  Colors, spacing, font sizes
   types.ts                  Navigation types
   components/               Button, Card, StatusBadge, ErrorState
-  screens/                  Home, Record, Transcript, Note, Pdf, History
+  screens/                  Record, Transcript, Note, PDF, History, Profile
+  utils/pdfPayload.ts       Builds the native PDF export payload
+__tests__/App.test.tsx      Jest app and API tests
 ```
 
 ## Libraries
@@ -101,6 +151,9 @@ src/
 - `@react-navigation/native`, `@react-navigation/native-stack`
 - `react-native-nitro-sound` (record and play audio)
 - `@react-native-async-storage/async-storage` (history)
+- Vosk Android (live English preview)
+- ONNX Runtime Android 1.32.0 (MedASR final transcription)
+- MedASR INT8 ONNX weights (offline, medical-domain ASR)
 
 ## Git workflow
 
@@ -112,7 +165,8 @@ git push
 
 ## Known limitations
 
-- The bundled speech model is English (US); recognition quality may vary with accent, noise, and clinical terminology.
+- Recognition quality may vary with accent, noise, and terminology; MedASR can still misrecognize medication names, doses, routes, and times.
+- MedASR is not verified for clinical use or on the target phones; manually review every result.
 - Structured clinical extraction and audit sealing require the optional edge backend. Offline notes are transcript-only and explicitly marked unsealed for manual review.
 
 ## Troubleshooting

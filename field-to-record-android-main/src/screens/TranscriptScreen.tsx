@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -36,6 +37,57 @@ export default function TranscriptScreen({ navigation, route }: Props) {
     setLoading(true);
     setError(null);
     setSilentAudio(false);
+    if (Platform.OS === 'android') {
+      if (streamedTranscript !== undefined) {
+        setText(streamedTranscript);
+        setSilentAudio(!streamedTranscript.trim());
+      }
+      const runMedAsr = () => {
+        const transcription = PdfExport.transcribeMedicalAudio(audioPath);
+        if (!transcription) {
+          setError('The on-device MedASR engine is unavailable in this app build.');
+          setLoading(false);
+          return;
+        }
+        transcription
+          .then(result => {
+            if (!result.trim() && streamedTranscript?.trim()) {
+              setText(streamedTranscript);
+              setSilentAudio(false);
+              setError('MedASR returned no text. Showing the live preview; review it carefully.');
+              return;
+            }
+            setText(result);
+            setSilentAudio(!result.trim());
+          })
+          .catch(e =>
+            setError(
+              `${e?.message ?? 'On-device MedASR transcription failed.'}${
+                streamedTranscript?.trim()
+                  ? ' The live preview is still available for correction.'
+                  : ''
+              }`,
+            ),
+          )
+          .finally(() => setLoading(false));
+      };
+      Alert.alert(
+        'MedASR model terms',
+        'By continuing, you agree to comply with Google’s HAI-DEF Terms and Prohibited Use Policy. Do not use this demo for clinical decisions or unlicensed medical practice, in a way that could make Google a medical-device manufacturer, or in violation of applicable law. Obtain any required health regulatory authorization. Verify every transcript; the model can make serious errors. The full terms and policy are included with the app.',
+        [
+          {
+            text: 'Cancel',
+            style: 'cancel',
+            onPress: () => setLoading(false),
+          },
+          {
+            text: 'Agree & transcribe',
+            onPress: runMedAsr,
+          },
+        ],
+      );
+      return;
+    }
     if (streamedTranscript !== undefined) {
       setText(streamedTranscript);
       setSilentAudio(!streamedTranscript.trim());
@@ -127,7 +179,9 @@ export default function TranscriptScreen({ navigation, route }: Props) {
         ) : null}
 
         <View style={styles.sectionHeading}>
-          <Text style={styles.sectionTitle}>DICTATED TEXT</Text>
+          <Text style={styles.sectionTitle}>
+            {Platform.OS === 'android' ? 'MEDASR FINAL TRANSCRIPT' : 'DICTATED TEXT'}
+          </Text>
           {!loading && !error ? <StatusBadge label="EDITABLE" tone="success" /> : null}
         </View>
         {error ? (
@@ -135,7 +189,9 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             <ErrorState message={error} onRetry={load} />
             <Card>
               <Text style={styles.body}>
-                Backend unreachable? Type the dictation here to extract later or save as an offline draft.
+                {Platform.OS === 'android'
+                  ? 'MedASR could not finish. Check the live preview, correct it, or type the dictation manually.'
+                  : 'Backend unreachable? Type the dictation here to extract later or save as an offline draft.'}
               </Text>
               <TextInput
                 style={styles.input}
@@ -154,7 +210,11 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             {loading ? (
               <View style={styles.loadingRow}>
                 <ActivityIndicator color={colors.primary} size="small" />
-                <Text style={styles.body}>Transcribing recording…</Text>
+                <Text style={styles.body}>
+                  {Platform.OS === 'android'
+                    ? 'Refining the live preview with offline MedASR…'
+                    : 'Transcribing recording…'}
+                </Text>
               </View>
             ) : (
               <TextInput
@@ -170,6 +230,15 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             )}
           </Card>
         )}
+        {Platform.OS === 'android' &&
+        streamedTranscript?.trim() &&
+        !loading &&
+        !error ? (
+          <Card>
+            <StatusBadge label="VOSK LIVE PREVIEW — COMPARE" tone="warning" />
+            <Text style={styles.body}>{streamedTranscript}</Text>
+          </Card>
+        ) : null}
         <Text style={styles.note}>
           Check medication names, doses, routes, and times before creating the handover.
         </Text>

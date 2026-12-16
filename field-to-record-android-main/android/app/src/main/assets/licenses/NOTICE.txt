@@ -1,0 +1,10 @@
+HAI-DEF is provided under and subject to the Health AI Developer Foundations Terms of Use found at https://developers.google.com/health-ai-developer-foundations/terms
+
+MedASR is a quantized derivative of Google's MedASR model. The model weights
+and derivatives are subject to the Health AI Developer Foundations Terms of
+Use and Prohibited Use Policy included with this app.
+
+This app is an educational/demo project, not a medical device or clinical
+decision-support system. Do not use its output for diagnosis, treatment, or
+patient care. Speech recognition can mishear medication names, doses, routes,
+and times. A qualified person must review every transcript.

@@ -186,7 +186,7 @@ export default function RecordScreen({
           }
           await nativeCapture;
           nativeRecordingRef.current = true;
-          setLiveStatus('On-device speech ready — works without internet');
+          setLiveStatus('Offline live preview is ready. MedASR will refine it after you stop.');
           liveSubscriptionRef.current = {
             remove: () => {
               audioSubscription.remove();
@@ -378,7 +378,7 @@ export default function RecordScreen({
 
         {recording && liveTranscript ? (
           <Card style={styles.liveCard}>
-            <StatusBadge label="LIVE TRANSCRIPT" tone="success" />
+            <StatusBadge label="LIVE PREVIEW" tone="success" />
             <Text accessibilityLiveRegion="polite" style={styles.liveTranscript}>
               {liveTranscript}
             </Text>

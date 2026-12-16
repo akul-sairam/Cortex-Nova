@@ -47,6 +47,7 @@ type PdfExportNativeModule = {
   ): Promise<NativeUploadResponse>;
   startLiveAudioCapture?(): Promise<string>;
   stopLiveAudioCapture?(): Promise<LiveAudioRecording>;
+  transcribeMedicalAudio?(audioPath: string): Promise<string>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 };
@@ -82,6 +83,13 @@ export const PdfExport = {
       return null;
     }
     return mod.stopLiveAudioCapture();
+  },
+  transcribeMedicalAudio(audioPath: string): Promise<string> | null {
+    if (Platform.OS !== 'android') {
+      return null;
+    }
+    const mod = requireModule();
+    return mod.transcribeMedicalAudio?.(audioPath) ?? null;
   },
   addLiveAudioListener(
     callback: (event: LiveAudioEvent) => void,

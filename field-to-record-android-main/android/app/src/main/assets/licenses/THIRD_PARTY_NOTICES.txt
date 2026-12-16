@@ -1,4 +1,4 @@
-Offline English speech recognition uses:
+Offline speech recognition uses:
 
 Vosk Android library 0.3.75
 Copyright Alpha Cephei Inc.
@@ -12,3 +12,24 @@ Licensed under Apache License 2.0. See APACHE-2.0.txt.
 
 The model archive is bundled at:
 ../vosk-model-small-en-us-0.15.zip
+
+MedASR int8 ONNX model
+Quantized derivative of google/medasr by Mohammed K. A. Abed.
+The bundled model file is modified by INT8 dynamic quantization.
+https://huggingface.co/moisf56/medasr-conformer-ctc-int8-onnx
+The weights are subject to Google's Health AI Developer Foundations Terms
+of Use, not the Apache license claimed by the derivative model card. See
+HAI-DEF-TERMS.html and HAI-DEF-PROHIBITED-USE-POLICY.html.
+
+MedASR vocabulary and quantization artifacts
+Copyright Mohammed K. A. Abed; Apache License 2.0.
+See APACHE-2.0.txt.
+
+MedASR mel-filter data and preprocessing/CTC-decoding reference
+Capsule project by Mohammed K. A. Abed; Apache License 2.0.
+https://github.com/moisf56/capsule
+
+ONNX Runtime Android 1.32.0
+Copyright Microsoft Corporation; MIT License.
+https://github.com/microsoft/onnxruntime
+See ONNX-RUNTIME-MIT.txt.

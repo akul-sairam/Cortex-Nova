@@ -3,7 +3,7 @@
 
 An offline, edge-deployed clinical dictation and handover system linking four modular components with zero cloud dependency:
 
-1. **Voice-to-Text (`speech-to-text-engine-main/`)** — Silero VAD v5 ONNX (`silero_vad.onnx`) + `faster-whisper` (`Systran/faster-whisper-base.en` INT8, `HF_HUB_OFFLINE=1`) + clinical ITN post-processing + in-memory `wave` and PyAV container decoding (`.wav`, `.mp4`, `.m4a`, `.aac`, `.ogg`, `.webm`) with anti-hallucination thresholds and silence gating. The Android app also bundles a small English Vosk model and transcribes locally without a laptop or network.
+1. **Voice-to-Text (`speech-to-text-engine-main/`)** — Silero VAD v5 ONNX (`silero_vad.onnx`) + `faster-whisper` (`Systran/faster-whisper-base.en` INT8, `HF_HUB_OFFLINE=1`) + clinical ITN post-processing + in-memory `wave` and PyAV container decoding (`.wav`, `.mp4`, `.m4a`, `.aac`, `.ogg`, `.webm`) with anti-hallucination thresholds and silence gating. The standalone Android app uses Vosk for a live preview and a bundled INT8 MedASR model for an offline medical-domain final pass.
 2. **Text-to-JSON (`Field-to-Record-main/`)** — Deterministic clinical NLP pipeline (`event_segmenter.py`, `rule_extractor.py`, `negation_detector.py`, `normalizer.py`, `entity_linker.py`) + optional offline biomedical NER (`d4data/biomedical-ner-all`) producing structured JSON conforming to `clinical_event_schema.json`.
 3. **Unified Edge Gateway (`edge_server/`)** — Local FastAPI server (`:8000`) bridging `speech-to-text-engine-main` and `Field-to-Record-main`, maintaining a SQLite WAL SHA-256 hash-chain audit ledger (`ledger.py`), and mapping extracted bundles into on-device `json_to_pdf` payloads (`pdf_mapper.py`).
 4. **JSON-to-PDF & Android Field App (`json_to_pdf/` + `field-to-record-android-main/`)** — React Native `0.88.2` app directly linked to the Kotlin `:pdfexport` Gradle module (`PdfExportModule.kt` -> `PdfExportManager` -> `JsonToPdfMapper` -> `NativePdfRenderer`), generating paginated PDFs on-device via `android.graphics.pdf.PdfDocument` with native `Downloads` export, `FileProvider` sharing, and Android `PrintManager` preview.
@@ -14,12 +14,14 @@ An offline, edge-deployed clinical dictation and handover system linking four mo
 
 | Component | Model / Package | Identifier / File | Runtime Details | Location / Env Override |
 | :--- | :--- | :--- | :--- | :--- |
-| **Speech-to-Text (ASR)** | `faster-whisper` (CTranslate2) | **`Systran/faster-whisper-base.en`** (`base.en`) | **INT8** CPU quantization, 4 CPU threads, `beam_size=1` in edge gateway (`STT_BEAM_SIZE`), no-speech & log-prob hallucination guards | `speech-to-text-engine-main/models/faster-whisper-base.en/` (`STT_MODEL=tiny.en \| base.en \| small.en`) |
+| **Edge Speech-to-Text (ASR)** | `faster-whisper` (CTranslate2) | **`Systran/faster-whisper-base.en`** (`base.en`) | **INT8** CPU quantization, 4 CPU threads, `beam_size=1` in edge gateway (`STT_BEAM_SIZE`), no-speech & log-prob hallucination guards | `speech-to-text-engine-main/models/faster-whisper-base.en/` (`STT_MODEL=tiny.en \| base.en \| small.en`) |
+| **Android live ASR preview** | Vosk Android | `vosk-model-small-en-us-0.15` | Offline US-English interim transcript while recording; general-domain preview, not the final medical transcript | `field-to-record-android-main/android/app/src/main/assets/vosk-model-small-en-us-0.15.zip` |
+| **Android final ASR** | Quantized MedASR Conformer CTC + ONNX Runtime Android 1.32.0 | `moisf56/medasr-conformer-ctc-int8-onnx` (derived from `google/medasr`) | INT8 ONNX inference after recording; 16 kHz mono, 30-second chunks with 2-second overlap; actual graph inputs are `input_features` `[1,T,128]` and Boolean `attention_mask` | `field-to-record-android-main/android/app/src/main/assets/medasr/` |
 | **Voice Activity Detection (VAD)** | Silero VAD v5 | **`silero_vad.onnx`** | 16 kHz mono 512-sample (32 ms) frames, onset `0.50`, release `0.35`, `550 ms` hangover, silence gate (`rms < 0.002` / `peak < 0.015`) & soft-mic normalization | `speech-to-text-engine-main/models/silero_vad.onnx` |
-| **Clinical NLP (Text-to-JSON)** | Deterministic Rules + Optional HF NER | **Rule/Clause Extractor** + optional **`d4data/biomedical-ner-all`** | Always runs offline clause segmentation, regex/rule extraction, negation detection & normalization; `d4data/biomedical-ner-all` auto-activates if locally cached in Hugging Face Hub cache (`ner_enabled` on `/api/health`) | `Field-to-Record-main/nlp/` (`MEDICSCRIBE_USE_NER=1` to require cached NER) |
+| **Clinical NLP (Text-to-JSON)** | Deterministic Rules + Optional HF NER | **Rule/Clause Extractor** + optional **`d4data/biomedical-ner-all`** | Always runs offline clause segmentation, regex/rule extraction, negation detection & normalization; `d4data/biomedical-ner-all` auto-activates if locally cached in Hugging Face Hub cache (`ner_enabled` on `/api/health`). This model is backend-only and is not bundled in the Android APK. | `Field-to-Record-main/nlp/` (`MEDICSCRIBE_USE_NER=1` to require cached NER) |
 | **On-Device PDF Rendering** | Android Native PDF | **`android.graphics.pdf.PdfDocument`** | Vector page layout & typography rendered natively in Kotlin `:pdfexport` with zero backend/cloud binary | `json_to_pdf/pdfexport/` |
 
-> **Switching ASR models:** Download `tiny.en`, `base.en`, or `small.en` via `download_models.py --model <name>` and start the edge server with `$env:STT_MODEL="<name>"`. Default active edge model is `base.en` (`Systran/faster-whisper-base.en`).
+> **Switching ASR models:** The `STT_MODEL` setting changes only the edge server's faster-whisper model. Android uses its bundled Vosk model for the live preview and MedASR for a post-recording final pass. MedASR may still misrecognize clinical terms; verify every result. Its weights are subject to Google's HAI-DEF Terms of Use; bundled notices and terms are in `field-to-record-android-main/android/app/src/main/assets/licenses/`.
 
 ---
 
@@ -27,7 +29,7 @@ An offline, edge-deployed clinical dictation and handover system linking four mo
 
 - **Top Status Header (`TIME | SYNC STATUS`):** Live shift clock/recording timer on the left and live edge backend & pending-sync status badge on the right (`GET /api/health`).
 - **Bottom Menu (`REC | VIEW REC | PROFILE`):**
-  - **`REC` (`RecordScreen`):** Centered **`MIC`** records 16 kHz mono audio and runs bundled Vosk English speech recognition on-device, showing interim text with no laptop, network, or speech server. The recording remains available for playback. The screen also has a typed dictation panel.
+  - **`REC` (`RecordScreen`):** Centered **`MIC`** records 16 kHz mono audio and shows a bundled Vosk live preview. After stopping, bundled MedASR runs offline on-device and supplies an editable final transcript; the Vosk preview remains available for comparison. No laptop, network, or speech server is required for recording or speech transcription. The screen also has a typed dictation panel.
   - **`VIEW REC` (`HistoryScreen`):** Debounced searchable shift record list combining synced SQLite audit records and lazy-loaded local `AsyncStorage` offline drafts, with direct **Open Note**, **Export PDF**, and **Extract & Seal** actions.
   - **`PROFILE` (`ProfileScreen`):** Clinician Name & Unit/Call Sign settings, **Verify SHA-256 Audit Chain** (`GET /api/ledger/verify`), and **Sync Offline Drafts**. (Backend routing concurrently probes `10.0.2.2:8000` for Emulator and `127.0.0.1:8000` for USB `adb reverse`.)
 
@@ -128,10 +130,14 @@ Coders Nova/
 │   │   │   ├── proguard-rules.pro              # Keep rules for com.fieldtorecord.pdf & pdfexport
 │   │   │   └── src/main/
 │   │   │       ├── AndroidManifest.xml
+│   │   │       ├── assets/
+│   │   │       │   ├── medasr/                # INT8 ONNX model, vocabulary, and mel filters
+│   │   │       │   ├── licenses/              # HAI-DEF terms/policy, NOTICE, and third-party licenses
+│   │   │       │   └── vosk-model-small-en-us-0.15.zip
 │   │   │       ├── java/com/fieldtorecord/
 │   │   │       │   ├── MainActivity.kt
 │   │   │       │   ├── MainApplication.kt
-│   │   │       │   └── pdf/                    # PdfExportModule.kt, PdfExportPackage.kt
+│   │   │       │   └── pdf/                    # AudioRecord, Vosk preview, MedASR/ONNX, and PDF bridge
 │   │   │       └── res/xml/                    # file_paths.xml, network_security_config.xml
 │   │   ├── build.gradle                        # Kotlin 2.2.0, NDK 27.1.12297006, buildTools 37.0.0
 │   │   ├── gradle.properties
@@ -139,7 +145,7 @@ Coders Nova/
 │   ├── src/
 │   │   ├── components/                         # BottomNavBar, Button, Card, ErrorState, StatusBadge, TopStatusHeader
 │   │   ├── native/
-│   │   │   └── PdfExport.ts                    # Typed NativeModule bridge + cache audio cleanup
+│   │   │   └── PdfExport.ts                    # Typed bridge for recording, live transcript, MedASR, and PDF export
 │   │   ├── screens/                            # RecordScreen, TranscriptScreen, NoteScreen, PdfScreen, HistoryScreen, ProfileScreen
 │   │   ├── utils/
 │   │   │   └── pdfPayload.ts
@@ -189,9 +195,11 @@ cd field-to-record-android-main
 npm install
 cd android
 $env:JAVA_HOME = 'C:\Program Files\Java\jdk-17'
-.\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleDebug '-PreactNativeArchitectures=armeabi-v7a,arm64-v8a'
+.\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleDebug -PenableAbiSplits '-PreactNativeArchitectures=arm64-v8a,armeabi-v7a'
 ```
-This phone build includes both 32-bit and 64-bit ARM ABIs. The minimum supported Android version is 7.0 (API 24).
+The phone build produces separate ARM64 and ARM32 APKs in
+`android\app\build\outputs\apk\debug\`; install the APK matching the phone's
+CPU ABI. The minimum supported Android version is 7.0 (API 24).
 
 Launch on the emulator:
 ```powershell
@@ -204,7 +212,7 @@ adb install -r field-to-record-android-main\android\app\build\outputs\apk\debug\
 adb shell am start -n com.fieldtorecord/.MainActivity
 ```
 
-> **Standalone Android use:** Speech recognition is performed on-device with the bundled English (US) model. On the first recording, the app unpacks the model into private app storage; ensure roughly 40 MB of free space for the packaged model plus its extracted files. If the optional edge server is unavailable, the app preserves the dictation as an explicitly unsealed transcript-only draft and does not infer clinical events.
+> **Standalone Android use:** Vosk supplies the live preview; MedASR refines the transcript after recording. The first recording unpacks Vosk, and the first MedASR transcription copies its approximately 107 MB model into private app storage. MedASR asks the user to accept its included terms before each run. Speech transcription, audio playback, and PDF export are offline; structured extraction and audit sealing remain optional backend features. Offline mode saves an unsealed transcript-only draft and does not infer clinical events. This educational/demo app is not for patient care; manually verify all medication names, doses, routes, and times.
 
 > **Optional edge server:** Start `.\start_backend.ps1` to enable structured clinical extraction and audit-ledger features. For a phone on Wi-Fi, set **PROFILE → EDGE SERVER** to the computer's LAN IPv4 address. This is not required for recording or speech transcription.
 

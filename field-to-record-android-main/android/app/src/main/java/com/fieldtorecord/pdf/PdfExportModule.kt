@@ -24,7 +24,11 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.fieldtorecord.pdfexport.io.PdfExportManager
 import com.fieldtorecord.pdfexport.io.PdfExportResult
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
 import org.json.JSONObject
+import org.json.JSONArray
 import org.vosk.Model
 import org.vosk.Recognizer
 import kotlinx.coroutines.CoroutineScope
@@ -38,10 +42,16 @@ import java.io.FileInputStream
 import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.zip.ZipInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.sin
 
 class PdfExportModule(
     private val reactContext: ReactApplicationContext,
@@ -51,6 +61,9 @@ class PdfExportModule(
     private val liveCaptureLock = Any()
     @Volatile private var liveCapture: LiveAudioCapture? = null
     @Volatile private var speechModel: Model? = null
+    @Volatile private var melFilters: Array<SparseMelFilter>? = null
+
+    private data class SparseMelFilter(val indices: IntArray, val weights: DoubleArray)
 
     private class LiveAudioCapture(
         val recorder: AudioRecord,
@@ -124,6 +137,26 @@ class PdfExportModule(
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
                     promise.reject("LIVE_AUDIO_STOP_ERROR", t.message ?: "Could not stop microphone capture", t)
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun transcribeMedicalAudio(audioPath: String, promise: Promise) {
+        scope.launch {
+            try {
+                val transcript = transcribeMedicalAudioFile(audioPath)
+                withContext(Dispatchers.Main) {
+                    promise.resolve(transcript)
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    promise.reject(
+                        "MEDASR_TRANSCRIPTION_ERROR",
+                        t.message ?: "On-device medical transcription failed",
+                        t,
+                    )
                 }
             }
         }
@@ -315,6 +348,363 @@ class PdfExportModule(
         }
     }
 
+    private fun transcribeMedicalAudioFile(audioPath: String): String {
+        synchronized(liveCaptureLock) {
+            check(liveCapture == null) { "Stop microphone recording before transcribing" }
+        }
+        val recording = File(audioPath).canonicalFile
+        val cacheDirectory = reactContext.cacheDir.canonicalFile
+        check(recording.path.startsWith(cacheDirectory.path + File.separator)) {
+            "Recording must be in the app's private cache"
+        }
+        check(recording.isFile) { "The recording file no longer exists" }
+
+        val audio = readPcm16Wav(recording)
+        val filters = loadMelFilters()
+        val vocabulary = loadMedAsrVocabulary()
+        val modelFile = copyMedAsrModel()
+        val environment = OrtEnvironment.getEnvironment()
+        val options = OrtSession.SessionOptions()
+        options.setIntraOpNumThreads(
+            max(1, minOf(4, Runtime.getRuntime().availableProcessors())),
+        )
+        try {
+            environment.createSession(modelFile.absolutePath, options).use { session ->
+                val segments = ArrayList<String>()
+                var start = 0
+                while (start < audio.size) {
+                    val end = minOf(audio.size, start + MEDASR_CHUNK_SAMPLES)
+                    val chunk = audio.copyOfRange(start, end)
+                    segments.add(runMedAsrChunk(chunk, filters, vocabulary, environment, session))
+                    if (end == audio.size) {
+                        break
+                    }
+                    start += MEDASR_CHUNK_STEP_SAMPLES
+                }
+                return mergeMedAsrSegments(segments)
+            }
+        } finally {
+            options.close()
+        }
+    }
+
+    private fun runMedAsrChunk(
+        audio: FloatArray,
+        filters: Array<SparseMelFilter>,
+        vocabulary: List<String>,
+        environment: OrtEnvironment,
+        session: OrtSession,
+    ): String {
+        val featureFrames = computeMelFeatures(audio, filters)
+        val frameCount = featureFrames.size / MEL_BIN_COUNT
+        val featureBuffer = ByteBuffer
+            .allocateDirect(featureFrames.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+        featureBuffer.put(featureFrames)
+        featureBuffer.rewind()
+        OnnxTensor.createTensor(
+            environment,
+            featureBuffer,
+            longArrayOf(1, frameCount.toLong(), MEL_BIN_COUNT.toLong()),
+        ).use { inputFeatures ->
+            val mask = Array(1) { BooleanArray(frameCount) { true } }
+            OnnxTensor.createTensor(environment, mask).use { attentionMask ->
+                session.run(
+                    mapOf(
+                        "input_features" to inputFeatures,
+                        "attention_mask" to attentionMask,
+                    ),
+                ).use { result ->
+                    val logitsTensor = result[0] as? OnnxTensor
+                        ?: throw IllegalStateException("MedASR returned an invalid output")
+                    return decodeMedAsr(logitsTensor, vocabulary)
+                }
+            }
+        }
+    }
+
+    private fun mergeMedAsrSegments(segments: List<String>): String {
+        val words = ArrayList<String>()
+        for (segment in segments) {
+            val nextWords = segment.split(Regex("\\s+")).filter { it.isNotBlank() }
+            val maxOverlap = minOf(32, words.size, nextWords.size)
+            var overlap = 0
+            var overlapStart = 0
+            for (count in maxOverlap downTo 2) {
+                val latestStart = minOf(16, nextWords.size - count)
+                for (start in 0..latestStart) {
+                    val matches = (0 until count).all { offset ->
+                        val previousWord = normalizeOverlapWord(words[words.size - count + offset])
+                        val nextWord = normalizeOverlapWord(nextWords[start + offset])
+                        previousWord.isNotEmpty() && previousWord == nextWord
+                    }
+                    if (matches) {
+                        overlap = count
+                        overlapStart = start
+                        break
+                    }
+                }
+                if (overlap > 0) {
+                    break
+                }
+            }
+            words.addAll(nextWords.drop(overlapStart + overlap))
+        }
+        return words.joinToString(" ")
+            .replace(Regex("\\s+([.,:;?!-])"), "$1")
+    }
+
+    private fun normalizeOverlapWord(word: String): String =
+        word.lowercase().filter { it.isLetterOrDigit() }
+
+    private fun readPcm16Wav(file: File): FloatArray {
+        RandomAccessFile(file, "r").use { input ->
+            check(input.length() >= WAV_HEADER_SIZE) { "The recording is too short to transcribe" }
+            val header = ByteArray(WAV_HEADER_SIZE)
+            input.readFully(header)
+            val headerText = String(header, Charsets.US_ASCII)
+            check(headerText.startsWith("RIFF") && headerText.substring(8, 12) == "WAVE") {
+                "The recording is not a valid WAV file"
+            }
+            val values = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            check(values.getShort(20).toInt() == 1) { "Only PCM recordings are supported" }
+            check(values.getShort(22).toInt() == 1) { "Only mono recordings are supported" }
+            check(values.getInt(24) == SAMPLE_RATE) { "Recording must be sampled at 16 kHz" }
+            check(values.getShort(34).toInt() == 16) { "Only 16-bit recordings are supported" }
+            check(headerText.substring(36, 40) == "data") { "The recording has an invalid WAV data chunk" }
+            val dataLength = values.getInt(40)
+            check(dataLength >= 0 && dataLength % 2 == 0) { "The WAV audio data is invalid" }
+            check(input.length() >= WAV_HEADER_SIZE + dataLength) { "The WAV recording is incomplete" }
+            check(dataLength >= MIN_AUDIO_SAMPLES * 2) {
+                "Recording is too short to transcribe"
+            }
+
+            input.seek(WAV_HEADER_SIZE.toLong())
+            val pcmBytes = ByteArray(dataLength)
+            input.readFully(pcmBytes)
+            val pcm = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+            return FloatArray(dataLength / 2) {
+                pcm.short.toFloat() / 32768.0f
+            }
+        }
+    }
+
+    private fun loadMelFilters(): Array<SparseMelFilter> {
+        melFilters?.let { return it }
+        synchronized(this) {
+            melFilters?.let { return it }
+            val json = reactContext.assets.open("medasr/mel_filters.json")
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val matrix = JSONArray(json)
+            check(matrix.length() == FFT_SIZE / 2 + 1) {
+                "MedASR mel filter file has an invalid frequency dimension"
+            }
+            val indices = Array(MEL_BIN_COUNT) { ArrayList<Int>() }
+            val weights = Array(MEL_BIN_COUNT) { ArrayList<Double>() }
+            for (frequency in 0 until matrix.length()) {
+                val row = matrix.getJSONArray(frequency)
+                check(row.length() == MEL_BIN_COUNT) {
+                    "MedASR mel filter file has an invalid mel dimension"
+                }
+                for (mel in 0 until MEL_BIN_COUNT) {
+                    val weight = row.getDouble(mel)
+                    if (weight != 0.0) {
+                        indices[mel].add(frequency)
+                        weights[mel].add(weight)
+                    }
+                }
+            }
+            return Array(MEL_BIN_COUNT) { mel ->
+                SparseMelFilter(indices[mel].toIntArray(), weights[mel].toDoubleArray())
+            }.also { melFilters = it }
+        }
+    }
+
+    private fun loadMedAsrVocabulary(): List<String> {
+        val json = reactContext.assets.open("medasr/medasr_vocab.json")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val array = JSONArray(json)
+        check(array.length() == MEDASR_VOCAB_SIZE) {
+            "MedASR vocabulary has an invalid token count"
+        }
+        return List(array.length()) { array.getString(it) }
+    }
+
+    private fun copyMedAsrModel(): File {
+        val modelDirectory = File(reactContext.filesDir, "medasr")
+        val modelFile = File(modelDirectory, "medasr_int8.onnx")
+        if (modelFile.isFile && modelFile.length() == MEDASR_MODEL_BYTES) {
+            return modelFile
+        }
+        check(modelDirectory.isDirectory || modelDirectory.mkdirs()) {
+            "Could not prepare MedASR model storage"
+        }
+        val temporaryFile = File(modelDirectory, "medasr_int8.onnx.tmp")
+        try {
+            reactContext.assets.open("medasr/medasr_int8.onnx").use { input ->
+                FileOutputStream(temporaryFile).use { output -> input.copyTo(output) }
+            }
+            check(temporaryFile.length() == MEDASR_MODEL_BYTES) {
+                "The bundled MedASR model is incomplete"
+            }
+            check(!modelFile.exists() || modelFile.delete()) {
+                "Could not replace the previous MedASR model"
+            }
+            check(temporaryFile.renameTo(modelFile)) {
+                "Could not finish preparing the MedASR model"
+            }
+            return modelFile
+        } finally {
+            temporaryFile.delete()
+        }
+    }
+
+    private fun computeMelFeatures(
+        audio: FloatArray,
+        filters: Array<SparseMelFilter>,
+    ): FloatArray {
+        check(audio.size >= WINDOW_SIZE) { "Recording is too short to transcribe" }
+        val frameCount = (audio.size - WINDOW_SIZE) / HOP_SIZE + 1
+        val features = FloatArray(frameCount * MEL_BIN_COUNT)
+        val hann = DoubleArray(WINDOW_SIZE) { index ->
+            0.5 * (1.0 - cos(2.0 * Math.PI * index / (WINDOW_SIZE - 1)))
+        }
+        val bitReversal = IntArray(FFT_SIZE) { index ->
+            var source = index
+            var reversed = 0
+            repeat(FFT_BITS) {
+                reversed = (reversed shl 1) or (source and 1)
+                source = source shr 1
+            }
+            reversed
+        }
+        val twiddleCos = Array(FFT_BITS) { DoubleArray(FFT_SIZE / 2) }
+        val twiddleSin = Array(FFT_BITS) { DoubleArray(FFT_SIZE / 2) }
+        var stageSize = 2
+        for (stage in 0 until FFT_BITS) {
+            val angle = -2.0 * Math.PI / stageSize
+            for (index in 0 until stageSize / 2) {
+                twiddleCos[stage][index] = cos(angle * index)
+                twiddleSin[stage][index] = sin(angle * index)
+            }
+            stageSize *= 2
+        }
+
+        val paddedFrame = DoubleArray(FFT_SIZE)
+        val real = DoubleArray(FFT_SIZE)
+        val imaginary = DoubleArray(FFT_SIZE)
+        val power = DoubleArray(FFT_SIZE / 2 + 1)
+        for (frame in 0 until frameCount) {
+            paddedFrame.fill(0.0)
+            val start = frame * HOP_SIZE
+            for (index in 0 until WINDOW_SIZE) {
+                paddedFrame[index] = audio[start + index].toDouble() * hann[index]
+            }
+            imaginary.fill(0.0)
+            for (index in 0 until FFT_SIZE) {
+                real[bitReversal[index]] = paddedFrame[index]
+            }
+
+            var stage = 0
+            stageSize = 2
+            while (stageSize <= FFT_SIZE) {
+                val halfSize = stageSize / 2
+                for (group in 0 until FFT_SIZE step stageSize) {
+                    for (index in 0 until halfSize) {
+                        val even = group + index
+                        val odd = even + halfSize
+                        val transformedReal =
+                            twiddleCos[stage][index] * real[odd] -
+                                twiddleSin[stage][index] * imaginary[odd]
+                        val transformedImaginary =
+                            twiddleCos[stage][index] * imaginary[odd] +
+                                twiddleSin[stage][index] * real[odd]
+                        real[odd] = real[even] - transformedReal
+                        imaginary[odd] = imaginary[even] - transformedImaginary
+                        real[even] += transformedReal
+                        imaginary[even] += transformedImaginary
+                    }
+                }
+                stage++
+                stageSize *= 2
+            }
+
+            for (frequency in power.indices) {
+                power[frequency] =
+                    real[frequency] * real[frequency] +
+                        imaginary[frequency] * imaginary[frequency]
+            }
+            val frameOffset = frame * MEL_BIN_COUNT
+            for (mel in filters.indices) {
+                val filter = filters[mel]
+                var sum = 0.0
+                for (index in filter.indices.indices) {
+                    val frequency = filter.indices[index]
+                    sum += power[frequency] * filter.weights[index]
+                }
+                features[frameOffset + mel] = ln(max(sum, MEL_POWER_FLOOR)).toFloat()
+            }
+        }
+        return features
+    }
+
+    private fun decodeMedAsr(
+        logitsTensor: OnnxTensor,
+        vocabulary: List<String>,
+    ): String {
+        val shape = logitsTensor.info.shape
+        check(shape.size == 3 && shape[0] == 1L && shape[2] == vocabulary.size.toLong()) {
+            "MedASR returned logits with an unsupported shape"
+        }
+        val logits = logitsTensor.floatBuffer
+            ?: throw IllegalStateException("MedASR returned non-float logits")
+        val timeSteps = shape[1].toInt()
+        val vocabularySize = shape[2].toInt()
+        val tokens = StringBuilder()
+        var previousToken = -1
+        for (time in 0 until timeSteps) {
+            val offset = time * vocabularySize
+            var bestToken = 0
+            var bestValue = Float.NEGATIVE_INFINITY
+            for (token in 0 until vocabularySize) {
+                val value = logits.get(offset + token)
+                if (value > bestValue) {
+                    bestValue = value
+                    bestToken = token
+                }
+            }
+            if (bestToken != 0 && bestToken != previousToken) {
+                tokens.append(vocabulary[bestToken])
+            }
+            previousToken = bestToken
+        }
+
+        var text = tokens.toString()
+            .replace('\u2581', ' ')
+            .replace("<s>", "")
+            .replace("</s>", "")
+            .replace("<epsilon>", "")
+            .replace("<unk>", " [unclear] ")
+        val replacements = mapOf(
+            "{period}" to ".",
+            "{comma}" to ",",
+            "{colon}" to ":",
+            "{semicolon}" to ";",
+            "{new paragraph}" to "\n\n",
+            "{question mark}" to "?",
+            "{exclamation point}" to "!",
+            "{hyphen}" to "-",
+        )
+        for ((token, replacement) in replacements) {
+            text = text.replace(token, replacement)
+        }
+        text = text.replace(Regex("\\{[^}]*}"), "")
+        text = text.replace(Regex("[ \\t]+"), " ")
+        text = text.replace(Regex("\\s+([.,:;?!-])"), "$1")
+        return text.trim()
+    }
+
     private fun emitLiveAudioError(message: String) {
         val payload = Arguments.createMap().apply { putString("message", message) }
         emitDeviceEvent("LiveAudioError", payload)
@@ -357,6 +747,12 @@ class PdfExportModule(
                 capture.recorder.release()
             }
             capture.output.close()
+            if (capture.thread?.isAlive != true) {
+                synchronized(this) {
+                    speechModel?.close()
+                    speechModel = null
+                }
+            }
             synchronized(liveCaptureLock) {
                 if (liveCapture === capture) {
                     liveCapture = null
@@ -702,5 +1098,23 @@ class PdfExportModule(
                 File(cleaned),
             )
         }
+    }
+
+    private companion object {
+        const val SAMPLE_RATE = 16000
+        const val WAV_HEADER_SIZE = 44
+        const val MIN_AUDIO_SAMPLES = 400
+        const val FFT_SIZE = 512
+        const val FFT_BITS = 9
+        const val WINDOW_SIZE = 400
+        const val HOP_SIZE = 160
+        const val MEL_BIN_COUNT = 128
+        const val MEL_POWER_FLOOR = 1e-5
+        const val MEDASR_VOCAB_SIZE = 512
+        const val MEDASR_MODEL_BYTES = 106530816L
+        const val MEDASR_CHUNK_SAMPLES = 30 * SAMPLE_RATE
+        const val MEDASR_CHUNK_OVERLAP_SAMPLES = 2 * SAMPLE_RATE
+        const val MEDASR_CHUNK_STEP_SAMPLES =
+            MEDASR_CHUNK_SAMPLES - MEDASR_CHUNK_OVERLAP_SAMPLES
     }
 }
