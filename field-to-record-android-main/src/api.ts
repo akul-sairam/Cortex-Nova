@@ -45,17 +45,28 @@ export async function setBaseUrl(url: string): Promise<string> {
   return saveBaseUrl(url);
 }
 
+const FALLBACK_URLS = ['http://10.0.2.2:8000', 'http://127.0.0.1:8000'];
+
 export async function checkBackend(overrideUrl?: string): Promise<HealthStatus | null> {
-  const baseUrl = (overrideUrl || (await loadBaseUrl()) || DEFAULT_BASE_URL).replace(/\/+$/, '');
-  try {
-    const res = await fetchWithTimeout(`${baseUrl}/api/health`, { method: 'GET' }, 3500);
-    if (!res.ok) {
-      return null;
+  const saved = (overrideUrl || (await loadBaseUrl()) || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  const candidates = overrideUrl
+    ? [saved]
+    : [saved, ...FALLBACK_URLS.filter(candidate => candidate !== saved)];
+
+  for (const candidate of candidates) {
+    try {
+      const res = await fetchWithTimeout(`${candidate}/api/health`, { method: 'GET' }, 2500);
+      if (res.ok) {
+        if (candidate !== saved) {
+          await saveBaseUrl(candidate);
+        }
+        return (await res.json()) as HealthStatus;
+      }
+    } catch {
+      // Try next local edge endpoint
     }
-    return (await res.json()) as HealthStatus;
-  } catch {
-    return null;
   }
+  return null;
 }
 
 export async function transcribeAudio(audioPath: string): Promise<string> {

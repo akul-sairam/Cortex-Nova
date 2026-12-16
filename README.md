@@ -16,7 +16,7 @@ An offline, edge-deployed clinical dictation and handover system linking four mo
 - **Bottom Menu (`REC | VIEW REC | PROFILE`):**
   - **`REC` (`RecordScreen`):** Centered **`MIC`** box for offline audio capture (16 kHz mono via `react-native-nitro-sound` -> `TranscriptScreen` editable text) plus lower **`TEXT`** dictation panel (`Sample` / `Save Draft` / `Extract JSON`) routing directly to `NoteScreen`.
   - **`VIEW REC` (`HistoryScreen`):** Searchable shift record list combining synced SQLite audit records and local `AsyncStorage` offline drafts, with direct **Open Note**, **Export PDF**, and **Extract & Seal** actions.
-  - **`PROFILE` (`ProfileScreen`):** Clinician Name & Unit/Call Sign settings, Edge Server URL selector (`10.0.2.2:8000` emulator, `127.0.0.1:8000` ADB USB, or LAN IP), ASR/NLP readiness readout, **Verify SHA-256 Audit Chain** (`GET /api/ledger/verify`), and **Sync Offline Drafts**.
+  - **`PROFILE` (`ProfileScreen`):** Clinician Name & Unit/Call Sign settings, **Verify SHA-256 Audit Chain** (`GET /api/ledger/verify`), and **Sync Offline Drafts**. (Backend routing automatically probes `10.0.2.2:8000` for Emulator and `127.0.0.1:8000` for USB `adb reverse` in the background.)
 
 ---
 

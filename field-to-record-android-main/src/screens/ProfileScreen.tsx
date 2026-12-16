@@ -4,49 +4,38 @@ import {
   View,
   Text,
   TextInput,
-  TouchableOpacity,
   StyleSheet,
   Alert,
 } from 'react-native';
-import {
-  checkBackend,
-  extractNote,
-  getBaseUrl,
-  setBaseUrl,
-  verifyAuditLedger,
-} from '../api';
+import { extractNote, verifyAuditLedger } from '../api';
 import {
   loadHistory,
   loadProfile,
   replaceLocalDraftWithSynced,
   saveProfile,
 } from '../storage';
-import type { HealthStatus, LedgerVerifyResult } from '../types';
+import type { LedgerVerifyResult } from '../types';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import StatusBadge from '../components/StatusBadge';
 import { colors, spacing, font, radius } from '../theme';
 
 type Props = {
-  health: HealthStatus | null;
   pendingCount: number;
   onStatusRefresh: () => Promise<void>;
 };
 
-export default function ProfileScreen({ health, pendingCount, onStatusRefresh }: Props) {
+export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) {
   const [clinicianName, setClinicianName] = useState('Field Paramedic');
   const [unitCallSign, setUnitCallSign] = useState('Medic 1');
-  const [serverUrl, setServerUrl] = useState('http://10.0.2.2:8000');
-  const [testing, setTesting] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [ledgerCheck, setLedgerCheck] = useState<LedgerVerifyResult | null>(null);
 
   const loadSettings = useCallback(async () => {
-    const [profile, url] = await Promise.all([loadProfile(), getBaseUrl()]);
+    const profile = await loadProfile();
     setClinicianName(profile.clinicianName);
     setUnitCallSign(profile.unitCallSign);
-    setServerUrl(url);
   }, []);
 
   useEffect(() => {
@@ -58,21 +47,6 @@ export default function ProfileScreen({ health, pendingCount, onStatusRefresh }:
     setClinicianName(saved.clinicianName);
     setUnitCallSign(saved.unitCallSign);
     Alert.alert('Saved', `Updated ${saved.clinicianName} (${saved.unitCallSign}).`);
-  };
-
-  const handleTestServer = async (override?: string) => {
-    setTesting(true);
-    try {
-      const target = await setBaseUrl(override || serverUrl);
-      setServerUrl(target);
-      const res = await checkBackend(target);
-      await onStatusRefresh();
-      if (!res) {
-        Alert.alert('Offline', `Could not reach ${target}. Check that edge_server is running.`);
-      }
-    } finally {
-      setTesting(false);
-    }
   };
 
   const handleVerifyLedger = async () => {
@@ -147,56 +121,6 @@ export default function ProfileScreen({ health, pendingCount, onStatusRefresh }:
 
       <Card>
         <View style={styles.rowBetween}>
-          <Text style={styles.sectionTitle}>Offline Edge Server</Text>
-          <StatusBadge
-            label={health ? 'Connected' : 'Disconnected'}
-            tone={health ? 'success' : 'danger'}
-          />
-        </View>
-
-        <Text style={styles.fieldLabel}>Edge Server URL</Text>
-        <TextInput
-          style={styles.input}
-          value={serverUrl}
-          onChangeText={setServerUrl}
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder="http://10.0.2.2:8000"
-          placeholderTextColor={colors.textMuted}
-        />
-
-        <View style={styles.presets}>
-          <TouchableOpacity
-            style={styles.presetChip}
-            onPress={() => handleTestServer('http://10.0.2.2:8000')}>
-            <Text style={styles.presetText}>Emulator (10.0.2.2)</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.presetChip}
-            onPress={() => handleTestServer('http://127.0.0.1:8000')}>
-            <Text style={styles.presetText}>ADB USB (127.0.0.1)</Text>
-          </TouchableOpacity>
-        </View>
-
-        {health ? (
-          <View style={styles.telemetry}>
-            <Text style={styles.meta}>ASR Model: {health.asr_model} ({health.stt_ready ? 'Ready' : 'Not loaded'})</Text>
-            <Text style={styles.meta}>NLP Extractor: {health.nlp_ready ? 'Ready' : 'Unavailable'} (NER: {health.ner_enabled ? 'ON' : 'Rules'})</Text>
-            <Text style={styles.meta}>Ledger Blocks: {health.ledger_blocks}</Text>
-          </View>
-        ) : null}
-
-        <View style={styles.gap} />
-        <Button
-          title={testing ? 'Testing...' : 'Save & Test Connection'}
-          variant="outline"
-          disabled={testing}
-          onPress={() => handleTestServer()}
-        />
-      </Card>
-
-      <Card>
-        <View style={styles.rowBetween}>
           <Text style={styles.sectionTitle}>Audit Chain & Sync Queue</Text>
           <StatusBadge
             label={pendingCount > 0 ? `${pendingCount} Pending` : 'Queue Clear'}
@@ -253,18 +177,7 @@ const styles = StyleSheet.create({
     fontSize: font.body,
     color: colors.text,
   },
-  presets: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },
-  presetChip: {
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 6,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    backgroundColor: '#EBF2FF',
-  },
-  presetText: { fontSize: 12, fontWeight: '700', color: colors.primary },
   telemetry: { marginTop: spacing.md, gap: 4 },
-  meta: { fontSize: font.small, color: colors.text },
   hash: { fontSize: 12, fontFamily: 'monospace', color: colors.textMuted, marginTop: spacing.xs },
   err: { fontSize: font.small, color: colors.danger, marginTop: spacing.xs },
   gap: { height: spacing.sm },

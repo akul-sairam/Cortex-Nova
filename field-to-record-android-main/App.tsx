@@ -91,7 +91,6 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
 
         {activeTab === 'Profile' ? (
           <ProfileScreen
-            health={health}
             pendingCount={pendingCount}
             onStatusRefresh={async () => {
               await refreshStatus();
