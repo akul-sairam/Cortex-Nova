@@ -699,7 +699,7 @@ class PdfExportModule(
         for ((token, replacement) in replacements) {
             text = text.replace(token, replacement)
         }
-        text = text.replace(Regex("\\{[^}]*}"), "")
+        text = text.replace(Regex("\\{[^}]*\\}"), "")
         text = text.replace(Regex("[ \\t]+"), " ")
         text = text.replace(Regex("\\s+([.,:;?!-])"), "$1")
         return text.trim()
