@@ -1,4 +1,4 @@
-import { NativeModules, Platform } from 'react-native';
+import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
 
 export type PdfExportOutput = {
   uri: string;
@@ -12,6 +12,11 @@ export type PdfExportOutput = {
 export type NativeUploadResponse = {
   status: number;
   body: string;
+};
+
+export type LiveAudioEvent = {
+  pcmBase64?: string;
+  error?: string;
 };
 
 type PdfExportNativeModule = {
@@ -29,6 +34,10 @@ type PdfExportNativeModule = {
     mimeType: string,
     timeoutMs: number,
   ): Promise<NativeUploadResponse>;
+  startLiveAudioCapture?(): Promise<string>;
+  stopLiveAudioCapture?(): Promise<string>;
+  addListener(eventName: string): void;
+  removeListeners(count: number): void;
 };
 
 function requireModule(): PdfExportNativeModule {
@@ -43,6 +52,47 @@ function requireModule(): PdfExportNativeModule {
 }
 
 export const PdfExport = {
+  startLiveAudioCapture(): Promise<string> | null {
+    if (Platform.OS !== 'android') {
+      return null;
+    }
+    const mod = requireModule();
+    if (!mod.startLiveAudioCapture) {
+      return null;
+    }
+    return mod.startLiveAudioCapture();
+  },
+  stopLiveAudioCapture(): Promise<string> | null {
+    if (Platform.OS !== 'android') {
+      return null;
+    }
+    const mod = requireModule();
+    if (!mod.stopLiveAudioCapture) {
+      return null;
+    }
+    return mod.stopLiveAudioCapture();
+  },
+  addLiveAudioListener(
+    callback: (event: LiveAudioEvent) => void,
+  ): { remove: () => void } | null {
+    if (Platform.OS !== 'android') {
+      return null;
+    }
+    const mod = requireModule();
+    const emitter = new NativeEventEmitter(mod);
+    const chunks = emitter.addListener('LiveAudioChunk', (event: unknown) =>
+      callback({ pcmBase64: (event as { pcmBase64?: string }).pcmBase64 }),
+    );
+    const errors = emitter.addListener('LiveAudioError', (event: unknown) =>
+      callback({ error: (event as { message?: string }).message }),
+    );
+    return {
+      remove: () => {
+        chunks.remove();
+        errors.remove();
+      },
+    };
+  },
   exportToDownloads(jsonString: string, fileNamePrefix: string): Promise<PdfExportOutput> {
     return requireModule().exportToDownloads(jsonString, fileNamePrefix);
   },

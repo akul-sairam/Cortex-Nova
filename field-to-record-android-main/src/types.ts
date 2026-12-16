@@ -98,7 +98,7 @@ export type BottomTabKey = 'Record' | 'ViewRecords' | 'Profile';
 
 export type RootStackParamList = {
   MainTabs: { initialTab?: BottomTabKey } | undefined;
-  Transcript: { audioPath: string };
+  Transcript: { audioPath: string; streamedTranscript?: string };
   Note: { transcript: string; savedNote?: ClinicalNote };
   Pdf: { note: ClinicalNote; transcript?: string };
 };

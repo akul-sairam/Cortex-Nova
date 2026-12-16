@@ -67,7 +67,7 @@ _VITAL_RULES = (
     ("Glucose", "mg/dL", re.compile(r"\b(?:BG|BGL|blood\s+glucose|glucose)\s*(?:is|of|:)?\s*(\d{2,3})\b", re.IGNORECASE), lambda v: v < 70 or v > 200),
 )
 _ALLERGY_PHRASE_RE = re.compile(
-    r"\b(?:allergic\s+to|allerg(?:y|ies)\s*(?:to|:))\s*(?P<item>[^.;!?\n]+)",
+    r"\b(?:allergic\s+to|allerg(?:y|ies)\s*(?:to|:))\s*(?P<item>[^,.;!?\n]+)",
     re.IGNORECASE,
 )
 _ALLERGY_PREFIX_RE = re.compile(
@@ -77,7 +77,7 @@ _ALLERGY_PREFIX_RE = re.compile(
 _ALLERGY_NEG_RE = re.compile(r"\b(?:no\s+known(?:\s+drug)?|no|denies|negative)\s*$", re.IGNORECASE)
 _CRITICAL_FLAG_RE = re.compile(r"\b(anaphylaxis|DNR|do\s+not\s+resuscitate)\b", re.IGNORECASE)
 _HISTORY_PHRASE_RE = re.compile(
-    r"\b(?:past\s+medical\s+history\s*(?:of|:)?|history\s+of|PMH\s*:?|home\s+med(?:ication)?s?\s*:?|takes)\s*(?P<item>[^.;!?\n]+)",
+    r"\b(?:past\s+medical\s+history\s*(?:of|:)?|history\s+of|PMH\s*:?|home\s+med(?:ication)?s?\s*:?|takes)\s*(?P<item>[^,.;!?\n]+)",
     re.IGNORECASE,
 )
 

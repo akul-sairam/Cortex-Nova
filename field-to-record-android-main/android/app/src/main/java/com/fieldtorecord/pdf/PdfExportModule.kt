@@ -3,6 +3,9 @@ package com.fieldtorecord.pdf
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -12,12 +15,14 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import android.util.Base64
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.fieldtorecord.pdfexport.io.PdfExportManager
 import com.fieldtorecord.pdfexport.io.PdfExportResult
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +33,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -38,12 +45,239 @@ class PdfExportModule(
 ) : ReactContextBaseJavaModule(reactContext) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val liveCaptureLock = Any()
+    @Volatile private var liveCapture: LiveAudioCapture? = null
+
+    private class LiveAudioCapture(
+        val recorder: AudioRecord,
+        val output: RandomAccessFile,
+        val file: File,
+    ) {
+        @Volatile var running = true
+        @Volatile var bytesWritten = 0L
+        var thread: Thread? = null
+    }
 
     override fun getName(): String = "PdfExportModule"
 
+    @ReactMethod
+    fun addListener(eventName: String) {
+    }
+
+    @ReactMethod
+    fun removeListeners(count: Int) {
+    }
+
     override fun invalidate() {
+        val capture = synchronized(liveCaptureLock) {
+            liveCapture.also { it?.running = false }
+        }
+        capture?.let {
+            if (it.recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                it.recorder.stop()
+            }
+            it.thread?.join(1000)
+            it.recorder.release()
+            it.output.close()
+        }
+        synchronized(liveCaptureLock) { liveCapture = null }
         scope.cancel()
         super.invalidate()
+    }
+
+    @ReactMethod
+    fun startLiveAudioCapture(promise: Promise) {
+        scope.launch {
+            try {
+                val path = startLiveCapture()
+                withContext(Dispatchers.Main) { promise.resolve(path) }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    promise.reject("LIVE_AUDIO_START_ERROR", t.message ?: "Could not start microphone capture", t)
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun stopLiveAudioCapture(promise: Promise) {
+        scope.launch {
+            try {
+                val path = stopLiveCapture()
+                withContext(Dispatchers.Main) { promise.resolve(path) }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    promise.reject("LIVE_AUDIO_STOP_ERROR", t.message ?: "Could not stop microphone capture", t)
+                }
+            }
+        }
+    }
+
+    private fun startLiveCapture(): String {
+        synchronized(liveCaptureLock) {
+            check(liveCapture == null) { "A microphone recording is already active" }
+
+            val sampleRate = 16000
+            val minBufferSize = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            check(minBufferSize > 0) { "Android could not configure 16 kHz microphone capture" }
+            val recorder = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBufferSize * 2, 8192),
+            )
+            val file = File(reactContext.cacheDir, "live-${UUID.randomUUID()}.wav")
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder.release()
+                throw IllegalStateException("Android microphone recorder failed to initialize")
+            }
+
+            var output: RandomAccessFile? = null
+            try {
+                val audioOutput = RandomAccessFile(file, "rw")
+                output = audioOutput
+                audioOutput.setLength(0)
+                writeWavHeader(audioOutput, 0)
+                val capture = LiveAudioCapture(recorder, audioOutput, file)
+                recorder.startRecording()
+                liveCapture = capture
+                capture.thread = Thread({ readLiveAudio(capture) }, "FieldToRecordAudio").apply {
+                    isDaemon = true
+                    start()
+                }
+                return file.absolutePath
+            } catch (t: Throwable) {
+                liveCapture = null
+                recorder.release()
+                output?.close()
+                file.delete()
+                throw t
+            }
+        }
+    }
+
+    private fun readLiveAudio(capture: LiveAudioCapture) {
+        val buffer = ByteArray(4096)
+        val pending = ByteArrayOutputStream()
+        try {
+            while (capture.running) {
+                val count = capture.recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
+                if (count > 0) {
+                    capture.output.write(buffer, 0, count)
+                    capture.bytesWritten += count
+                    pending.write(buffer, 0, count)
+                    if (pending.size() >= 2048) {
+                        emitLiveAudioChunk(pending.toByteArray())
+                        pending.reset()
+                    }
+                } else if (capture.running) {
+                    throw IllegalStateException("Android microphone read failed ($count)")
+                }
+            }
+            if (pending.size() > 0) {
+                emitLiveAudioChunk(pending.toByteArray())
+            }
+        } catch (t: Throwable) {
+            if (capture.running) {
+                capture.running = false
+                emitLiveAudioError(t.message ?: "Microphone capture failed")
+            }
+        }
+    }
+
+    private fun emitLiveAudioChunk(pcm: ByteArray) {
+        val payload = Arguments.createMap().apply {
+            putString("pcmBase64", Base64.encodeToString(pcm, Base64.NO_WRAP))
+        }
+        emitDeviceEvent("LiveAudioChunk", payload)
+    }
+
+    private fun emitLiveAudioError(message: String) {
+        val payload = Arguments.createMap().apply { putString("message", message) }
+        emitDeviceEvent("LiveAudioError", payload)
+    }
+
+    private fun emitDeviceEvent(name: String, payload: com.facebook.react.bridge.WritableMap) {
+        if (reactContext.hasActiveReactInstance()) {
+            reactContext
+                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit(name, payload)
+        }
+    }
+
+    private fun stopLiveCapture(): String {
+        val capture = synchronized(liveCaptureLock) {
+            liveCapture.also { it?.running = false }
+        } ?: throw IllegalStateException("No microphone recording is active")
+
+        var failure: Throwable? = null
+        var released = false
+        try {
+            if (capture.recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                capture.recorder.stop()
+            }
+            capture.thread?.join(3000)
+            if (capture.thread?.isAlive == true) {
+                capture.recorder.release()
+                released = true
+                capture.thread?.join(1000)
+            }
+            if (capture.thread?.isAlive == true) {
+                throw IllegalStateException("Microphone capture did not stop")
+            }
+            writeWavHeader(capture.output, capture.bytesWritten)
+            capture.output.fd.sync()
+        } catch (t: Throwable) {
+            failure = t
+        } finally {
+            if (!released) {
+                capture.recorder.release()
+            }
+            capture.output.close()
+            synchronized(liveCaptureLock) {
+                if (liveCapture === capture) {
+                    liveCapture = null
+                }
+            }
+        }
+        failure?.let {
+            throw it
+        }
+        return capture.file.absolutePath
+    }
+
+    private fun writeWavHeader(output: RandomAccessFile, dataLength: Long) {
+        output.seek(0)
+        output.writeBytes("RIFF")
+        writeLittleEndianInt(output, (36L + dataLength).toInt())
+        output.writeBytes("WAVEfmt ")
+        writeLittleEndianInt(output, 16)
+        writeLittleEndianShort(output, 1)
+        writeLittleEndianShort(output, 1)
+        writeLittleEndianInt(output, 16000)
+        writeLittleEndianInt(output, 32000)
+        writeLittleEndianShort(output, 2)
+        writeLittleEndianShort(output, 16)
+        output.writeBytes("data")
+        writeLittleEndianInt(output, dataLength.toInt())
+        output.seek(44L + dataLength)
+    }
+
+    private fun writeLittleEndianInt(output: RandomAccessFile, value: Int) {
+        output.write(value and 0xff)
+        output.write((value shr 8) and 0xff)
+        output.write((value shr 16) and 0xff)
+        output.write((value shr 24) and 0xff)
+    }
+
+    private fun writeLittleEndianShort(output: RandomAccessFile, value: Int) {
+        output.write(value and 0xff)
+        output.write((value shr 8) and 0xff)
     }
 
     @ReactMethod

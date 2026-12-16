@@ -87,7 +87,9 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
       <View style={styles.body}>
         {activeTab === 'Record' ? (
           <RecordScreen
-            onAudioRecorded={audioPath => navigation.navigate('Transcript', { audioPath })}
+            onAudioRecorded={(audioPath, streamedTranscript) =>
+              navigation.navigate('Transcript', { audioPath, streamedTranscript })
+            }
             onSubmitText={transcript => navigation.navigate('Note', { transcript })}
             onRecordingTimerChange={setRecordingSeconds}
             onPendingUpdated={refreshStatus}

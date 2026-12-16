@@ -41,8 +41,13 @@ jest.mock('react-native-safe-area-context', () => {
     initialWindowMetrics: { frame, insets },
     SafeAreaProvider: ({ children }: { children: React.ReactNode }) =>
       ReactActual.createElement(View, null, children),
-    SafeAreaView: ({ children, style }: { children: React.ReactNode; style?: unknown }) =>
-      ReactActual.createElement(View, { style }, children),
+    SafeAreaView: ({
+      children,
+      style,
+    }: {
+      children: React.ReactNode;
+      style?: unknown;
+    }) => ReactActual.createElement(View, { style }, children),
     useSafeAreaInsets: () => insets,
     useSafeAreaFrame: () => frame,
   };
@@ -50,6 +55,7 @@ jest.mock('react-native-safe-area-context', () => {
 
 import App from '../App';
 import { checkBackend, transcribeAudio } from '../src/api';
+import { connectLiveTranscription } from '../src/liveTranscription';
 import { NativeModules } from 'react-native';
 import {
   countPendingDrafts,
@@ -207,11 +213,75 @@ test('transcribeAudio uses native PdfExportModule multipart upload when present'
     uploadMultipartFile: uploadMock,
   };
   try {
-    const res = await transcribeAudio('file:///data/user/0/com.fieldtorecord/files/test.mp4');
+    const res = await transcribeAudio(
+      'file:///data/user/0/com.fieldtorecord/files/test.mp4',
+    );
     expect(uploadMock).toHaveBeenCalledTimes(1);
     expect(res.silent).toBe(true);
     expect(res.text).toBe('');
   } finally {
     delete NativeModules.PdfExportModule;
+  }
+});
+
+test('live transcription streams PCM and resolves the finalized transcript', async () => {
+  const sent: Array<string | ArrayBuffer> = [];
+  const sockets: MockWebSocket[] = [];
+  class MockWebSocket {
+    static OPEN = 1;
+    readyState = MockWebSocket.OPEN;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    constructor(_url: string) {
+      sockets.push(this);
+    }
+    send(data: string | ArrayBuffer) {
+      sent.push(data);
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  }
+
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+  try {
+    const transcriptEvents: Array<{ type: string; text: string }> = [];
+    const connected = connectLiveTranscription(
+      event => transcriptEvents.push({ type: event.type, text: event.text }),
+      message => {
+        throw new Error(message);
+      },
+    );
+    for (let attempt = 0; attempt < 10 && sockets.length === 0; attempt += 1) {
+      await Promise.resolve();
+    }
+    const socket = sockets[0];
+    if (!socket) {
+      throw new Error('WebSocket was not created');
+    }
+    socket.onmessage?.({ data: JSON.stringify({ type: 'ready' }) });
+    const session = await connected;
+    expect(sent[0]).toBe(JSON.stringify({ type: 'start' }));
+
+    session.sendPcmBase64('AQIDBA==');
+    expect(Array.from(new Uint8Array(sent[1] as ArrayBuffer))).toEqual([
+      1, 2, 3, 4,
+    ]);
+    socket.onmessage?.({
+      data: JSON.stringify({ type: 'partial', utterance_id: 1, text: 'Hello' }),
+    });
+    expect(transcriptEvents).toEqual([{ type: 'partial', text: 'Hello' }]);
+
+    const finished = session.finish();
+    expect(sent[2]).toBe(JSON.stringify({ type: 'stop' }));
+    socket.onmessage?.({
+      data: JSON.stringify({ type: 'completed', transcript: 'Hello there.' }),
+    });
+    await expect(finished).resolves.toBe('Hello there.');
+  } finally {
+    globalThis.WebSocket = originalWebSocket;
   }
 });

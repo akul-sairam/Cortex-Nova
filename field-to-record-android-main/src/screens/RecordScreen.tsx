@@ -13,11 +13,17 @@ import {
   Linking,
 } from 'react-native';
 import Sound from 'react-native-nitro-sound';
+import {
+  connectLiveTranscription,
+  type LiveTranscriptEvent,
+  type LiveTranscriptionSession,
+} from '../liveTranscription';
+import { PdfExport } from '../native/PdfExport';
 import { saveHistoryItem } from '../storage';
 import { colors, spacing, font, radius } from '../theme';
 
 type Props = {
-  onAudioRecorded: (audioPath: string) => void;
+  onAudioRecorded: (audioPath: string, streamedTranscript?: string) => void;
   onSubmitText: (transcript: string) => void;
   onRecordingTimerChange: (seconds: number | null) => void;
   onPendingUpdated: () => void;
@@ -71,7 +77,13 @@ export default function RecordScreen({
   const [seconds, setSeconds] = useState(0);
   const [textOpen, setTextOpen] = useState(false);
   const [typedText, setTypedText] = useState('');
+  const [liveTranscript, setLiveTranscript] = useState('');
+  const [liveStatus, setLiveStatus] = useState('');
   const recordingRef = useRef(false);
+  const nativeRecordingRef = useRef(false);
+  const liveSessionRef = useRef<LiveTranscriptionSession | null>(null);
+  const liveSubscriptionRef = useRef<{ remove: () => void } | null>(null);
+  const transcriptSegmentsRef = useRef(new Map<number, string>());
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
 
   useEffect(() => {
@@ -81,9 +93,15 @@ export default function RecordScreen({
   useEffect(() => {
     return () => {
       if (recordingRef.current) {
-        Sound.stopRecorder().catch(() => {});
+        if (nativeRecordingRef.current) {
+          PdfExport.stopLiveAudioCapture()?.catch(() => {});
+        } else {
+          Sound.stopRecorder().catch(() => {});
+        }
         recordingRef.current = false;
       }
+      liveSubscriptionRef.current?.remove();
+      liveSessionRef.current?.cancel();
     };
   }, []);
 
@@ -122,10 +140,65 @@ export default function RecordScreen({
         Alert.alert('Microphone needed', 'Allow microphone permission to record.');
         return;
       }
-      await Sound.startRecorder(undefined, {
-        AudioSamplingRate: 16000,
-        AudioChannels: 1,
-      });
+
+      transcriptSegmentsRef.current.clear();
+      setLiveTranscript('');
+      setLiveStatus('');
+      if (Platform.OS === 'android') {
+        let session: LiveTranscriptionSession | null = null;
+        let subscription: { remove: () => void } | null = null;
+        try {
+          session = await connectLiveTranscription(
+            (event: LiveTranscriptEvent) => {
+              transcriptSegmentsRef.current.set(event.utterance_id, event.text);
+              const text = [...transcriptSegmentsRef.current.entries()]
+                .sort(([left], [right]) => left - right)
+                .map(([, segment]) => segment)
+                .filter(Boolean)
+                .join(' ');
+              setLiveTranscript(text);
+            },
+            message => {
+              setLiveStatus(
+                `Live transcription stopped (${message}). Recording continues; transcription will run after you stop.`,
+              );
+            },
+          );
+          subscription = PdfExport.addLiveAudioListener(event => {
+            if (event.error) {
+              setLiveStatus(
+                `Live transcription stopped (${event.error}). Recording continues; transcription will run after you stop.`,
+              );
+            } else if (event.pcmBase64) {
+              session?.sendPcmBase64(event.pcmBase64);
+            }
+          });
+          const nativeCapture = PdfExport.startLiveAudioCapture();
+          if (!nativeCapture) {
+            throw new Error('Native live audio capture is unavailable');
+          }
+          await nativeCapture;
+          liveSessionRef.current = session;
+          liveSubscriptionRef.current = subscription;
+          nativeRecordingRef.current = true;
+          setLiveStatus('Live transcription connected');
+        } catch {
+          subscription?.remove();
+          session?.cancel();
+          setLiveStatus(
+            'Live transcription unavailable. The recording will be transcribed after you stop.',
+          );
+          await Sound.startRecorder(undefined, {
+            AudioSamplingRate: 16000,
+            AudioChannels: 1,
+          });
+        }
+      } else {
+        await Sound.startRecorder(undefined, {
+          AudioSamplingRate: 16000,
+          AudioChannels: 1,
+        });
+      }
       setSeconds(0);
       setRecording(true);
     } catch (e) {
@@ -138,11 +211,33 @@ export default function RecordScreen({
   const stop = async () => {
     setBusy(true);
     try {
-      const path = await Sound.stopRecorder();
+      const path = nativeRecordingRef.current
+        ? await (PdfExport.stopLiveAudioCapture() ??
+            Promise.reject(new Error('Could not stop audio capture')))
+        : await Sound.stopRecorder();
+      nativeRecordingRef.current = false;
       setRecording(false);
       setSeconds(0);
-      onAudioRecorded(path);
+      let streamedTranscript: string | undefined;
+      const liveSession = liveSessionRef.current;
+      liveSessionRef.current = null;
+      if (liveSession) {
+        try {
+          streamedTranscript = await liveSession.finish();
+        } catch {
+          setLiveStatus('Using the completed recording for transcription.');
+        } finally {
+          liveSubscriptionRef.current?.remove();
+          liveSubscriptionRef.current = null;
+        }
+      }
+      onAudioRecorded(path, streamedTranscript);
     } catch (e) {
+      nativeRecordingRef.current = false;
+      liveSessionRef.current?.cancel();
+      liveSessionRef.current = null;
+      liveSubscriptionRef.current?.remove();
+      liveSubscriptionRef.current = null;
       setRecording(false);
       Alert.alert('Could not stop recording', String(e));
     } finally {
@@ -222,6 +317,17 @@ export default function RecordScreen({
               {recording ? 'Recording in progress' : 'Tap to dictate'}
             </Text>
           </TouchableOpacity>
+          {liveStatus ? (
+            <Text style={styles.liveStatus}>{liveStatus}</Text>
+          ) : null}
+          {liveTranscript ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={styles.liveTranscript}
+            >
+              {liveTranscript}
+            </Text>
+          ) : null}
         </View>
 
         <View style={styles.textDock}>
@@ -344,6 +450,21 @@ const styles = StyleSheet.create({
   },
   micSubActive: {
     color: '#FEE4E2',
+  },
+  liveStatus: {
+    fontSize: font.small,
+    color: colors.textMuted,
+    textAlign: 'center',
+    marginTop: spacing.md,
+  },
+  liveTranscript: {
+    width: '100%',
+    fontSize: font.body,
+    lineHeight: 24,
+    color: colors.text,
+    textAlign: 'center',
+    marginTop: spacing.md,
+    paddingHorizontal: spacing.sm,
   },
   textDock: {
     marginTop: spacing.md,

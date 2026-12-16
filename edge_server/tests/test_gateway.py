@@ -6,6 +6,7 @@ import io
 import sqlite3
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -38,6 +39,41 @@ class _FakeSTT:
                 rtf=0.012,
             )
         ]
+
+
+class _FakeStreamingSTT:
+    def __init__(self) -> None:
+        self.config = SimpleNamespace(frame_samples=512)
+        self.on_event = None
+        self.frames: list[np.ndarray] = []
+
+    def start_stream_session(self) -> None:
+        self.frames.clear()
+
+    def push_audio_frame(self, frame: np.ndarray) -> None:
+        self.frames.append(frame)
+        self.on_event(
+            TranscriptionEvent(
+                type="partial",
+                text="Patient reports chest pain",
+                utterance_id=1,
+                latency_ms=20.0,
+                audio_duration_s=1.0,
+                rtf=0.02,
+            )
+        )
+
+    def stop_stream_session(self) -> None:
+        self.on_event(
+            TranscriptionEvent(
+                type="final",
+                text="Patient reports chest pain.",
+                utterance_id=1,
+                latency_ms=35.0,
+                audio_duration_s=1.2,
+                rtf=0.03,
+            )
+        )
 
 
 def _make_wav_bytes(seconds: float = 0.5, sr: int = 16000) -> bytes:
@@ -140,6 +176,35 @@ def test_ledger_detects_tampering(tmp_path: Path) -> None:
     check = ledger.verify_chain()
     assert check["valid"] is False
     assert check["invalid_block_id"] == 1
+
+
+def test_websocket_transcribes_pcm_while_recording(tmp_path: Path) -> None:
+    fake_stt = _FakeStreamingSTT()
+    app = create_app(
+        stt_pipeline=fake_stt,
+        ledger_path=tmp_path / "stream_ledger.db",
+        use_ner=False,
+        load_stt=False,
+    )
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/transcribe") as websocket:
+            assert websocket.receive_json() == {"type": "ready"}
+            websocket.send_json({"type": "start"})
+            websocket.send_bytes(np.arange(512, dtype=np.int16).tobytes())
+            partial = websocket.receive_json()
+            assert partial["type"] == "partial"
+            assert partial["text"] == "Patient reports chest pain"
+
+            websocket.send_json({"type": "stop"})
+            while True:
+                message = websocket.receive_json()
+                if message["type"] == "completed":
+                    break
+
+    assert "Patient reports chest pain." in message["transcript"]
+    assert len(fake_stt.frames) == 1
+    assert fake_stt.frames[0].shape == (512,)
 
 
 def _make_mp4_aac_bytes(seconds: float = 0.5, sr: int = 16000) -> bytes:

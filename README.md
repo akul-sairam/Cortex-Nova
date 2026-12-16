@@ -27,7 +27,7 @@ An offline, edge-deployed clinical dictation and handover system linking four mo
 
 - **Top Status Header (`TIME | SYNC STATUS`):** Live shift clock/recording timer on the left and live edge backend & pending-sync status badge on the right (`GET /api/health`).
 - **Bottom Menu (`REC | VIEW REC | PROFILE`):**
-  - **`REC` (`RecordScreen`):** Centered **`MIC`** box for offline audio capture (16 kHz mono via `react-native-nitro-sound` -> `TranscriptScreen` editable text with silence/no-speech warning banner) plus lower **`TEXT`** dictation panel (`Sample` / `Save Draft` / `Extract JSON`) routing directly to `NoteScreen`.
+  - **`REC` (`RecordScreen`):** Centered **`MIC`** records 16 kHz mono audio. Android streams microphone PCM to `/ws/transcribe` for interim text while you speak and saves a WAV for review; if streaming is unavailable, the completed recording is uploaded for transcription. iOS retains file-based transcription after Stop. The screen also has a lower **`TEXT`** dictation panel (`Sample` / `Save Draft` / `Extract JSON`) routing directly to `NoteScreen`.
   - **`VIEW REC` (`HistoryScreen`):** Debounced searchable shift record list combining synced SQLite audit records and lazy-loaded local `AsyncStorage` offline drafts, with direct **Open Note**, **Export PDF**, and **Extract & Seal** actions.
   - **`PROFILE` (`ProfileScreen`):** Clinician Name & Unit/Call Sign settings, **Verify SHA-256 Audit Chain** (`GET /api/ledger/verify`), and **Sync Offline Drafts**. (Backend routing concurrently probes `10.0.2.2:8000` for Emulator and `127.0.0.1:8000` for USB `adb reverse`.)
 

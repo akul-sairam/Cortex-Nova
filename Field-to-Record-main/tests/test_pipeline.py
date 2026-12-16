@@ -84,3 +84,17 @@ def test_sample_ems_note_extracts_cardiac_procedures():
     assert "12-lead ecg" in procs
     assert any(obs["status"] == "NEGATED" for obs in result["observations"])
 
+
+def test_comma_separated_allergy_does_not_swallow_administered_medications():
+    result = process_transcript(
+        "45-year-old male with chest pain, HR 128, BP 90/60, SpO2 88%, "
+        "allergic to penicillin, given aspirin 325 mg oral and Calpol 650 mg oral.",
+        use_ner=False,
+    )
+    assert result["alerts"] == ["Allergy: penicillin"]
+    meds = [e for e in result["events"] if e["event_type"] == "medication_administration"]
+    assert [(m["medication"]["name"], m["dose"]["value"]) for m in meds] == [
+        ("aspirin", 325),
+        ("paracetamol", 650),
+    ]
+

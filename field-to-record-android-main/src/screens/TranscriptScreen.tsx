@@ -24,7 +24,7 @@ import { colors, spacing, font, radius } from '../theme';
 type Props = NativeStackScreenProps<RootStackParamList, 'Transcript'>;
 
 export default function TranscriptScreen({ navigation, route }: Props) {
-  const { audioPath } = route.params;
+  const { audioPath, streamedTranscript } = route.params;
   const insets = useSafeAreaInsets();
   const [text, setText] = useState('');
   const [silentAudio, setSilentAudio] = useState(false);
@@ -36,6 +36,12 @@ export default function TranscriptScreen({ navigation, route }: Props) {
     setLoading(true);
     setError(null);
     setSilentAudio(false);
+    if (streamedTranscript !== undefined) {
+      setText(streamedTranscript);
+      setSilentAudio(!streamedTranscript.trim());
+      setLoading(false);
+      return;
+    }
     transcribeAudio(audioPath)
       .then(res => {
         setText(res.text);
@@ -43,7 +49,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       })
       .catch(e => setError(e?.message ?? 'Could not reach the edge server.'))
       .finally(() => setLoading(false));
-  }, [audioPath]);
+  }, [audioPath, streamedTranscript]);
 
   useEffect(() => {
     load();

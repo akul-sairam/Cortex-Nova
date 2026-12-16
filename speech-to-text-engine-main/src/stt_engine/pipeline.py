@@ -76,6 +76,7 @@ class STTPipeline:
         self._last_partial_time = 0.0
         self._last_partial_text = ""
         self._stream_worker: threading.Thread | None = None
+        self._worker_errors: list[Exception] = []
 
     def _enqueue_job(self, job: _ASRJob) -> None:
         """Enqueue an ASR job, dropping stale partial jobs if CPU is behind."""
@@ -87,6 +88,7 @@ class STTPipeline:
             while not self._job_queue.empty():
                 try:
                     item = self._job_queue.get_nowait()
+                    self._job_queue.task_done()
                     if item is None or item.is_final:
                         kept.append(item)
                 except queue.Empty:
@@ -96,10 +98,13 @@ class STTPipeline:
                     self._job_queue.put_nowait(item)
                 except queue.Full:
                     break
-        try:
-            self._job_queue.put_nowait(job)
-        except queue.Full:
-            pass
+        if job.is_final:
+            self._job_queue.put(job)
+        else:
+            try:
+                self._job_queue.put_nowait(job)
+            except queue.Full:
+                pass
 
     def _asr_worker(self, collected: list[TranscriptionEvent] | None = None) -> None:
         while True:
@@ -138,8 +143,29 @@ class STTPipeline:
                     collected.append(event)
                 if self.on_event is not None:
                     self.on_event(event)
+            except Exception as exc:
+                self._worker_errors.append(exc)
             finally:
                 self._job_queue.task_done()
+
+    def _stop_asr_worker(self, worker: threading.Thread) -> None:
+        if worker.is_alive():
+            self._job_queue.put(None)
+            worker.join()
+
+        if not self._job_queue.empty():
+            while True:
+                try:
+                    self._job_queue.get_nowait()
+                    self._job_queue.task_done()
+                except queue.Empty:
+                    break
+            raise RuntimeError("ASR worker stopped before completing queued transcription jobs")
+
+        if self._worker_errors:
+            error = self._worker_errors.pop(0)
+            self._worker_errors.clear()
+            raise RuntimeError(f"ASR worker failed: {error}") from error
 
     def _handle_frame(self, frame: np.ndarray) -> None:
         seg_event = self.segmenter.process_frame(frame, include_active_audio=False)
@@ -196,6 +222,7 @@ class STTPipeline:
         """Capture live microphone audio and emit transcription events until stopped."""
         stop = stop_event or threading.Event()
         self.segmenter.reset()
+        self._worker_errors.clear()
         worker = threading.Thread(target=self._asr_worker, daemon=True)
         worker.start()
 
@@ -212,13 +239,13 @@ class STTPipeline:
                         self._handle_frame(frame)
         finally:
             self._flush_tail()
-            self._job_queue.put(None)
-            worker.join(timeout=10.0)
+            self._stop_asr_worker(worker)
 
     def run_wav(self, wav_path: Path, realtime: bool = False) -> list[TranscriptionEvent]:
         """Process a WAV file through the full VAD + ASR pipeline."""
         events: list[TranscriptionEvent] = []
         self.segmenter.reset()
+        self._worker_errors.clear()
         worker = threading.Thread(target=self._asr_worker, args=(events,), daemon=True)
         worker.start()
 
@@ -233,8 +260,7 @@ class STTPipeline:
 
             self._flush_tail()
         finally:
-            self._job_queue.put(None)
-            worker.join(timeout=30.0)
+            self._stop_asr_worker(worker)
 
         return events
 
@@ -337,6 +363,7 @@ class STTPipeline:
         self._utterance_id = 0
         self._last_partial_time = 0.0
         self._last_partial_text = ""
+        self._worker_errors.clear()
         self.segmenter.reset()
         self._stream_worker = threading.Thread(target=self._asr_worker, daemon=True)
         self._stream_worker.start()
@@ -348,14 +375,16 @@ class STTPipeline:
     def stop_stream_session(self) -> None:
         """Flush any active utterance and stop the external-frame worker."""
         self._flush_tail()
-        if self._stream_worker is not None:
-            self._job_queue.put(None)
-            self._stream_worker.join(timeout=10.0)
-            self._stream_worker = None
+        worker = self._stream_worker
+        if worker is not None:
+            try:
+                self._stop_asr_worker(worker)
+            finally:
+                self._stream_worker = None
+                self.segmenter.reset()
         while not self._job_queue.empty():
             try:
                 self._job_queue.get_nowait()
                 self._job_queue.task_done()
             except queue.Empty:
                 break
-        self.segmenter.reset()
