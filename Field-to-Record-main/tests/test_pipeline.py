@@ -46,3 +46,41 @@ def test_multiple_medication_events():
     assert result["events"][1]["dose"]["value"] == 500
     assert result["events"][1]["route"]["value"] == "oral"
 
+
+def test_brand_to_generic_normalization_and_decimal_preservation():
+    from nlp.preprocessing import preprocess
+
+    assert preprocess("Administered epinephrine 1.5 mg IV.") == "Administered epinephrine 1.5 mg IV."
+    result = process_transcript(
+        "Given Calpol 650 PO for fever and Dolo 500 orally. "
+        "BP 148/92, HR 112, SpO2 92%. Allergic to penicillin. History of asthma.",
+        use_ner=False,
+    )
+    assert "source_start" in result["record_metadata"]
+    assert "source_end" in result["record_metadata"]
+    meds = [e for e in result["events"] if e["event_type"] == "medication_administration"]
+    assert len(meds) == 2
+    assert meds[0]["medication"]["name"] == "paracetamol"
+    assert meds[0]["medication"]["source_text"] == "Calpol"
+    assert meds[0]["dose"]["value"] == 650
+    assert meds[0]["dose"]["unit"] == "mg"
+    assert meds[1]["medication"]["name"] == "paracetamol"
+    assert meds[1]["medication"]["source_text"] == "Dolo"
+    assert meds[1]["dose"]["value"] == 500
+    assert any(a == "Allergy: penicillin" for a in result["alerts"])
+    assert any("asthma" in h.lower() for h in result["historical_context"])
+    assert any(v["label"] == "SpO2" and v["abnormal"] is True for v in result["vitals"])
+
+
+def test_sample_ems_note_extracts_cardiac_procedures():
+    sample = (
+        "At 10:48 AM, administered morphine 4 mg IV for severe chest pain. "
+        "Started continuous cardiac monitoring and obtained 12-lead ECG. "
+        "Patient denies shortness of breath."
+    )
+    result = process_transcript(sample, use_ner=False)
+    procs = [e["procedure"]["name"].lower() for e in result["events"] if e["event_type"] == "procedure"]
+    assert "cardiac monitoring" in procs
+    assert "12-lead ecg" in procs
+    assert any(obs["status"] == "NEGATED" for obs in result["observations"])
+

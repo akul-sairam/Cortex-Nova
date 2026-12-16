@@ -7,12 +7,88 @@ import android.graphics.pdf.PdfDocument
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.util.TypedValue
 import com.fieldtorecord.pdfexport.model.*
 import java.io.OutputStream
-import kotlin.math.ceil
 
 data class PdfRenderStats(val pageCount: Int, val sizeBytes: Long)
+
+private data class PaintKey(
+    val size: Float,
+    val bold: Boolean,
+    val color: Int,
+    val monospace: Boolean,
+)
+
+private class RenderPaintCache(config: PdfConfig) {
+    private val textPaints = HashMap<PaintKey, TextPaint>(12)
+    val headerBorderPaint = Paint().apply {
+        color = config.borderColor
+        strokeWidth = 1f
+    }
+    val rowBorderPaint = Paint().apply {
+        color = config.borderColor
+        strokeWidth = 0.75f
+    }
+
+    fun textPaint(
+        textSize: Float,
+        bold: Boolean,
+        color: Int,
+        monospace: Boolean = false,
+    ): TextPaint {
+        val key = PaintKey(textSize, bold, color, monospace)
+        return textPaints.getOrPut(key) {
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.textSize = textSize
+                this.typeface = if (monospace) Typeface.MONOSPACE else Typeface.SANS_SERIF
+                if (bold) isFakeBoldText = true
+                this.color = color
+                fontFeatureSettings = "tnum"
+            }
+        }
+    }
+}
+
+private class MeasuredRow(val layouts: List<StaticLayout>, val height: Float)
+
+private class PlacedOp(
+    val y: Float,
+    val draw: (Canvas, Float) -> Unit,
+)
+
+private class PageBuilder(
+    private val contentTop: Float,
+    private val contentBottom: Float,
+) {
+    val pages = mutableListOf<MutableList<PlacedOp>>(mutableListOf())
+    var y: Float = contentTop
+        private set
+
+    fun remaining(): Float = contentBottom - y
+
+    fun startNewPageIfUsed() {
+        if (y > contentTop) {
+            pages.add(mutableListOf())
+            y = contentTop
+        }
+    }
+
+    fun ensureSpace(height: Float) {
+        if (y + height > contentBottom && y > contentTop) {
+            startNewPageIfUsed()
+        }
+    }
+
+    fun emit(height: Float, draw: (Canvas, Float) -> Unit) {
+        ensureSpace(height)
+        pages.last().add(PlacedOp(y, draw))
+        y += height
+    }
+
+    fun advance(gap: Float) {
+        y = minOf(contentBottom, y + gap)
+    }
+}
 
 object NativePdfRenderer {
     fun render(
@@ -23,96 +99,297 @@ object NativePdfRenderer {
         headerStatus: String = "UNSPECIFIED",
         footerGeneratedAt: String = "Unspecified time",
     ): PdfRenderStats {
-        val measured = PdfMeasurePass.measure(blocks, config)
-        val document = PdfDocument()
-        var opened: PdfDocument.Page? = null
-        var canvas: Canvas? = null
-        var pageNumber = 0
-        var y = 0f
+        val paints = RenderPaintCache(config)
         val contentTop = config.marginPt + config.runningHeaderHeightPt
         val contentBottom = config.pageSize.pointsHeight - config.marginPt - config.runningFooterHeightPt
-        val contentWidth = config.pageSize.pointsWidth - config.marginPt * 2f
-        val bytesBefore = outputStream
+        val contentWidth = (config.pageSize.pointsWidth - config.marginPt * 2f).coerceAtLeast(40f)
 
-        fun openPage() {
-            pageNumber++
-            val info = PdfDocument.PageInfo.Builder(
-                config.pageSize.pointsWidth.toInt(),
-                config.pageSize.pointsHeight.toInt(),
-                pageNumber
-            ).create()
-            val page = document.startPage(info)
-            opened = page
-            canvas = page.canvas
-            y = contentTop
-            drawRunningHeader(canvas!!, pageNumber, blocks, config, headerDocumentId, headerStatus)
-        }
+        val builder = PageBuilder(contentTop, contentBottom)
+        layoutBlocks(builder, blocks, contentWidth, config, paints)
+        val totalPages = builder.pages.size.coerceAtLeast(1)
 
-        fun finishPage() {
-            val current = opened ?: return
-            drawRunningFooter(current.canvas, pageNumber, config, headerDocumentId,
-                footerGeneratedAt, measured.totalPages)
-            document.finishPage(current)
-            opened = null
-            canvas = null
-        }
-
+        val document = PdfDocument()
+        var opened: PdfDocument.Page? = null
         try {
-            openPage()
-            blocks.forEach { block ->
-                val blockHeight = estimateApproximateHeight(block, contentWidth)
-                if (y + blockHeight > contentBottom) {
-                    finishPage()
-                    openPage()
-                }
-
-                when (block) {
-                    is HeaderBannerBlock -> drawHeaderBanner(canvas!!, block, y, contentWidth, config)
-                        .also { y += it }
-                    is CalloutBlock -> drawCallouts(canvas!!, block, y, contentWidth, config)
-                        .also { y += it }
-                    is KeyValueGridBlock -> drawGrid(canvas!!, block, y, contentWidth, config)
-                        .also { y += it }
-                    is TableBlock -> y = drawTable(canvas!!, block, y, contentBottom, contentWidth,
-                        config, ::finishPage, ::openPage) { canvas!! }
-                    is TextSectionBlock -> drawTextSection(canvas!!, block, y, contentWidth, config)
-                        .also { y += it }
-                    is SealBlock -> drawSeal(canvas!!, block, y, contentWidth, config)
-                        .also { y += it }
-                }
+            builder.pages.forEachIndexed { index, ops ->
+                val pageNumber = index + 1
+                val info = PdfDocument.PageInfo.Builder(
+                    config.pageSize.pointsWidth.toInt(),
+                    config.pageSize.pointsHeight.toInt(),
+                    pageNumber,
+                ).create()
+                val page = document.startPage(info)
+                opened = page
+                val canvas = page.canvas
+                drawRunningHeader(canvas, blocks, config, headerDocumentId, headerStatus, paints)
+                ops.forEach { op -> op.draw(canvas, op.y) }
+                drawRunningFooter(
+                    canvas,
+                    pageNumber,
+                    config,
+                    headerDocumentId,
+                    footerGeneratedAt,
+                    totalPages,
+                    paints,
+                )
+                document.finishPage(page)
+                opened = null
             }
-            if (opened != null) finishPage()
 
             document.writeTo(outputStream)
-            return PdfRenderStats(pageNumber, 0L)
+            return PdfRenderStats(totalPages, 0L)
         } finally {
             opened?.let { document.finishPage(it) }
             document.close()
         }
     }
 
+    private fun layoutBlocks(
+        builder: PageBuilder,
+        blocks: List<PdfBlock>,
+        width: Float,
+        config: PdfConfig,
+        paints: RenderPaintCache,
+    ) {
+        blocks.forEach { block ->
+            when (block) {
+                is HeaderBannerBlock -> {
+                    builder.emit(72f) { canvas, top ->
+                        drawHeaderBanner(canvas, block, top, config, paints)
+                    }
+                }
+                is CalloutBlock -> {
+                    block.alerts.forEach { alert ->
+                        val layout = staticLayout("! $alert", width, false, 9f, config.criticalColor, paints)
+                        val opHeight = layout.height + 8f
+                        builder.emit(opHeight) { canvas, top ->
+                            canvas.save()
+                            canvas.translate(config.marginPt, top)
+                            layout.draw(canvas)
+                            canvas.restore()
+                        }
+                    }
+                    builder.advance(4f)
+                }
+                is KeyValueGridBlock -> {
+                    val columns = block.columns.coerceIn(1, 2)
+                    val gap = 10f
+                    val columnWidth = (width - gap * (columns - 1)) / columns
+                    block.pairs.chunked(columns).forEach { row ->
+                        val measured = row.map { pair ->
+                            val keyL = staticLayout(pair.first, columnWidth, true, 7f, config.mutedTextColor, paints)
+                            val valL = staticLayout(pair.second, columnWidth, false, 9f, config.textColor, paints)
+                            keyL to valL
+                        }
+                        val rowHeight = maxOf(
+                            34f,
+                            (measured.maxOfOrNull { it.first.height + it.second.height } ?: 24) + 10f,
+                        )
+                        builder.emit(rowHeight) { canvas, top ->
+                            measured.forEachIndexed { colIndex, (keyL, valL) ->
+                                val x = config.marginPt + colIndex * (columnWidth + gap)
+                                canvas.save()
+                                canvas.translate(x, top)
+                                keyL.draw(canvas)
+                                canvas.translate(0f, keyL.height.toFloat())
+                                valL.draw(canvas)
+                                canvas.restore()
+                            }
+                        }
+                    }
+                    builder.advance(6f)
+                }
+                is TableBlock -> layoutTable(builder, block, width, config, paints)
+                is TextSectionBlock -> layoutTextSection(builder, block, width, config, paints)
+                is SealBlock -> layoutSeal(builder, block, width, config, paints)
+            }
+        }
+    }
+
+    private fun layoutTable(
+        builder: PageBuilder,
+        block: TableBlock,
+        width: Float,
+        config: PdfConfig,
+        paints: RenderPaintCache,
+    ) {
+        val columnCount = block.headers.size.coerceAtLeast(1)
+        val gap = 4f
+        val totalGap = gap * (columnCount - 1)
+        val availableColWidth = (width - totalGap).coerceAtLeast(24f)
+
+        val normalizedWeights = block.columnWeights.ifEmpty {
+            List(columnCount) { 1f }
+        }.let { weights ->
+            val padded = weights.toMutableList()
+            while (padded.size < columnCount) padded += 1f
+            padded.take(columnCount)
+        }
+        val totalWeight = normalizedWeights.sum().coerceAtLeast(1f)
+        val columnWidths = normalizedWeights.map { availableColWidth * it / totalWeight }
+
+        val titlePaint = paints.textPaint(10f, true, config.textColor)
+        val measuredHeader = measureTableRow(block.headers, true, width, columnWidths, config, paints)
+        val headerBlockHeight = 22f + measuredHeader.height
+
+        fun emitTableHeader(titleText: String) {
+            builder.emit(headerBlockHeight) { canvas, top ->
+                canvas.drawText(titleText, config.marginPt, top + 12f, titlePaint)
+                drawMeasuredRow(canvas, measuredHeader, top + 22f, width, gap, config, columnWidths, paints)
+            }
+        }
+
+        val firstRow = block.rows.firstOrNull()?.let {
+            measureTableRow(it, false, width, columnWidths, config, paints)
+        }
+        val minStartHeight = headerBlockHeight + (firstRow?.height ?: 0f)
+        if (builder.remaining() < minStartHeight) {
+            builder.startNewPageIfUsed()
+        }
+        emitTableHeader(block.title)
+
+        block.rows.forEachIndexed { index, row ->
+            val measuredRow = if (index == 0 && firstRow != null) {
+                firstRow
+            } else {
+                measureTableRow(row, false, width, columnWidths, config, paints)
+            }
+            if (builder.remaining() < measuredRow.height) {
+                builder.startNewPageIfUsed()
+                if (block.repeatHeader) {
+                    emitTableHeader("${block.title} (cont.)")
+                }
+            }
+            builder.emit(measuredRow.height) { canvas, top ->
+                drawMeasuredRow(canvas, measuredRow, top, width, gap, config, columnWidths, paints)
+            }
+        }
+        builder.advance(10f)
+    }
+
+    private fun layoutTextSection(
+        builder: PageBuilder,
+        block: TextSectionBlock,
+        width: Float,
+        config: PdfConfig,
+        paints: RenderPaintCache,
+    ) {
+        val headingPaint = paints.textPaint(10f, true, config.textColor)
+        val layout = staticLayout(
+            block.body,
+            width,
+            false,
+            if (block.monospace) 8f else 9f,
+            config.textColor,
+            paints,
+            block.monospace,
+        )
+        val lineCount = layout.lineCount
+        if (lineCount == 0) {
+            builder.emit(24f) { canvas, top ->
+                canvas.drawText(block.heading, config.marginPt, top + 12f, headingPaint)
+            }
+            return
+        }
+
+        val firstLineHeight = (layout.getLineBottom(0) - layout.getLineTop(0)).toFloat()
+        if (builder.remaining() < 22f + firstLineHeight) {
+            builder.startNewPageIfUsed()
+        }
+
+        var lineIdx = 0
+        var isFirstSlice = true
+        while (lineIdx < lineCount) {
+            val headingHeight = 22f
+            val headingText = if (isFirstSlice) block.heading else "${block.heading} (cont.)"
+            if (builder.remaining() < headingHeight + firstLineHeight) {
+                builder.startNewPageIfUsed()
+            }
+
+            val availForText = (builder.remaining() - headingHeight).coerceAtLeast(firstLineHeight)
+            val sliceStartTop = layout.getLineTop(lineIdx)
+            var endLine = lineIdx
+            while (endLine < lineCount) {
+                val nextBottom = layout.getLineBottom(endLine)
+                if (nextBottom - sliceStartTop > availForText && endLine > lineIdx) {
+                    break
+                }
+                endLine++
+            }
+            val sliceBottom = layout.getLineBottom(endLine - 1)
+            val sliceHeight = (sliceBottom - sliceStartTop).toFloat().coerceAtLeast(1f)
+            val capturedStartTop = sliceStartTop
+            val capturedBottom = sliceBottom
+
+            builder.emit(headingHeight + sliceHeight + 8f) { canvas, top ->
+                canvas.drawText(headingText, config.marginPt, top + 12f, headingPaint)
+                val textTop = top + headingHeight
+                canvas.save()
+                canvas.translate(config.marginPt, textTop - capturedStartTop)
+                canvas.clipRect(0f, capturedStartTop.toFloat(), width, capturedBottom.toFloat())
+                layout.draw(canvas)
+                canvas.restore()
+            }
+            lineIdx = endLine
+            isFirstSlice = false
+        }
+    }
+
+    private fun layoutSeal(
+        builder: PageBuilder,
+        block: SealBlock,
+        width: Float,
+        config: PdfConfig,
+        paints: RenderPaintCache,
+    ) {
+        val titlePaint = paints.textPaint(9f, true, config.textColor)
+        val layouts = block.entries.map { (key, value) ->
+            staticLayout("$key: $value", width, false, 7f, config.mutedTextColor, paints, true)
+        }
+        val firstEntryHeight = (layouts.firstOrNull()?.height ?: 0) + 4f
+        if (builder.remaining() < 22f + firstEntryHeight) {
+            builder.startNewPageIfUsed()
+        }
+        builder.emit(20f) { canvas, top ->
+            canvas.drawText(block.title, config.marginPt, top + 12f, titlePaint)
+        }
+        layouts.forEach { layout ->
+            val h = layout.height + 4f
+            builder.emit(h) { canvas, top ->
+                canvas.save()
+                canvas.translate(config.marginPt, top)
+                layout.draw(canvas)
+                canvas.restore()
+            }
+        }
+    }
+
     private fun drawRunningHeader(
         canvas: Canvas,
-        pageNumber: Int,
         blocks: List<PdfBlock>,
         config: PdfConfig,
         documentId: String,
         status: String,
+        paints: RenderPaintCache,
     ) {
         val header = blocks.filterIsInstance<HeaderBannerBlock>().firstOrNull()
         val title = header?.title ?: "Document"
-        val paint = textPaint(8f, true, config.textColor)
-        canvas.drawText(title.take(70), config.marginPt, config.marginPt + 8f, paint)
-        paint.textSize = 7f
-        paint.isFakeBoldText = false
-        canvas.drawText("$documentId  |  $status", config.marginPt,
-            config.marginPt + 21f, paint)
-        val border = Paint().apply {
-            color = config.borderColor
-            strokeWidth = 1f
-        }
-        canvas.drawLine(config.marginPt, config.marginPt + 30f,
-            config.pageSize.pointsWidth - config.marginPt, config.marginPt + 30f, border)
+        val titlePaint = paints.textPaint(8f, true, config.textColor)
+        canvas.drawText(title.take(70), config.marginPt, config.marginPt + 8f, titlePaint)
+        val subPaint = paints.textPaint(7f, false, config.textColor)
+        canvas.drawText(
+            "$documentId  |  $status",
+            config.marginPt,
+            config.marginPt + 21f,
+            subPaint,
+        )
+        canvas.drawLine(
+            config.marginPt,
+            config.marginPt + 30f,
+            config.pageSize.pointsWidth - config.marginPt,
+            config.marginPt + 30f,
+            paints.headerBorderPaint,
+        )
     }
 
     private fun drawRunningFooter(
@@ -122,224 +399,84 @@ object NativePdfRenderer {
         documentId: String,
         generatedAt: String,
         totalPages: Int,
+        paints: RenderPaintCache,
     ) {
         val y = config.pageSize.pointsHeight - config.marginPt + 4f
-        val paint = textPaint(7f, false, config.mutedTextColor)
-        canvas.drawText("$documentId | $generatedAt | Page $pageNumber of $totalPages",
-            config.marginPt, y, paint)
+        val paint = paints.textPaint(7f, false, config.mutedTextColor)
+        canvas.drawText(
+            "$documentId | $generatedAt | Page $pageNumber of $totalPages",
+            config.marginPt,
+            y,
+            paint,
+        )
     }
 
     private fun drawHeaderBanner(
         canvas: Canvas,
         block: HeaderBannerBlock,
         startY: Float,
-        width: Float,
         config: PdfConfig,
-    ): Float {
+        paints: RenderPaintCache,
+    ) {
         val accent = when (block.statusSeverity) {
             PdfStatusSeverity.CRITICAL -> config.criticalColor
             PdfStatusSeverity.WARNING -> config.warningColor
             PdfStatusSeverity.NORMAL -> config.textColor
         }
-        val paint = textPaint(16f, true, config.textColor)
-        var y = startY
-        canvas.drawText(block.title.take(90), config.marginPt, y + 18f, paint)
-        y += 28f
-        val meta = textPaint(8f, false, config.mutedTextColor)
-        canvas.drawText("${block.documentId} | ${block.generatedAt}", config.marginPt, y + 10f, meta)
-        y += 18f
-        val status = textPaint(8f, true, accent)
-        canvas.drawText(block.statusTag.take(40), config.marginPt, y + 10f, status)
-        y += 20f
-        return y - startY
+        val paint = paints.textPaint(16f, true, config.textColor)
+        canvas.drawText(block.title.take(90), config.marginPt, startY + 18f, paint)
+        val meta = paints.textPaint(8f, false, config.mutedTextColor)
+        canvas.drawText("${block.documentId} | ${block.generatedAt}", config.marginPt, startY + 38f, meta)
+        val status = paints.textPaint(8f, true, accent)
+        canvas.drawText(block.statusTag.take(40), config.marginPt, startY + 56f, status)
     }
 
-    private fun drawCallouts(
-        canvas: Canvas,
-        block: CalloutBlock,
-        startY: Float,
-        width: Float,
-        config: PdfConfig,
-    ): Float {
-        var y = startY
-        block.alerts.forEach { alert ->
-            val layout = staticLayout("! $alert", width, false, 9f, config.criticalColor)
-            canvas.save()
-            canvas.translate(config.marginPt, y)
-            layout.draw(canvas)
-            canvas.restore()
-            y += layout.height + 8f
-        }
-        return y - startY
-    }
-
-    private fun drawGrid(
-        canvas: Canvas,
-        block: KeyValueGridBlock,
-        startY: Float,
-        width: Float,
-        config: PdfConfig,
-    ): Float {
-        val columns = block.columns.coerceIn(1, 2)
-        val gap = 8f
-        val columnWidth = (width - gap * (columns - 1)) / columns
-        var y = startY
-        block.pairs.chunked(columns).forEach { row ->
-            row.forEachIndexed { column, pair ->
-                val x = config.marginPt + column * (columnWidth + gap)
-                val keyLayout = staticLayout(pair.first, columnWidth, true, 7f, config.mutedTextColor)
-                val valueLayout = staticLayout(pair.second, columnWidth, false, 9f, config.textColor)
-                canvas.save()
-                canvas.translate(x, y)
-                keyLayout.draw(canvas)
-                canvas.translate(0f, keyLayout.height.toFloat())
-                valueLayout.draw(canvas)
-                canvas.restore()
-            }
-            y += 34f
-        }
-        return y - startY
-    }
-
-    private fun drawTable(
-        canvas: Canvas,
-        block: TableBlock,
-        startY: Float,
-        bottom: Float,
-        width: Float,
-        config: PdfConfig,
-        finish: () -> Unit,
-        open: () -> Unit,
-        currentCanvas: () -> Canvas,
-    ): Float {
-        var y = startY
-        var tableCanvas = currentCanvas()
-        val titlePaint = textPaint(10f, true, config.textColor)
-        tableCanvas.drawText(block.title, config.marginPt, y + 12f, titlePaint)
-        y += 22f
-
-        val normalizedWeights = block.columnWeights.ifEmpty {
-            List(block.headers.size) { 1f }
-        }.let { weights ->
-            val padded = weights.toMutableList()
-            while (padded.size < block.headers.size) padded += 1f
-            padded.take(block.headers.size)
-        }
-        val totalWeight = normalizedWeights.sum().coerceAtLeast(1f)
-        val columnWidths = normalizedWeights.map { width * it / totalWeight }
-
-        var continued = false
-        val headerHeight = drawTableRow(tableCanvas, block.headers, y, width, config, true, columnWidths)
-        y += headerHeight
-
-        block.rows.forEach { row ->
-            val rowHeight = drawTableRowHeight(row, block.headers.size, columnWidths, config)
-            if (y + rowHeight > bottom) {
-                finish()
-                open()
-                tableCanvas = currentCanvas()
-                y = config.marginPt + config.runningHeaderHeightPt
-                if (block.repeatHeader) {
-                    tableCanvas.drawText(block.title, config.marginPt, y + 12f, titlePaint)
-                    y += 22f
-                    y += drawTableRow(tableCanvas, block.headers, y, width, config, true, columnWidths)
-                    continued = true
-                }
-            }
-            y += drawTableRow(tableCanvas, row, y, width, config, false, columnWidths)
-        }
-        return y
-    }
-
-    private fun drawTableRow(
-        canvas: Canvas,
+    private fun measureTableRow(
         values: List<String>,
+        header: Boolean,
+        width: Float,
+        columnWidths: List<Float>,
+        config: PdfConfig,
+        paints: RenderPaintCache,
+    ): MeasuredRow {
+        val textSize = if (header) 7f else 8f
+        val layouts = ArrayList<StaticLayout>(values.size)
+        var maxHeight = 20f
+        values.forEachIndexed { index, value ->
+            val columnWidth = columnWidths.getOrElse(index) { columnWidths.lastOrNull() ?: width }
+            val layout = staticLayout(value, (columnWidth - 4f).coerceAtLeast(16f), header, textSize, config.textColor, paints)
+            layouts += layout
+            maxHeight = maxOf(maxHeight, layout.height.toFloat() + 8f)
+        }
+        return MeasuredRow(layouts, maxHeight)
+    }
+
+    private fun drawMeasuredRow(
+        canvas: Canvas,
+        measuredRow: MeasuredRow,
         y: Float,
         width: Float,
+        gap: Float,
         config: PdfConfig,
-        header: Boolean,
-        columnWidths: List<Float>? = null,
-    ): Float {
-        val count = values.size.coerceAtLeast(1)
-        val gap = 4f
-        val widths = columnWidths ?: List(count) { width / count }
-        var maxHeight = 20f
+        columnWidths: List<Float>,
+        paints: RenderPaintCache,
+    ) {
         var x = config.marginPt
-        values.forEachIndexed { index, value ->
-            val columnWidth = widths.getOrElse(index) { widths.lastOrNull() ?: width }
-            val layout = staticLayout(value, columnWidth - 8f, header,
-                if (header) 7f else 8f, if (header) config.textColor else config.textColor)
+        measuredRow.layouts.forEachIndexed { index, layout ->
+            val columnWidth = columnWidths.getOrElse(index) { columnWidths.lastOrNull() ?: width }
             canvas.save()
-            canvas.translate(x, y)
+            canvas.translate(x, y + 2f)
             layout.draw(canvas)
             canvas.restore()
-            maxHeight = maxOf(maxHeight, layout.height.toFloat() + 8f)
             x += columnWidth + gap
         }
-        val linePaint = Paint().apply { color = config.borderColor; strokeWidth = 0.75f }
-        canvas.drawLine(config.marginPt, y + maxHeight - 2f,
-            config.marginPt + width, y + maxHeight - 2f, linePaint)
-        return maxHeight
-    }
-
-    private fun drawTableRowHeight(
-        row: List<String>,
-        headerCount: Int,
-        widths: List<Float>,
-        config: PdfConfig,
-    ): Float {
-        val count = row.size.coerceAtLeast(1)
-        var maxHeight = 20f
-        for (i in 0 until count) {
-            val layout = staticLayout(row.getOrNull(i).orEmpty(),
-                (widths.getOrElse(i) { widths.lastOrNull() ?: 100f }) - 8f,
-                false, 8f, config.textColor)
-            maxHeight = maxOf(maxHeight, layout.height.toFloat() + 8f)
-        }
-        return maxHeight
-    }
-
-    private fun drawTextSection(
-        canvas: Canvas,
-        block: TextSectionBlock,
-        startY: Float,
-        width: Float,
-        config: PdfConfig,
-    ): Float {
-        var y = startY
-        val heading = textPaint(10f, true, config.textColor)
-        canvas.drawText(block.heading, config.marginPt, y + 12f, heading)
-        y += 22f
-        val layout = staticLayout(block.body, width, false,
-            if (block.monospace) 8f else 9f, config.textColor, block.monospace)
-        canvas.save()
-        canvas.translate(config.marginPt, y)
-        layout.draw(canvas)
-        canvas.restore()
-        y += layout.height
-        return y - startY
-    }
-
-    private fun drawSeal(
-        canvas: Canvas,
-        block: SealBlock,
-        startY: Float,
-        width: Float,
-        config: PdfConfig,
-    ): Float {
-        var y = startY
-        val title = textPaint(9f, true, config.textColor)
-        canvas.drawText(block.title, config.marginPt, y + 12f, title)
-        y += 22f
-        block.entries.forEach { (key, value) ->
-            val layout = staticLayout("$key: $value", width, false, 7f, config.mutedTextColor, true)
-            canvas.save()
-            canvas.translate(config.marginPt, y)
-            layout.draw(canvas)
-            canvas.restore()
-            y += layout.height + 4f
-        }
-        return y - startY
+        canvas.drawLine(
+            config.marginPt,
+            y + measuredRow.height - 2f,
+            config.marginPt + width,
+            y + measuredRow.height - 2f,
+            paints.rowBorderPaint,
+        )
     }
 
     private fun staticLayout(
@@ -348,35 +485,14 @@ object NativePdfRenderer {
         bold: Boolean,
         textSize: Float,
         color: Int,
+        paints: RenderPaintCache,
         monospace: Boolean = false,
     ): StaticLayout {
-        val paint = textPaint(textSize, bold, color, monospace)
+        val paint = paints.textPaint(textSize, bold, color, monospace)
         val safeWidth = width.toInt().coerceAtLeast(1)
         return StaticLayout.Builder.obtain(text, 0, text.length, paint, safeWidth)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setIncludePad(false)
             .build()
-    }
-
-    private fun textPaint(
-        textSize: Float,
-        bold: Boolean,
-        color: Int,
-        monospace: Boolean = false,
-    ): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.textSize = textSize
-        this.typeface = if (monospace) Typeface.MONOSPACE else Typeface.SANS_SERIF
-        if (bold) isFakeBoldText = true
-        this.color = color
-        fontFeatureSettings = "tnum"
-    }
-
-    private fun estimateApproximateHeight(block: PdfBlock, width: Float): Float = when (block) {
-        is HeaderBannerBlock -> 66f
-        is CalloutBlock -> 20f + block.alerts.size * 30f
-        is KeyValueGridBlock -> 34f + ceil(block.pairs.size / block.columns.toFloat()).toInt() * 34f
-        is TableBlock -> 44f + block.rows.size * 34f
-        is TextSectionBlock -> 22f + ceil(block.body.length / (width / 6f)).toInt() * 15f
-        is SealBlock -> 22f + block.entries.size * 20f
     }
 }

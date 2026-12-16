@@ -37,6 +37,8 @@ PROCEDURE_PATTERN = re.compile(
     r"sutur(?:e|es|ed|ing)|catheter(?:ization| insertion)?|"
     r"intubat(?:ion|e|ed|ing)|defibrillat(?:ion|e|ed|ing)|"
     r"bandag(?:e|ing)|splint(?:ed|ing)?|incision\s+and\s+drainage|"
+    r"12[-\s]?lead\s+ECG|ECG|EKG|cardiac\s+monitoring|IV\s+access|"
+    r"oxygen\s+therapy|suctioning|tourniquet|cervical\s+collar|"
     r"CPR|procedure)\b",
     re.IGNORECASE,
 )
@@ -44,7 +46,13 @@ _MEDICATION = re.compile(
     r"\b(?:medicat(?:ion|ions|ed)|drug(?:s)?|dose|"
     r"morphine|paracetamol|acetaminophen|aspirin|ibuprofen|"
     r"adrenaline|epinephrine|naloxone|nitroglycerin|fentanyl|"
-    r"ketamine|midazolam|ondansetron|metoprolol|amiodarone)\b",
+    r"ketamine|midazolam|ondansetron|metoprolol|amiodarone|"
+    r"albuterol|salbutamol|insulin|heparin|furosemide|dextrose|"
+    r"lorazepam|diazepam|tranexamic\s+acid|ketorolac|ceftriaxone|"
+    r"diphenhydramine|oxygen|normal\s+saline|adenosine|atropine|"
+    r"lidocaine|dopamine|norepinephrine|"
+    r"calpol|dolo|tylenol|crocin|panadol|advil|motrin|brufen|"
+    r"epipen|narcan|zofran|ventolin|lasix|ativan|valium|txa)\b",
     re.IGNORECASE,
 )
 _MEDICATION_ACTION = re.compile(

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, View, Text, StyleSheet, Alert } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ClinicalNote, RootStackParamList } from '../types';
 import { extractNote } from '../api';
 import { saveHistoryItem } from '../storage';
@@ -26,6 +27,7 @@ const summarize = (n: ClinicalNote) => {
 
 export default function NoteScreen({ navigation, route }: Props) {
   const { transcript, savedNote } = route.params;
+  const insets = useSafeAreaInsets();
   const [note, setNote] = useState<ClinicalNote | null>(savedNote ?? null);
   const [error, setError] = useState<string | null>(null);
 
@@ -88,12 +90,43 @@ export default function NoteScreen({ navigation, route }: Props) {
     );
   }
 
+  const isSealed = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
+
   return (
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.label}>
           {note.encounterId || 'Encounter'} {note.unit ? `• ${note.unit}` : ''}
         </Text>
+
+        {note.alerts && note.alerts.length > 0 ? (
+          <Card style={{ borderColor: colors.danger, backgroundColor: colors.dangerBg }}>
+            <StatusBadge label="Critical Alerts / Allergies" tone="danger" />
+            {note.alerts.map((alertText, idx) => (
+              <Text key={idx} style={styles.alertLine}>
+                ! {alertText}
+              </Text>
+            ))}
+          </Card>
+        ) : null}
+
+        {note.vitals && note.vitals.length > 0 ? (
+          <Card>
+            <StatusBadge label="Vital Signs" tone={note.vitals.some(v => v.abnormal) ? 'warning' : 'success'} />
+            <View style={styles.vitalsGrid}>
+              {note.vitals.map((v, idx) => (
+                <View
+                  key={idx}
+                  style={[styles.vitalTile, v.abnormal && styles.vitalTileAbnormal]}>
+                  <Text style={styles.vitalLabel}>{v.label}</Text>
+                  <Text style={[styles.vitalValue, v.abnormal && styles.vitalValueAbnormal]}>
+                    {v.value} {v.unit}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </Card>
+        ) : null}
 
         {note.warnings && note.warnings.length > 0 ? (
           <Card style={{ borderColor: colors.warning }}>
@@ -158,19 +191,33 @@ export default function NoteScreen({ navigation, route }: Props) {
           </Card>
         ) : null}
 
+        {note.historicalContext && note.historicalContext.length > 0 ? (
+          <Card>
+            <StatusBadge label="Past History & Home Meds" tone="warning" />
+            {note.historicalContext.map((item, idx) => (
+              <Text key={idx} style={styles.warningLine}>
+                • {item}
+              </Text>
+            ))}
+          </Card>
+        ) : null}
+
         <Card>
           <StatusBadge label="Source Dictation" tone="warning" />
           <Text style={styles.line}>{note.transcript || transcript}</Text>
         </Card>
 
         <Card>
-          <StatusBadge label="Audit Chain: Sealed" tone="success" />
+          <StatusBadge
+            label={isSealed ? 'Audit Chain: Sealed (SHA-256)' : 'Unsealed Offline Draft'}
+            tone={isSealed ? 'success' : 'warning'}
+          />
           <Text style={styles.hashLabel}>SHA-256 Block Hash</Text>
-          <Text style={styles.hash}>{note.auditHash}</Text>
+          <Text style={styles.hash}>{note.auditHash || 'UNSEALED-OFFLINE'}</Text>
         </Card>
       </ScrollView>
 
-      <View style={styles.footer}>
+      <View style={[styles.footer, { paddingBottom: spacing.lg + insets.bottom }]}>
         <Button
           title="Export PDF"
           onPress={() => navigation.navigate('Pdf', { note, transcript })}
@@ -195,6 +242,21 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: font.title, fontWeight: '700', color: colors.text, marginTop: spacing.sm, marginBottom: spacing.xs },
   line: { fontSize: font.body, color: colors.text, marginTop: spacing.xs, marginBottom: spacing.xs },
+  alertLine: { fontSize: font.body, fontWeight: '700', color: colors.danger, marginTop: spacing.xs },
+  vitalsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm },
+  vitalTile: {
+    minWidth: '46%',
+    flexGrow: 1,
+    padding: spacing.sm,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.background,
+  },
+  vitalTileAbnormal: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
+  vitalLabel: { fontSize: 12, fontWeight: '700', color: colors.textMuted },
+  vitalValue: { fontSize: font.body, fontWeight: '800', color: colors.text, fontVariant: ['tabular-nums'], marginTop: 2 },
+  vitalValueAbnormal: { color: colors.danger },
   warningLine: { fontSize: font.small, color: colors.text, marginTop: spacing.xs },
   obsRow: { marginTop: spacing.sm },
   obsTitle: { fontSize: font.body, fontWeight: '700', color: colors.text },

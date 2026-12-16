@@ -34,7 +34,13 @@ object PdfFileWriter {
         return file to FileOutputStream(file)
     }
 
-    fun writeToDownloads(context: Context, fileName: String): Pair<Uri?, OutputStream> {
+    internal data class DownloadDestination(
+        val uri: Uri?,
+        val filePath: String?,
+        val stream: OutputStream,
+    )
+
+    internal fun openDownloadDestination(context: Context, fileName: String): DownloadDestination {
         val safeName = sanitizeFileName(fileName)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = android.content.ContentValues().apply {
@@ -48,18 +54,27 @@ object PdfFileWriter {
                 ?: throw IllegalStateException("Could not create MediaStore download")
             val stream = resolver.openOutputStream(uri)
                 ?: throw IllegalStateException("Could not open MediaStore output stream")
-            return uri to PendingDownloadStream(stream) {
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            }
+            return DownloadDestination(
+                uri = uri,
+                filePath = null,
+                stream = PendingDownloadStream(stream) {
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                },
+            )
         }
 
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: throw IllegalStateException("External Downloads directory unavailable")
         if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Could not create Downloads directory")
         val file = File(dir, safeName)
-        return null to FileOutputStream(file)
+        return DownloadDestination(uri = null, filePath = file.absolutePath, stream = FileOutputStream(file))
+    }
+
+    fun writeToDownloads(context: Context, fileName: String): Pair<Uri?, OutputStream> {
+        val dest = openDownloadDestination(context, fileName)
+        return dest.uri to dest.stream
     }
 
     fun legacyPublicDownloadPath(context: Context, fileName: String): Pair<File, OutputStream> {

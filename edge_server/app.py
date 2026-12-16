@@ -12,9 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STT_SRC_DIR = ROOT_DIR / "speech-to-text-engine-main" / "src"
@@ -43,7 +44,11 @@ from edge_server.pdf_mapper import (  # noqa: E402
 
 class ExtractRequest(BaseModel):
     transcript: str = Field(..., description="Clinical speech transcript or typed note")
-    encounter_id: str | None = Field(default=None, description="Optional encounter identifier")
+    encounter_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("encounter_id", "encounterId"),
+        description="Optional encounter identifier",
+    )
     unit: str = Field(default="Medic 1", description="Responding ambulance/unit call sign")
     clinician: str = Field(default="Field Paramedic", description="Authoring clinician")
 
@@ -70,6 +75,10 @@ def create_app(
     ledger = AuditLedger(db_path)
 
     asr_model_name = os.getenv("STT_MODEL", "base.en")
+    try:
+        beam_size = max(1, int(os.getenv("STT_BEAM_SIZE", "1")))
+    except ValueError:
+        beam_size = 1
     env_ner = os.getenv("MEDICSCRIBE_USE_NER")
     resolved_use_ner = (
         use_ner
@@ -88,8 +97,11 @@ def create_app(
         if state["stt"] is not None or not load_stt:
             return state["stt"]
         try:
-            cfg = EngineConfig(asr_model_name=asr_model_name)
-            state["stt"] = STTPipeline(config=cfg)
+            cfg = EngineConfig(asr_model_name=asr_model_name, beam_size=beam_size)
+            pipeline = STTPipeline(config=cfg)
+            # Warm up CTranslate2 & Silero ONNX execution paths offline during startup.
+            pipeline.asr.transcribe(np.zeros(4000, dtype=np.float32), sample_rate=cfg.sample_rate)
+            state["stt"] = pipeline
             state["stt_error"] = None
         except Exception as exc:  # pragma: no cover - surfaced in /api/health
             state["stt_error"] = str(exc)
@@ -152,7 +164,19 @@ def create_app(
             raise HTTPException(status_code=400, detail=f"Could not decode audio: {exc}") from exc
 
         if samples.size == 0:
-            return {"text": "", "segments": [], "audio_duration_s": 0.0, "latency_ms": 0.0}
+            return {
+                "text": "",
+                "segments": [],
+                "audio_duration_s": 0.0,
+                "latency_ms": 0.0,
+                "rms": 0.0,
+                "peak": 0.0,
+                "silent": True,
+            }
+
+        rms = float(np.sqrt(np.mean(np.square(samples))))
+        peak = float(np.max(np.abs(samples)))
+        is_silent = rms < 0.002 or peak < 0.015
 
         async with state["asr_lock"]:
             events: list[TranscriptionEvent] = await asyncio.to_thread(
@@ -180,6 +204,9 @@ def create_app(
             ],
             "audio_duration_s": duration_s,
             "latency_ms": total_latency,
+            "rms": round(rms, 5),
+            "peak": round(peak, 5),
+            "silent": is_silent,
         }
 
     @app.post("/api/extract")
@@ -211,33 +238,41 @@ def create_app(
             "transcript": transcript,
             "entry": entries,
             "observations": observations,
+            "vitals": raw.get("vitals") or [],
+            "alerts": raw.get("alerts") or [],
+            "historicalContext": raw.get("historical_context") or [],
             "warnings": warnings,
             "raw_extraction": raw,
         }
 
-        block = ledger.append_record(
-            encounter_id=encounter_id,
-            unit=unit,
-            clinician=clinician,
-            title=title,
-            transcript=transcript,
-            payload=core_payload,
-            timestamp=timestamp,
-        )
+        try:
+            block = ledger.append_record(
+                encounter_id=encounter_id,
+                unit=unit,
+                clinician=clinician,
+                title=title,
+                transcript=transcript,
+                payload=core_payload,
+                timestamp=timestamp,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         pdf_document = build_pdf_document(
             raw=raw,
             encounter_id=encounter_id,
-            timestamp=timestamp,
+            timestamp=block["timestamp"],
             unit=unit,
             clinician=clinician,
             audit_hash=block["block_hash"],
             payload_hash=block["payload_hash"],
             previous_hash=block["previous_hash"],
+            verification_valid=True,
         )
 
         return {
             **core_payload,
+            "timestamp": block["timestamp"],
             "auditHash": block["block_hash"],
             "payloadHash": block["payload_hash"],
             "previousHash": block["previous_hash"],
@@ -245,21 +280,29 @@ def create_app(
         }
 
     @app.get("/api/history")
-    async def history(limit: int = 100) -> dict[str, Any]:
-        records = ledger.list_records(limit=limit)
+    async def history(limit: int = 100, include_pdf: bool = False) -> dict[str, Any]:
+        records, verification = ledger.list_records_with_verification(limit=limit)
         items = []
         for rec in records:
             payload = rec["payload"]
-            pdf_doc = build_pdf_document(
-                raw=payload.get("raw_extraction") or {"source_text": rec["transcript"]},
-                encounter_id=rec["encounter_id"],
-                timestamp=rec["timestamp"],
-                unit=rec["unit"],
-                clinician=rec["clinician"],
-                audit_hash=rec["block_hash"],
-                payload_hash=rec["payload_hash"],
-                previous_hash=rec["previous_hash"],
-            )
+            note_obj: dict[str, Any] = {
+                **payload,
+                "auditHash": rec["block_hash"],
+                "payloadHash": rec["payload_hash"],
+                "previousHash": rec["previous_hash"],
+            }
+            if include_pdf:
+                note_obj["pdfDocument"] = build_pdf_document(
+                    raw=payload.get("raw_extraction") or {"source_text": rec["transcript"]},
+                    encounter_id=rec["encounter_id"],
+                    timestamp=rec["timestamp"],
+                    unit=rec["unit"],
+                    clinician=rec["clinician"],
+                    audit_hash=rec["block_hash"],
+                    payload_hash=rec["payload_hash"],
+                    previous_hash=rec["previous_hash"],
+                    verification_valid=bool(verification["valid"]),
+                )
             items.append(
                 {
                     "id": rec["encounter_id"],
@@ -267,16 +310,10 @@ def create_app(
                     "time": rec["timestamp"],
                     "status": rec["status"],
                     "transcript": rec["transcript"],
-                    "note": {
-                        **payload,
-                        "auditHash": rec["block_hash"],
-                        "payloadHash": rec["payload_hash"],
-                        "previousHash": rec["previous_hash"],
-                        "pdfDocument": pdf_doc,
-                    },
+                    "note": note_obj,
                 }
             )
-        return {"items": items, "verification": ledger.verify_chain()}
+        return {"items": items, "verification": verification}
 
     @app.get("/api/ledger/verify")
     async def verify_ledger() -> dict[str, Any]:
@@ -317,7 +354,10 @@ def create_app(
                     msg = await event_queue.get()
                     if msg.get("type") == "__done__":
                         break
-                    await websocket.send_json(msg)
+                    try:
+                        await websocket.send_json(msg)
+                    except Exception:
+                        break
 
             stt.on_event = _on_event
             sender_task = asyncio.create_task(_drain_events())

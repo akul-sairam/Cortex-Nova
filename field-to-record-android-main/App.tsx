@@ -1,14 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, StatusBar, StyleSheet, View } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import {
   createNativeStackNavigator,
   type NativeStackScreenProps,
 } from '@react-navigation/native-stack';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+  initialWindowMetrics,
+} from 'react-native-safe-area-context';
 import type { BottomTabKey, HealthStatus, RootStackParamList } from './src/types';
 import { checkBackend } from './src/api';
-import { loadHistory } from './src/storage';
+import { countPendingDrafts } from './src/storage';
 import TopStatusHeader from './src/components/TopStatusHeader';
 import BottomNavBar from './src/components/BottomNavBar';
 import RecordScreen from './src/screens/RecordScreen';
@@ -36,13 +40,15 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
   const refreshStatus = useCallback(async () => {
     setChecking(true);
     try {
-      const [h, localList] = await Promise.all([checkBackend(), loadHistory()]);
+      const [h, pending] = await Promise.all([checkBackend(), countPendingDrafts()]);
       setHealth(h);
-      setPendingCount(localList.filter(item => item.status === 'pending').length);
+      setPendingCount(pending);
     } finally {
       setChecking(false);
     }
   }, []);
+
+  const appStateRef = useRef(AppState.currentState);
 
   useEffect(() => {
     refreshStatus();
@@ -50,9 +56,21 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
       refreshStatus();
       setHistoryRefreshKey(k => k + 1);
     });
-    const interval = setInterval(refreshStatus, 15000);
+    const appSub = AppState.addEventListener('change', nextState => {
+      const prev = appStateRef.current;
+      appStateRef.current = nextState;
+      if (prev !== 'active' && nextState === 'active') {
+        refreshStatus();
+      }
+    });
+    const interval = setInterval(() => {
+      if (appStateRef.current === 'active') {
+        refreshStatus();
+      }
+    }, 15000);
     return () => {
       unsub();
+      appSub.remove();
       clearInterval(interval);
     };
   }, [navigation, refreshStatus]);
@@ -107,7 +125,8 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
 
 export default function App() {
   return (
-    <SafeAreaProvider style={styles.shell}>
+    <SafeAreaProvider style={styles.shell} initialMetrics={initialWindowMetrics}>
+      <StatusBar barStyle="dark-content" />
       <NavigationContainer>
         <Stack.Navigator
           initialRouteName="MainTabs"

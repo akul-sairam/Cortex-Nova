@@ -31,6 +31,13 @@ export type ObservationEntry = {
   warnings?: string[];
 };
 
+export type VitalEntry = {
+  label: string;
+  value: string;
+  unit: string;
+  abnormal: boolean;
+};
+
 export type PdfDocumentJson = Record<string, unknown>;
 
 export type ClinicalNote = {
@@ -46,6 +53,9 @@ export type ClinicalNote = {
   previousHash?: string;
   entry: NoteEntry[];
   observations?: ObservationEntry[];
+  vitals?: VitalEntry[];
+  alerts?: string[];
+  historicalContext?: string[];
   warnings?: string[];
   pdfDocument?: PdfDocumentJson;
 };
@@ -56,6 +66,7 @@ export type HistoryItem = {
   time: string;
   status: 'sample' | 'verified' | 'unverified' | 'pending';
   transcript?: string;
+  hasNote?: boolean;
   note?: ClinicalNote;
 };
 

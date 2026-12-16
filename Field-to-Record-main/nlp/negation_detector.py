@@ -40,29 +40,33 @@ UNCERTAIN_PATTERNS = (
 )
 
 
-def _matches(patterns: tuple[str, ...], text: str) -> bool:
-    return any(re.search(pattern, text) for pattern in patterns)
+_COMPILED_NOT = tuple(re.compile(p) for p in NOT_PATTERNS)
+_COMPILED_WITHHELD = tuple(re.compile(p) for p in WITHHELD_PATTERNS)
+_COMPILED_PLANNED = tuple(re.compile(p) for p in PLANNED_PATTERNS)
+_COMPILED_UNCERTAIN = tuple(re.compile(p) for p in UNCERTAIN_PATTERNS)
+_COMPILED_ADMINISTERED = re.compile(r"\b(?:administered|gave|given|received)\b")
+
+
+def _matches(patterns: tuple[re.Pattern[str], ...], text: str) -> bool:
+    return any(pattern.search(text) for pattern in patterns)
 
 
 def detect_status(segment: str) -> str:
     lowered = segment.lower()
 
-    if _matches(UNCERTAIN_PATTERNS, lowered):
+    if _matches(_COMPILED_UNCERTAIN, lowered):
         return "UNCERTAIN"
 
-    if _matches(WITHHELD_PATTERNS, lowered):
+    if _matches(_COMPILED_WITHHELD, lowered):
         return "WITHHELD"
 
-    if _matches(NOT_PATTERNS, lowered):
+    if _matches(_COMPILED_NOT, lowered):
         return "NOT_ADMINISTERED"
 
-    if _matches(PLANNED_PATTERNS, lowered):
+    if _matches(_COMPILED_PLANNED, lowered):
         return "PLANNED"
 
-    if re.search(
-        r"\b(?:administered|gave|given|received)\b",
-        lowered,
-    ):
+    if _COMPILED_ADMINISTERED.search(lowered):
         return "ADMINISTERED"
 
     return "NEEDS_REVIEW"

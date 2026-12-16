@@ -1,3 +1,4 @@
+import { PdfExport } from './native/PdfExport';
 import {
   DEFAULT_BASE_URL,
   loadBaseUrl,
@@ -47,30 +48,133 @@ export async function setBaseUrl(url: string): Promise<string> {
 
 const FALLBACK_URLS = ['http://10.0.2.2:8000', 'http://127.0.0.1:8000'];
 
+type ProbeResult = { url: string; health: HealthStatus };
+
+async function probeEndpoint(
+  url: string,
+  timeoutMs: number,
+  controller: AbortController,
+): Promise<ProbeResult | null> {
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${url}/api/health`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return null;
+    }
+    return { url, health: (await res.json()) as HealthStatus };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function checkBackend(overrideUrl?: string): Promise<HealthStatus | null> {
   const saved = (overrideUrl || (await loadBaseUrl()) || DEFAULT_BASE_URL).replace(/\/+$/, '');
   const candidates = overrideUrl
     ? [saved]
     : [saved, ...FALLBACK_URLS.filter(candidate => candidate !== saved)];
 
-  for (const candidate of candidates) {
-    try {
-      const res = await fetchWithTimeout(`${candidate}/api/health`, { method: 'GET' }, 2500);
-      if (res.ok) {
-        if (candidate !== saved) {
-          await saveBaseUrl(candidate);
-        }
-        return (await res.json()) as HealthStatus;
-      }
-    } catch {
-      // Try next local edge endpoint
+  const controllers = candidates.map(() => new AbortController());
+  const probes = candidates.map((url, idx) => probeEndpoint(url, 2500, controllers[idx]));
+
+  // Always prefer the currently configured URL if it responds healthy; only switch if it fails.
+  const primary = await probes[0];
+  if (primary) {
+    for (let i = 1; i < controllers.length; i++) {
+      controllers[i].abort();
     }
+    return primary.health;
   }
-  return null;
+
+  const remaining = await Promise.all(probes.slice(1));
+  const fallbackHit = remaining.find((item): item is ProbeResult => item !== null) ?? null;
+  if (!fallbackHit) {
+    return null;
+  }
+  await saveBaseUrl(fallbackHit.url);
+  return fallbackHit.health;
 }
 
-export async function transcribeAudio(audioPath: string): Promise<string> {
-  const baseUrl = await loadBaseUrl();
+async function fetchWithFailover(
+  path: string,
+  buildInit: () => RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const current = (await loadBaseUrl()).replace(/\/+$/, '');
+  try {
+    return await fetchWithTimeout(`${current}${path}`, buildInit(), timeoutMs);
+  } catch (err) {
+    const health = await checkBackend();
+    if (!health) {
+      throw err;
+    }
+    const nextUrl = (await loadBaseUrl()).replace(/\/+$/, '');
+    if (nextUrl === current) {
+      throw err;
+    }
+    return fetchWithTimeout(`${nextUrl}${path}`, buildInit(), timeoutMs);
+  }
+}
+
+export type TranscribeResult = {
+  text: string;
+  silent: boolean;
+  rms: number;
+  peak: number;
+};
+
+async function postMultipartAudio(
+  url: string,
+  audioPath: string,
+  cleanName: string,
+  mime: string,
+  timeoutMs: number,
+): Promise<{ status: number; responseText: string }> {
+  const nativePromise = PdfExport.uploadMultipartFile(
+    url,
+    audioPath,
+    'file',
+    cleanName,
+    mime,
+    timeoutMs,
+  );
+  if (nativePromise) {
+    const res = await nativePromise;
+    return { status: res.status, responseText: res.body || '' };
+  }
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.timeout = timeoutMs;
+    xhr.onload = () => {
+      resolve({ status: xhr.status, responseText: xhr.responseText || '' });
+    };
+    xhr.onerror = () => {
+      const detail =
+        typeof (xhr as unknown as { _response?: string })._response === 'string' &&
+        (xhr as unknown as { _response?: string })._response
+          ? (xhr as unknown as { _response: string })._response
+          : 'Network upload error';
+      reject(new Error(detail));
+    };
+    xhr.ontimeout = () => {
+      reject(new Error(`Transcription timed out after ${timeoutMs}ms`));
+    };
+    const form = new FormData();
+    form.append('file', {
+      uri: audioPath.startsWith('file://') ? audioPath : `file://${audioPath}`,
+      name: cleanName,
+      type: mime,
+    } as unknown as Blob);
+    xhr.send(form);
+  });
+}
+
+export async function transcribeAudio(audioPath: string): Promise<TranscribeResult> {
   const cleanName = audioPath.split('/').pop() || 'recording.mp4';
   const ext = cleanName.split('.').pop()?.toLowerCase();
   const mime =
@@ -82,22 +186,38 @@ export async function transcribeAudio(audioPath: string): Promise<string> {
           ? 'audio/ogg'
           : 'audio/mp4';
 
-  const form = new FormData();
-  form.append('file', {
-    uri: audioPath.startsWith('file://') ? audioPath : `file://${audioPath}`,
-    name: cleanName,
-    type: mime,
-  } as unknown as Blob);
+  const current = (await loadBaseUrl()).replace(/\/+$/, '');
+  let result: { status: number; responseText: string };
+  try {
+    result = await postMultipartAudio(
+      `${current}/api/transcribe`,
+      audioPath,
+      cleanName,
+      mime,
+      60000,
+    );
+  } catch (err) {
+    const health = await checkBackend();
+    if (!health) {
+      throw err;
+    }
+    const nextUrl = (await loadBaseUrl()).replace(/\/+$/, '');
+    if (nextUrl === current) {
+      throw err;
+    }
+    result = await postMultipartAudio(
+      `${nextUrl}/api/transcribe`,
+      audioPath,
+      cleanName,
+      mime,
+      60000,
+    );
+  }
 
-  const res = await fetchWithTimeout(
-    `${baseUrl}/api/transcribe`,
-    { method: 'POST', body: form },
-    60000,
-  );
-  if (!res.ok) {
-    let detail = `Transcription failed (${res.status})`;
+  if (result.status < 200 || result.status >= 300) {
+    let detail = `Transcription failed (${result.status})`;
     try {
-      const errBody = await res.json();
+      const errBody = JSON.parse(result.responseText);
       if (errBody?.detail) {
         detail = String(errBody.detail);
       }
@@ -106,16 +226,20 @@ export async function transcribeAudio(audioPath: string): Promise<string> {
     }
     throw new Error(detail);
   }
-  const data = await res.json();
-  return String(data.text || '').trim();
+  const data = JSON.parse(result.responseText);
+  return {
+    text: String(data.text || '').trim(),
+    silent: Boolean(data.silent),
+    rms: Number(data.rms ?? 0),
+    peak: Number(data.peak ?? 0),
+  };
 }
 
 export async function extractNote(transcript: string): Promise<ClinicalNote> {
-  const baseUrl = await loadBaseUrl();
   const profile = await loadProfile();
-  const res = await fetchWithTimeout(
-    `${baseUrl}/api/extract`,
-    {
+  const res = await fetchWithFailover(
+    '/api/extract',
+    () => ({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -123,7 +247,7 @@ export async function extractNote(transcript: string): Promise<ClinicalNote> {
         unit: profile.unitCallSign,
         clinician: profile.clinicianName,
       }),
-    },
+    }),
     30000,
   );
   if (!res.ok) {
@@ -144,30 +268,31 @@ export async function extractNote(transcript: string): Promise<ClinicalNote> {
 export async function getHistory(): Promise<{
   items: HistoryItem[];
   online: boolean;
+  verification: LedgerVerifyResult | null;
 }> {
   const localItems = await loadHistory();
-  const baseUrl = await loadBaseUrl();
   try {
-    const res = await fetchWithTimeout(`${baseUrl}/api/history`, { method: 'GET' }, 4000);
+    const res = await fetchWithFailover('/api/history', () => ({ method: 'GET' }), 4000);
     if (!res.ok) {
-      return { items: localItems, online: false };
+      return { items: localItems, online: false, verification: null };
     }
     const data = await res.json();
     const remoteItems: HistoryItem[] = Array.isArray(data?.items) ? data.items : [];
     const seenIds = new Set(remoteItems.map(item => item.id));
     const localUnsyncedOrExtra = localItems.filter(item => !seenIds.has(item.id));
+    const verification = (data?.verification ?? null) as LedgerVerifyResult | null;
     return {
       items: [...localUnsyncedOrExtra, ...remoteItems],
       online: true,
+      verification,
     };
   } catch {
-    return { items: localItems, online: false };
+    return { items: localItems, online: false, verification: null };
   }
 }
 
 export async function verifyAuditLedger(): Promise<LedgerVerifyResult> {
-  const baseUrl = await loadBaseUrl();
-  const res = await fetchWithTimeout(`${baseUrl}/api/ledger/verify`, { method: 'GET' }, 5000);
+  const res = await fetchWithFailover('/api/ledger/verify', () => ({ method: 'GET' }), 5000);
   if (!res.ok) {
     throw new Error(`Ledger check failed (${res.status})`);
   }

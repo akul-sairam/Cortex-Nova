@@ -1,35 +1,159 @@
 # MedicScribe EMS • Offline Edge Clinical Handover System
 ### Voice-to-Text, Clinical Text-to-JSON, On-Device PDF Export & Android Field App
 
-An offline, edge-deployed clinical dictation and handover system linking four modular engines with zero cloud dependency:
+An offline, edge-deployed clinical dictation and handover system linking four modular components with zero cloud dependency:
 
-1. **Voice-to-Text (`speech-to-text-engine-main/`)** — Silero VAD ONNX (`silero_vad.onnx`) + `faster-whisper` (`base.en` INT8, `HF_HUB_OFFLINE=1`) + ITN normalization + in-memory `wave` and PyAV (`av`) container decoding (`.wav`, `.mp4`, `.m4a`, `.aac`, `.ogg`, `.webm`).
-2. **Text-to-JSON (`Field-to-Record-main/`)** — Clause-level clinical segmentation (`event_segmenter.py`), negation/uncertainty polarity detection, medication/procedure/observation linking (`process_transcript()`), and optional offline biomedical NER (`d4data/biomedical-ner-all`).
-3. **Unified Edge Gateway (`edge_server/`)** — Local FastAPI server (`:8000`) bridging `speech-to-text-engine-main` and `Field-to-Record-main`, maintaining a SQLite SHA-256 hash-chain audit ledger (`ledger.py`), and mapping extracted notes into `json_to_pdf` payloads (`pdf_mapper.py`).
-4. **JSON-to-PDF & Android Field App (`json_to_pdf/` + `field-to-record-android-main/`)** — React Native `0.88.2` app directly linked to the Kotlin `:pdfexport` Gradle module (`PdfExportModule.kt` -> `PdfExportManager` -> `JsonToPdfMapper` -> `NativePdfRenderer`), generating paginated PDFs on-device with native `Downloads` export, `FileProvider` sharing, and Android `PrintManager` preview.
+1. **Voice-to-Text (`speech-to-text-engine-main/`)** — Silero VAD v5 ONNX (`silero_vad.onnx`) + `faster-whisper` (`Systran/faster-whisper-base.en` INT8, `HF_HUB_OFFLINE=1`) + clinical ITN post-processing + in-memory `wave` and PyAV container decoding (`.wav`, `.mp4`, `.m4a`, `.aac`, `.ogg`, `.webm`) with anti-hallucination thresholds and silence gating.
+2. **Text-to-JSON (`Field-to-Record-main/`)** — Deterministic clinical NLP pipeline (`event_segmenter.py`, `rule_extractor.py`, `negation_detector.py`, `normalizer.py`, `entity_linker.py`) + optional offline biomedical NER (`d4data/biomedical-ner-all`) producing structured JSON conforming to `clinical_event_schema.json`.
+3. **Unified Edge Gateway (`edge_server/`)** — Local FastAPI server (`:8000`) bridging `speech-to-text-engine-main` and `Field-to-Record-main`, maintaining a SQLite WAL SHA-256 hash-chain audit ledger (`ledger.py`), and mapping extracted bundles into on-device `json_to_pdf` payloads (`pdf_mapper.py`).
+4. **JSON-to-PDF & Android Field App (`json_to_pdf/` + `field-to-record-android-main/`)** — React Native `0.88.2` app directly linked to the Kotlin `:pdfexport` Gradle module (`PdfExportModule.kt` -> `PdfExportManager` -> `JsonToPdfMapper` -> `NativePdfRenderer`), generating paginated PDFs on-device via `android.graphics.pdf.PdfDocument` with native `Downloads` export, `FileProvider` sharing, and Android `PrintManager` preview.
+
+---
+
+## Models Used (Offline Runtime)
+
+| Component | Model / Package | Identifier / File | Runtime Details | Location / Env Override |
+| :--- | :--- | :--- | :--- | :--- |
+| **Speech-to-Text (ASR)** | `faster-whisper` (CTranslate2) | **`Systran/faster-whisper-base.en`** (`base.en`) | **INT8** CPU quantization, 4 CPU threads, `beam_size=1` in edge gateway (`STT_BEAM_SIZE`), no-speech & log-prob hallucination guards | `speech-to-text-engine-main/models/faster-whisper-base.en/` (`STT_MODEL=tiny.en \| base.en \| small.en`) |
+| **Voice Activity Detection (VAD)** | Silero VAD v5 | **`silero_vad.onnx`** | 16 kHz mono 512-sample (32 ms) frames, onset `0.50`, release `0.35`, `550 ms` hangover, silence gate (`rms < 0.002` / `peak < 0.015`) & soft-mic normalization | `speech-to-text-engine-main/models/silero_vad.onnx` |
+| **Clinical NLP (Text-to-JSON)** | Deterministic Rules + Optional HF NER | **Rule/Clause Extractor** + optional **`d4data/biomedical-ner-all`** | Always runs offline clause segmentation, regex/rule extraction, negation detection & normalization; `d4data/biomedical-ner-all` auto-activates if locally cached in Hugging Face Hub cache (`ner_enabled` on `/api/health`) | `Field-to-Record-main/nlp/` (`MEDICSCRIBE_USE_NER=1` to require cached NER) |
+| **On-Device PDF Rendering** | Android Native PDF | **`android.graphics.pdf.PdfDocument`** | Vector page layout & typography rendered natively in Kotlin `:pdfexport` with zero backend/cloud binary | `json_to_pdf/pdfexport/` |
+
+> **Switching ASR models:** Download `tiny.en`, `base.en`, or `small.en` via `download_models.py --model <name>` and start the edge server with `$env:STT_MODEL="<name>"`. Default active edge model is `base.en` (`Systran/faster-whisper-base.en`).
 
 ---
 
 ## Mobile App Layout & Screens
 
-- **Top Status Header (`TIME | SYNC STATUS`):** Live shift clock/recording timer on the left and live edge backend & pending-sync badge on the right (`GET /api/health`).
+- **Top Status Header (`TIME | SYNC STATUS`):** Live shift clock/recording timer on the left and live edge backend & pending-sync status badge on the right (`GET /api/health`).
 - **Bottom Menu (`REC | VIEW REC | PROFILE`):**
-  - **`REC` (`RecordScreen`):** Centered **`MIC`** box for offline audio capture (16 kHz mono via `react-native-nitro-sound` -> `TranscriptScreen` editable text) plus lower **`TEXT`** dictation panel (`Sample` / `Save Draft` / `Extract JSON`) routing directly to `NoteScreen`.
-  - **`VIEW REC` (`HistoryScreen`):** Searchable shift record list combining synced SQLite audit records and local `AsyncStorage` offline drafts, with direct **Open Note**, **Export PDF**, and **Extract & Seal** actions.
-  - **`PROFILE` (`ProfileScreen`):** Clinician Name & Unit/Call Sign settings, **Verify SHA-256 Audit Chain** (`GET /api/ledger/verify`), and **Sync Offline Drafts**. (Backend routing automatically probes `10.0.2.2:8000` for Emulator and `127.0.0.1:8000` for USB `adb reverse` in the background.)
+  - **`REC` (`RecordScreen`):** Centered **`MIC`** box for offline audio capture (16 kHz mono via `react-native-nitro-sound` -> `TranscriptScreen` editable text with silence/no-speech warning banner) plus lower **`TEXT`** dictation panel (`Sample` / `Save Draft` / `Extract JSON`) routing directly to `NoteScreen`.
+  - **`VIEW REC` (`HistoryScreen`):** Debounced searchable shift record list combining synced SQLite audit records and lazy-loaded local `AsyncStorage` offline drafts, with direct **Open Note**, **Export PDF**, and **Extract & Seal** actions.
+  - **`PROFILE` (`ProfileScreen`):** Clinician Name & Unit/Call Sign settings, **Verify SHA-256 Audit Chain** (`GET /api/ledger/verify`), and **Sync Offline Drafts**. (Backend routing concurrently probes `10.0.2.2:8000` for Emulator and `127.0.0.1:8000` for USB `adb reverse`.)
 
 ---
 
-## Repository Structure
+## Updated File Structure
 
-```
+```text
 Coders Nova/
-├── speech-to-text-engine-main/   # Offline Silero VAD + faster-whisper ASR + in-memory decoder
-├── Field-to-Record-main/         # Clinical NLP extractor & event/observation JSON schemas
-├── json_to_pdf/                  # Kotlin Android :pdfexport library module
-├── field-to-record-android-main/ # React Native 0.88.2 Android app + PdfExportModule bridge
-├── edge_server/                  # Unified FastAPI service, SQLite SHA-256 ledger & PDF mapper
-├── start_backend.ps1             # Launches offline FastAPI server (:8000) + adb reverse
+├── edge_server/                                # Unified FastAPI edge gateway (:8000)
+│   ├── __init__.py
+│   ├── app.py                                  # /api/health, /api/transcribe, /api/extract, /api/history, /api/ledger/verify, /ws/transcribe
+│   ├── ledger.py                               # SQLite WAL SHA-256 hash-chain audit ledger
+│   ├── pdf_mapper.py                           # Maps extraction + audit seal to PdfDocumentInput JSON
+│   ├── requirements.txt                        # Edge API dependencies (FastAPI, uvicorn, PyAV, pytest)
+│   ├── data/                                   # Local SQLite database (ledger.db; gitignored)
+│   └── tests/
+│       └── test_gateway.py                     # Edge gateway, MP4/AAC decode, silence gate & ledger tests
+│
+├── speech-to-text-engine-main/                 # Offline Silero VAD + faster-whisper ASR package
+│   ├── models/                                 # Cached local weights (gitignored)
+│   │   ├── silero_vad.onnx                     # Silero VAD v5 ONNX weights
+│   │   └── faster-whisper-base.en/             # Systran/faster-whisper-base.en (CTranslate2 INT8)
+│   ├── scripts/
+│   │   ├── benchmark.py                        # Throughput & RTF benchmarking helper
+│   │   └── download_models.py                  # One-time Hugging Face + Silero VAD offline downloader
+│   ├── src/stt_engine/
+│   │   ├── __init__.py
+│   │   ├── asr.py                              # faster-whisper INT8 wrapper & hallucination filters
+│   │   ├── audio.py                            # In-memory wave / PyAV decoder & live audio stream
+│   │   ├── cli.py                              # Standalone CLI runner
+│   │   ├── config.py                           # EngineConfig (default: base.en, int8, 4 CPU threads)
+│   │   ├── pipeline.py                         # STTPipeline (VAD, silence gate, normalization, streaming)
+│   │   ├── postprocess.py                      # Transcript cleanup & clinical ITN normalization
+│   │   ├── server.py                           # Standalone STT WebSocket/HTTP server
+│   │   └── vad.py                              # Silero VAD v5 ONNX detector & hysteresis segmenter
+│   ├── tests/
+│   │   ├── test_audio_buffer.py
+│   │   ├── test_pipeline_offline.py
+│   │   ├── test_postprocess.py
+│   │   ├── test_server.py
+│   │   └── test_vad_segmenter.py
+│   ├── API_ROUTES.md
+│   ├── pyproject.toml
+│   ├── README.md
+│   └── run.sh
+│
+├── Field-to-Record-main/                       # Offline clinical Text-to-JSON extraction engine
+│   ├── data/
+│   │   └── sample_transcripts.json
+│   ├── nlp/
+│   │   ├── __init__.py
+│   │   ├── entity_linker.py                    # Links drug, dose, route, reason & administration status
+│   │   ├── event_segmenter.py                  # Clause-level clinical event boundary segmenter
+│   │   ├── json_generator.py                   # process_transcript() pipeline & schema formatter
+│   │   ├── negation_detector.py                # Precompiled negation & uncertainty detection
+│   │   ├── ner_extractor.py                    # Optional d4data/biomedical-ner-all HuggingFace NER
+│   │   ├── normalizer.py                       # Dose units, routes, frequency & time normalization
+│   │   ├── preprocessing.py                    # Transcript normalization & sentence splitting
+│   │   └── rule_extractor.py                   # Deterministic rule extraction for meds & observations
+│   ├── schemas/
+│   │   └── clinical_event_schema.json
+│   ├── tests/
+│   │   ├── test_integration_events.py
+│   │   ├── test_negation.py
+│   │   └── test_pipeline.py
+│   ├── main.py
+│   ├── requirements.txt
+│   ├── test_event_segmenter.py
+│   └── test_status.py
+│
+├── json_to_pdf/                                # Standalone Kotlin Android :pdfexport library
+│   ├── pdfexport/
+│   │   ├── build.gradle.kts                    # compileSdk 35, minSdk 24, JVM 17
+│   │   └── src/
+│   │       ├── main/java/com/fieldtorecord/pdfexport/
+│   │       │   ├── engine/                     # NativePdfRenderer.kt, PdfConfig.kt, PdfMeasurePass.kt
+│   │       │   ├── io/                         # PdfExportManager.kt, PdfFileWriter.kt
+│   │       │   ├── mapper/                     # JsonToPdfMapper.kt
+│   │       │   └── model/                      # PdfBlock.kt, PdfDocumentInput.kt
+│   │       ├── test/java/com/fieldtorecord/pdfexport/
+│   │       │   ├── JsonToPdfMapperTest.kt
+│   │       │   └── TestJsonFixtures.kt
+│   │       └── androidTest/java/com/fieldtorecord/pdfexport/
+│   │           ├── AndroidTestFixtures.kt
+│   │           └── PdfExportInstrumentedTest.kt
+│   ├── samples/
+│   │   └── full_structured_preview.pdf
+│   ├── build.gradle.kts
+│   ├── gradle.properties
+│   ├── settings.gradle.kts
+│   └── README.md
+│
+├── field-to-record-android-main/               # React Native 0.88.2 / React 19.3.0 Android app
+│   ├── android/
+│   │   ├── app/
+│   │   │   ├── build.gradle                    # compileSdk 37, targetSdk 36, minSdk 24, R8 + ABI splits
+│   │   │   ├── proguard-rules.pro              # Keep rules for com.fieldtorecord.pdf & pdfexport
+│   │   │   └── src/main/
+│   │   │       ├── AndroidManifest.xml
+│   │   │       ├── java/com/fieldtorecord/
+│   │   │       │   ├── MainActivity.kt
+│   │   │       │   ├── MainApplication.kt
+│   │   │       │   └── pdf/                    # PdfExportModule.kt, PdfExportPackage.kt
+│   │   │       └── res/xml/                    # file_paths.xml, network_security_config.xml
+│   │   ├── build.gradle                        # Kotlin 2.2.0, NDK 27.1.12297006, buildTools 37.0.0
+│   │   ├── gradle.properties
+│   │   └── settings.gradle                     # Links project(':pdfexport') -> ../../json_to_pdf/pdfexport
+│   ├── src/
+│   │   ├── components/                         # BottomNavBar, Button, Card, ErrorState, StatusBadge, TopStatusHeader
+│   │   ├── native/
+│   │   │   └── PdfExport.ts                    # Typed NativeModule bridge + cache audio cleanup
+│   │   ├── screens/                            # RecordScreen, TranscriptScreen, NoteScreen, PdfScreen, HistoryScreen, ProfileScreen
+│   │   ├── utils/
+│   │   │   └── pdfPayload.ts
+│   │   ├── api.ts                              # Edge REST client + concurrent local endpoint probing
+│   │   ├── storage.ts                          # Split AsyncStorage index & lazy per-note payload cache
+│   │   ├── theme.ts
+│   │   └── types.ts
+│   ├── __tests__/
+│   │   └── App.test.tsx
+│   ├── App.tsx
+│   └── package.json
+│
+├── start_backend.ps1                           # Sets HF_HUB_OFFLINE=1, binds adb reverse :8000, launches uvicorn
+├── .gitignore
 └── README.md
 ```
 
@@ -41,7 +165,7 @@ Coders Nova/
 - **Python:** `3.12+`
 - **Node.js:** `>= 22.11.0` and `npm`
 - **JDK:** JDK 17 (`JAVA_HOME`)
-- **Android SDK (`ANDROID_HOME`):** Platform-Tools (`adb`), Compile SDK `35` & `37`, Build-Tools `37.0.0`, NDK `27.1.12297006`, CMake, and Android Emulator (`MedicScribe_API34`).
+- **Android SDK (`ANDROID_HOME`):** Platform-Tools (`adb`), Compile SDK `35` (`:pdfexport`) & `37` (`:app`), Target SDK `36`, Build-Tools `37.0.0`, NDK `27.1.12297006`, CMake, and Android Emulator (`MedicScribe_API34`).
 
 ### 1. Python Edge Backend & Offline Models
 ```powershell

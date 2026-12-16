@@ -11,7 +11,7 @@ from .event_segmenter import (
 )
 from .negation_detector import detect_status
 from .ner_extractor import NERExtractor
-from .normalizer import normalize_route
+from .normalizer import normalize_medication_name, normalize_route
 from .rule_extractor import (
     extract_doses,
     extract_medications,
@@ -30,7 +30,7 @@ _REASON = re.compile(
     re.IGNORECASE,
 )
 _PROCEDURE_PERFORMED = re.compile(
-    r"\b(?:performed|completed|done|carried\s+out)\b",
+    r"\b(?:performed|completed|done|carried\s+out|started|obtained|established|applied|placed|initiated)\b",
     re.IGNORECASE,
 )
 _CONFIRMATION = re.compile(
@@ -55,6 +55,91 @@ _OBSERVATION_UNCERTAINTY = re.compile(
 )
 
 
+_BP_RE = re.compile(
+    r"\b(?:BP|blood\s+pressure)\s*(?:is|of|:)?\s*(\d{2,3})\s*(?:/|over)\s*(\d{2,3})\b",
+    re.IGNORECASE,
+)
+_VITAL_RULES = (
+    ("HR", "bpm", re.compile(r"\b(?:HR|heart\s+rate|pulse)\s*(?:is|of|:)?\s*(\d{2,3})\b", re.IGNORECASE), lambda v: v >= 100 or v <= 50),
+    ("SpO2", "%", re.compile(r"\b(?:SpO2|sp02|oxygen\s+saturation|O2\s+sat)\s*(?:is|of|:)?\s*(\d{2,3})\s*%?", re.IGNORECASE), lambda v: v < 94),
+    ("RR", "/min", re.compile(r"\b(?:RR|respiratory\s+rate|respirations)\s*(?:is|of|:)?\s*(\d{1,2})\b", re.IGNORECASE), lambda v: v >= 22 or v <= 10),
+    ("GCS", "/15", re.compile(r"\b(?:GCS|Glasgow(?:\s+Coma\s+Scale)?)\s*(?:is|of|:)?\s*(\d{1,2})\b", re.IGNORECASE), lambda v: v < 15),
+    ("Glucose", "mg/dL", re.compile(r"\b(?:BG|BGL|blood\s+glucose|glucose)\s*(?:is|of|:)?\s*(\d{2,3})\b", re.IGNORECASE), lambda v: v < 70 or v > 200),
+)
+_ALLERGY_PHRASE_RE = re.compile(
+    r"\b(?:allergic\s+to|allerg(?:y|ies)\s*(?:to|:))\s*(?P<item>[^.;!?\n]+)",
+    re.IGNORECASE,
+)
+_ALLERGY_PREFIX_RE = re.compile(
+    r"\b(?P<item>[A-Za-z][A-Za-z0-9-]{2,24})\s+allergy\b",
+    re.IGNORECASE,
+)
+_ALLERGY_NEG_RE = re.compile(r"\b(?:no\s+known(?:\s+drug)?|no|denies|negative)\s*$", re.IGNORECASE)
+_CRITICAL_FLAG_RE = re.compile(r"\b(anaphylaxis|DNR|do\s+not\s+resuscitate)\b", re.IGNORECASE)
+_HISTORY_PHRASE_RE = re.compile(
+    r"\b(?:past\s+medical\s+history\s*(?:of|:)?|history\s+of|PMH\s*:?|home\s+med(?:ication)?s?\s*:?|takes)\s*(?P<item>[^.;!?\n]+)",
+    re.IGNORECASE,
+)
+
+
+def _extract_vitals(text: str) -> list[dict[str, Any]]:
+    vitals: list[dict[str, Any]] = []
+    bp = _BP_RE.search(text)
+    if bp:
+        sys_v, dia_v = int(bp.group(1)), int(bp.group(2))
+        vitals.append({
+            "label": "BP",
+            "value": f"{sys_v}/{dia_v}",
+            "unit": "mmHg",
+            "abnormal": sys_v >= 140 or sys_v <= 90 or dia_v >= 90 or dia_v <= 60,
+        })
+    for label, unit, pattern, is_abnormal in _VITAL_RULES:
+        match = pattern.search(text)
+        if not match:
+            continue
+        num = int(match.group(1))
+        vitals.append({
+            "label": label,
+            "value": str(num),
+            "unit": unit,
+            "abnormal": is_abnormal(num),
+        })
+    return vitals
+
+
+def _extract_alerts(text: str) -> list[str]:
+    alerts: list[str] = []
+    for match in _ALLERGY_PHRASE_RE.finditer(text):
+        prefix = text[max(0, match.start() - 24):match.start()]
+        if _ALLERGY_NEG_RE.search(prefix):
+            continue
+        item = match.group("item").strip(" ,")
+        if item:
+            alerts.append(f"Allergy: {item}")
+    for match in _ALLERGY_PREFIX_RE.finditer(text):
+        prefix = text[max(0, match.start() - 24):match.start()]
+        item = match.group("item").strip()
+        if item.lower() in {"no", "known", "drug", "medication", "food"} or _ALLERGY_NEG_RE.search(prefix):
+            continue
+        label = f"Allergy: {item}"
+        if label not in alerts:
+            alerts.append(label)
+    for match in _CRITICAL_FLAG_RE.finditer(text):
+        flag = match.group(0).strip()
+        if flag not in alerts:
+            alerts.append(flag)
+    return alerts
+
+
+def _extract_historical_context(text: str) -> list[str]:
+    items: list[str] = []
+    for match in _HISTORY_PHRASE_RE.finditer(text):
+        item = match.group("item").strip(" ,")
+        if item and item not in items:
+            items.append(item)
+    return items
+
+
 def _one_event_time(
     segment_text: str,
     include_missing_warning: bool = True,
@@ -76,11 +161,15 @@ def _record_metadata(segments: list[ClinicalSegment]) -> dict[str, Any]:
             return {
                 "record_start_time": times[0][0],
                 "source_text": segment.text,
+                "source_start": segment.start,
+                "source_end": segment.end,
                 "warnings": [],
             }
         return {
             "record_start_time": None,
             "source_text": segment.text,
+            "source_start": segment.start,
+            "source_end": segment.end,
             "warnings": ["MISSING_RECORD_START_TIME"]
             if not times
             else ["AMBIGUOUS_RECORD_START_TIME"],
@@ -88,6 +177,8 @@ def _record_metadata(segments: list[ClinicalSegment]) -> dict[str, Any]:
     return {
         "record_start_time": None,
         "source_text": None,
+        "source_start": None,
+        "source_end": None,
         "warnings": [],
     }
 
@@ -125,12 +216,13 @@ def _medication_event(event: MedicationEvent, event_id: str) -> dict[str, Any]:
     if status == "UNCERTAIN":
         warnings.append("ADMINISTRATION_STATUS_UNCERTAIN")
 
+    normalized_med_name = normalize_medication_name(event.name)
     return {
         "event_id": event_id,
         "event_type": "medication_administration",
         "event_time": event.event_time,
         "medication": {
-            "name": event.name,
+            "name": normalized_med_name,
             "source_text": event.name,
             "source_start": event.name_start,
             "source_end": event.name_end,
@@ -155,40 +247,42 @@ def _extract_reason(segment: str) -> str | None:
     return reason or None
 
 
-def _procedure_event(
+def _procedure_events(
     segment: ClinicalSegment,
-    event_id: str,
-) -> dict[str, Any] | None:
-    match = PROCEDURE_PATTERN.search(segment.text)
-    if not match:
-        return None
+) -> list[dict[str, Any]]:
+    matches = list(PROCEDURE_PATTERN.finditer(segment.text))
+    if not matches:
+        return []
     event_time, warnings = _one_event_time(segment.text)
     status = (
         "PERFORMED"
         if _PROCEDURE_PERFORMED.search(segment.text)
         else "NEEDS_REVIEW"
     )
-    return {
-        "event_id": event_id,
-        "event_type": "procedure",
-        "event_time": event_time,
-        "procedure": {
-            "name": match.group(0),
-            "source_text": match.group(0),
-            "source_start": segment.start + match.start(),
-            "source_end": segment.start + match.end(),
-        },
-        "status": status,
-        "confirmation_time": None,
-        "confirmation_source_text": None,
-        "confirmation_source_start": None,
-        "confirmation_source_end": None,
-        "source_text": segment.text,
-        "source_start": segment.start,
-        "source_end": segment.end,
-        "warnings": warnings,
-        "review_status": "PENDING",
-    }
+    events: list[dict[str, Any]] = []
+    for match in matches:
+        events.append({
+            "event_id": "",
+            "event_type": "procedure",
+            "event_time": event_time,
+            "procedure": {
+                "name": match.group(0),
+                "source_text": match.group(0),
+                "source_start": segment.start + match.start(),
+                "source_end": segment.start + match.end(),
+            },
+            "status": status,
+            "confirmation_time": None,
+            "confirmation_source_text": None,
+            "confirmation_source_start": None,
+            "confirmation_source_end": None,
+            "source_text": segment.text,
+            "source_start": segment.start,
+            "source_end": segment.end,
+            "warnings": warnings.copy(),
+            "review_status": "PENDING",
+        })
+    return events
 
 
 def _observation_events(segment: ClinicalSegment) -> list[dict[str, Any]]:
@@ -313,9 +407,8 @@ def process_transcript(
         candidates.append((event.segment_start, _medication_event(event, "")))
     for segment in segments:
         if segment.category == "PROCEDURE":
-            event = _procedure_event(segment, "")
-            if event:
-                candidates.append((segment.start, event))
+            for event in _procedure_events(segment):
+                candidates.append((event["procedure"]["source_start"], event))
 
     candidates.sort(key=lambda item: item[0])
     events = []
@@ -338,5 +431,8 @@ def process_transcript(
         "source_text": text,
         "events": events,
         "observations": observations,
+        "vitals": _extract_vitals(text),
+        "alerts": _extract_alerts(text),
+        "historical_context": _extract_historical_context(text),
         "processing_status": "COMPLETED" if text else "NO_SOURCE_TEXT",
     }

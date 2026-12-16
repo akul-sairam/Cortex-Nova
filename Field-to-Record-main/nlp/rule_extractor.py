@@ -24,7 +24,13 @@ class Route:
 
 
 DOSE_PATTERN = re.compile(
-    r"(?<![\w])(\d+(?:\.\d+)?)\s*(mg|mcg|µg|ug|g|mL|ml|cc|units?|tablets?|tabs?)(?![\w])",
+    r"(?<![\w])(\d+(?:\.\d+)?)\s*(mg|mcg|µg|ug|g|mL|ml|L|cc|units?|tablets?|tabs?)(?![\w])",
+    re.IGNORECASE,
+)
+
+BRAND_STRENGTH_PATTERN = re.compile(
+    r"\b(?:calpol|dolo|tylenol|crocin|panadol|aspirin|paracetamol|ibuprofen)\s+(\d{2,4})"
+    r"(?!\s*(?:%|/|mmHg|bpm|:))(?=\s|$|[,.;!?])",
     re.IGNORECASE,
 )
 
@@ -38,14 +44,16 @@ TIME_PATTERN = re.compile(
 
 ROUTE_PATTERN = re.compile(
     r"\b("
-    r"IVPB|IV|IM|SC|"
+    r"IVPB|IV|IO|IM|SC|IN|"
     r"intravenously|intravenous|"
+    r"intraosseously|intraosseous|"
     r"intramuscularly|intramuscular|"
     r"subcutaneously|subcutaneous|"
     r"intradermally|intradermal|"
+    r"intranasally|intranasal|"
     r"orally|oral|PO|"
-    r"sublingual|SL|"
-    r"inhaled|topical|rectal"
+    r"sublingually|sublingual|SL|"
+    r"nebulized|inhaled|topical|rectal"
     r")\b",
     re.IGNORECASE,
 )
@@ -55,6 +63,13 @@ COMMON_MEDICATIONS = (
     "morphine", "paracetamol", "acetaminophen", "aspirin", "ibuprofen",
     "adrenaline", "epinephrine", "naloxone", "nitroglycerin", "fentanyl",
     "ketamine", "midazolam", "ondansetron", "metoprolol", "amiodarone",
+    "albuterol", "salbutamol", "insulin", "heparin", "furosemide",
+    "dextrose", "lorazepam", "diazepam", "tranexamic acid", "ketorolac",
+    "ceftriaxone", "diphenhydramine", "oxygen", "normal saline", "adenosine",
+    "atropine", "lidocaine", "dopamine", "norepinephrine",
+    "calpol", "dolo", "tylenol", "crocin", "panadol", "advil", "motrin",
+    "brufen", "epipen", "narcan", "zofran", "ventolin", "lasix", "ativan",
+    "valium", "txa",
 )
 
 MED_ACTION_PATTERN = re.compile(
@@ -70,7 +85,8 @@ def _number(value: str) -> float | int:
 
 
 def extract_doses(text: str) -> list[Dose]:
-    doses = []
+    doses: list[Dose] = []
+    occupied: list[tuple[int, int]] = []
     for match in DOSE_PATTERN.finditer(text):
         doses.append(Dose(
             value=_number(match.group(1)),
@@ -79,6 +95,21 @@ def extract_doses(text: str) -> list[Dose]:
             start=match.start(),
             end=match.end(),
         ))
+        occupied.append((match.start(), match.end()))
+
+    for match in BRAND_STRENGTH_PATTERN.finditer(text):
+        s, e = match.start(1), match.end(1)
+        if any(not (e <= os or s >= oe) for os, oe in occupied):
+            continue
+        doses.append(Dose(
+            value=_number(match.group(1)),
+            unit="mg",
+            text=match.group(1),
+            start=s,
+            end=e,
+        ))
+
+    doses.sort(key=lambda d: d.start)
     return doses
 
 
@@ -101,17 +132,28 @@ def extract_times(text: str) -> list[tuple[str, int, int]]:
     return matches
 
 
+_ALLERGY_OR_HISTORY_CONTEXT = re.compile(
+    r"\b(?:allergic\s+to|allergy\s*(?:to|:)|history\s+of|pmh\b|home\s+med(?:ication)?s?[:\s]|takes)\s*[^,.;!?]*$",
+    re.IGNORECASE,
+)
+
+
 def extract_medications(text: str, ner_entities: list[Entity]) -> list[tuple[str, int, int]]:
     candidates: dict[tuple[int, int], str] = {}
 
     for entity in ner_entities:
         label = entity.label.lower()
         if any(token in label for token in ("med", "drug", "medicine", "chemical")):
-            candidates[(entity.start, entity.end)] = entity.text
+            prefix = text[max(0, entity.start - 64):entity.start]
+            if not _ALLERGY_OR_HISTORY_CONTEXT.search(prefix):
+                candidates[(entity.start, entity.end)] = entity.text
 
     for medication in COMMON_MEDICATIONS:
         pattern = re.compile(rf"\b{re.escape(medication)}\b", re.IGNORECASE)
         for match in pattern.finditer(text):
+            prefix = text[max(0, match.start() - 64):match.start()]
+            if _ALLERGY_OR_HISTORY_CONTEXT.search(prefix):
+                continue
             candidates[(match.start(), match.end())] = match.group(0)
 
     # Fall back to the first meaningful noun after an administration action.

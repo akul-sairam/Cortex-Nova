@@ -29,6 +29,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
 
 class PdfExportModule(
     private val reactContext: ReactApplicationContext,
@@ -54,8 +57,17 @@ class PdfExportModule(
             withContext(Dispatchers.Main) {
                 when (result) {
                     is PdfExportResult.Success -> {
+                        val uriString = when {
+                            result.uri != null -> result.uri.toString()
+                            !result.filePath.isNullOrBlank() -> FileProvider.getUriForFile(
+                                reactContext,
+                                "${reactContext.packageName}.fileprovider",
+                                File(result.filePath!!),
+                            ).toString()
+                            else -> ""
+                        }
                         val map = Arguments.createMap().apply {
-                            putString("uri", result.uri?.toString() ?: "")
+                            putString("uri", uriString)
                             putString("filePath", result.filePath ?: "")
                             putString("fileName", result.fileName)
                             putInt("pageCount", result.pageCount)
@@ -145,7 +157,12 @@ class PdfExportModule(
             val chooser = Intent.createChooser(send, title).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            reactContext.startActivity(chooser)
+            val activity = reactContext.currentActivity
+            if (activity != null) {
+                activity.startActivity(chooser)
+            } else {
+                reactContext.startActivity(chooser)
+            }
             promise.resolve(true)
         } catch (t: Throwable) {
             promise.reject("PDF_SHARE_ERROR", t.message ?: "Failed to share PDF", t)
@@ -211,6 +228,113 @@ class PdfExportModule(
                 promise.resolve(true)
             } catch (t: Throwable) {
                 promise.reject("PDF_PRINT_ERROR", t.message ?: "Print preview failed", t)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun uploadMultipartFile(
+        urlString: String,
+        filePath: String,
+        fieldName: String,
+        fileName: String,
+        mimeType: String,
+        timeoutMs: Double,
+        promise: Promise,
+    ) {
+        scope.launch {
+            var conn: HttpURLConnection? = null
+            try {
+                val cleaned = filePath.removePrefix("file://").trim()
+                val file = File(cleaned)
+                if (!file.exists() || !file.isFile) {
+                    withContext(Dispatchers.Main) {
+                        promise.reject("FILE_MISSING", "Audio file not found at $cleaned")
+                    }
+                    return@launch
+                }
+
+                val boundary = "----MedicScribeBoundary${UUID.randomUUID().toString().replace("-", "")}"
+                val safeField = fieldName.replace("\"", "").ifBlank { "file" }
+                val safeName = fileName.replace("\"", "").ifBlank { file.name }
+                val safeMime = mimeType.ifBlank { "application/octet-stream" }
+
+                val headerBytes = (
+                    "--$boundary\r\n" +
+                        "Content-Disposition: form-data; name=\"$safeField\"; filename=\"$safeName\"\r\n" +
+                        "Content-Type: $safeMime\r\n\r\n"
+                    ).toByteArray(Charsets.UTF_8)
+                val footerBytes = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+                val totalLength = headerBytes.size.toLong() + file.length() + footerBytes.size.toLong()
+
+                val readMs = timeoutMs.toInt().coerceAtLeast(5000)
+                conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doInput = true
+                    doOutput = true
+                    useCaches = false
+                    connectTimeout = 5000
+                    readTimeout = readMs
+                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                    setRequestProperty("Accept", "application/json")
+                    setFixedLengthStreamingMode(totalLength)
+                }
+
+                conn.outputStream.use { out ->
+                    out.write(headerBytes)
+                    FileInputStream(file).use { input ->
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                        }
+                    }
+                    out.write(footerBytes)
+                    out.flush()
+                }
+
+                val status = conn.responseCode
+                val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+
+                withContext(Dispatchers.Main) {
+                    val map = Arguments.createMap().apply {
+                        putInt("status", status)
+                        putString("body", body)
+                    }
+                    promise.resolve(map)
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    promise.reject("UPLOAD_ERROR", t.message ?: t.javaClass.simpleName, t)
+                }
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
+    @ReactMethod
+    fun deleteLocalFile(filePath: String, promise: Promise) {
+        scope.launch {
+            try {
+                val cleaned = filePath.removePrefix("file://").trim()
+                if (cleaned.isEmpty()) {
+                    withContext(Dispatchers.Main) { promise.resolve(false) }
+                    return@launch
+                }
+                val file = File(cleaned).canonicalFile
+                val cacheRoot = reactContext.cacheDir.canonicalPath
+                val filesRoot = reactContext.filesDir.canonicalPath
+                val externalCacheRoot = reactContext.externalCacheDir?.canonicalPath
+                val allowed = file.path.startsWith(cacheRoot) ||
+                    file.path.startsWith(filesRoot) ||
+                    (externalCacheRoot != null && file.path.startsWith(externalCacheRoot))
+                val deleted = allowed && file.exists() && file.delete()
+                withContext(Dispatchers.Main) { promise.resolve(deleted) }
+            } catch (_: Throwable) {
+                withContext(Dispatchers.Main) { promise.resolve(false) }
             }
         }
     }

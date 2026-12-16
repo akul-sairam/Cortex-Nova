@@ -103,11 +103,16 @@ def test_health_transcribe_extract_history_and_ledger_verification(tmp_path: Pat
         assert pdf_doc["sealSection"]["entries"][0]["value"] == note["auditHash"]
         assert any(t["title"] == "Medications" for t in pdf_doc["tables"])
 
-        # 4. History & verification endpoints
+        # 4. History (lightweight default + full include_pdf mode) & verification
         hist = client.get("/api/history")
         assert hist.status_code == 200
         assert len(hist.json()["items"]) == 1
+        assert "pdfDocument" not in hist.json()["items"][0]["note"]
         assert hist.json()["verification"]["valid"] is True
+
+        hist_full = client.get("/api/history?include_pdf=true")
+        assert hist_full.status_code == 200
+        assert "pdfDocument" in hist_full.json()["items"][0]["note"]
 
         ver = client.get("/api/ledger/verify")
         assert ver.status_code == 200
@@ -175,4 +180,61 @@ def test_mp4_aac_in_memory_decoding(tmp_path: Path) -> None:
     assert "morphine 4 mg" in resp.json()["text"].lower()
     assert len(fake_stt.calls) == 1
     assert fake_stt.calls[0] >= 7000
+
+
+def test_real_stt_rejects_near_silent_noise_without_hallucination(tmp_path: Path) -> None:
+    from stt_engine.config import EngineConfig
+    from stt_engine.pipeline import STTPipeline
+
+    cfg = EngineConfig()
+    if not (cfg.resolved_vad_path().exists() and (cfg.resolved_asr_dir() / "model.bin").exists()):
+        return
+
+    rng = np.random.default_rng(7)
+    noise = (rng.normal(0.0, 0.0005, 16000 * 2)).astype(np.float32)
+    pipeline = STTPipeline(config=cfg)
+    events = pipeline.run_audio_samples(noise, fallback_full_if_non_silent=True)
+    assert events == []
+
+
+def test_camelcase_encounter_id_idempotent_sync_and_tampered_pdf_status(tmp_path: Path) -> None:
+    db_path = tmp_path / "idempotent_ledger.db"
+    app = create_app(stt_pipeline=_FakeSTT(), ledger_path=db_path, use_ner=False, load_stt=False)
+
+    payload = {
+        "transcript": "At 10:48 AM, given Calpol 650 PO. BP 148/92, SpO2 92%. Penicillin allergy.",
+        "encounterId": "ENC-CAMEL-1",
+        "unit": "Medic 9",
+        "clinician": "S. Lee",
+    }
+    with TestClient(app) as client:
+        first = client.post("/api/extract", json=payload)
+        assert first.status_code == 200
+        d1 = first.json()
+        assert d1["encounterId"] == "ENC-CAMEL-1"
+        assert d1["alerts"] == ["Allergy: Penicillin"]
+
+        # Duplicate retry with identical encounterId & content is idempotent (no 500/duplicate).
+        retry = client.post("/api/extract", json=payload)
+        assert retry.status_code == 200
+        assert retry.json()["auditHash"] == d1["auditHash"]
+        assert client.get("/api/ledger/verify").json()["block_count"] == 1
+
+        # Reusing same encounterId for different clinical content raises 409 Conflict cleanly.
+        conflict = client.post("/api/extract", json={**payload, "transcript": "Different note"})
+        assert conflict.status_code == 409
+
+        # Simulate database tampering and confirm /api/history?include_pdf=true reflects it.
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.execute("UPDATE ledger_blocks SET transcript = 'ALTERED' WHERE encounter_id = 'ENC-CAMEL-1'")
+            conn.execute("UPDATE ledger_blocks SET block_hash = 'deadbeef' WHERE encounter_id = 'ENC-CAMEL-1'")
+            conn.commit()
+
+        hist = client.get("/api/history?include_pdf=true")
+        assert hist.status_code == 200
+        assert hist.json()["verification"]["valid"] is False
+        pdf_doc = hist.json()["items"][0]["note"]["pdfDocument"]
+        assert pdf_doc["statusTag"] == "TAMPER DETECTED"
+        assert pdf_doc["statusSeverity"] == "CRITICAL"
+
 

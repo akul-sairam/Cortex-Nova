@@ -109,13 +109,18 @@ def build_pdf_document(
     audit_hash: str,
     payload_hash: str,
     previous_hash: str,
+    verification_valid: bool | None = True,
 ) -> dict[str, Any]:
     """Map Field-to-Record-main output + audit seal to json_to_pdf JsonToPdfMapper JSON."""
     entries, observations, warnings = build_clinical_note_entries(raw)
 
     med_rows: list[list[str]] = []
     proc_rows: list[list[str]] = []
-    alerts: list[str] = []
+    critical_alerts: list[str] = [str(a) for a in (raw.get("alerts") or []) if str(a).strip()]
+    alerts: list[str] = list(critical_alerts)
+
+    if verification_valid is False:
+        alerts.insert(0, "CRITICAL: Audit ledger integrity check FAILED — verify record authenticity")
 
     for entry in entries:
         if entry["resource"] == "MedicationAdministration":
@@ -154,14 +159,57 @@ def build_pdf_document(
         for obs in observations
     ]
 
+    vital_rows: list[list[str]] = []
+    for vital in raw.get("vitals") or []:
+        label = str(vital.get("label") or "").strip()
+        val = str(vital.get("value") or "").strip()
+        vunit = str(vital.get("unit") or "").strip()
+        abnormal = bool(vital.get("abnormal"))
+        if label and val:
+            vital_rows.append(
+                [
+                    label,
+                    f"{val} {vunit}".strip(),
+                    "ABNORMAL" if abnormal else "NORMAL",
+                ]
+            )
+
     for code in warnings:
         alerts.append(WARNING_LABELS.get(code, code))
     alerts = _dedupe(alerts)
 
-    status_severity = "WARNING" if alerts else "NORMAL"
-    status_tag = "NEEDS REVIEW" if alerts else "VERIFIED"
+    has_seal = bool((audit_hash or "").strip()) and audit_hash != "UNSEALED-OFFLINE"
+    if verification_valid is False:
+        status_severity = "CRITICAL"
+        status_tag = "TAMPER DETECTED"
+        ledger_status_text = "TAMPER DETECTED (Chain Mismatch)"
+    elif critical_alerts:
+        status_severity = "CRITICAL"
+        status_tag = "CRITICAL ALERT" if has_seal else "PROVISIONAL / ALERT"
+        ledger_status_text = "VERIFIED (SQLite SHA-256 Chain)" if has_seal else "PROVISIONAL (Unsealed Offline Draft)"
+    elif not has_seal:
+        status_severity = "WARNING"
+        status_tag = "PROVISIONAL (UNSEALED)"
+        ledger_status_text = "PROVISIONAL (Unsealed Offline Draft)"
+    elif alerts:
+        status_severity = "WARNING"
+        status_tag = "NEEDS REVIEW"
+        ledger_status_text = "VERIFIED (SQLite SHA-256 Chain)"
+    else:
+        status_severity = "NORMAL"
+        status_tag = "VERIFIED"
+        ledger_status_text = "VERIFIED (SQLite SHA-256 Chain)"
 
     tables: list[dict[str, Any]] = []
+    if vital_rows:
+        tables.append(
+            {
+                "title": "Vital Signs",
+                "columnHeaders": ["Vital", "Measurement", "Status"],
+                "columnWeights": [1.2, 1.5, 1.1],
+                "rows": vital_rows,
+            }
+        )
     if med_rows:
         tables.append(
             {
@@ -212,6 +260,15 @@ def build_pdf_document(
     text_sections = [
         {"heading": "Source Dictation", "body": source_text, "monospace": False}
     ]
+    historical_items = [str(h) for h in (raw.get("historical_context") or []) if str(h).strip()]
+    if historical_items:
+        text_sections.append(
+            {
+                "heading": "Past History & Home Medications",
+                "body": "\n".join(f"- {item}" for item in historical_items),
+                "monospace": False,
+            }
+        )
     if warnings:
         text_sections.append(
             {
@@ -235,10 +292,10 @@ def build_pdf_document(
         "sealSection": {
             "title": "Cryptographic Audit Seal",
             "entries": [
-                {"key": "Block Hash (SHA-256)", "value": audit_hash},
-                {"key": "Payload Hash (SHA-256)", "value": payload_hash},
-                {"key": "Previous Hash", "value": previous_hash},
-                {"key": "Ledger Status", "value": "SEALED (SQLite SHA-256 Chain)"},
+                {"key": "Block Hash (SHA-256)", "value": audit_hash or "UNSEALED-OFFLINE"},
+                {"key": "Payload Hash (SHA-256)", "value": payload_hash or "N/A"},
+                {"key": "Previous Hash", "value": previous_hash or "N/A"},
+                {"key": "Ledger Status", "value": ledger_status_text},
             ],
         },
     }

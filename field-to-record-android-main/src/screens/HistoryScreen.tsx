@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
   View,
@@ -9,8 +9,8 @@ import {
   Alert,
 } from 'react-native';
 import { getHistory, extractNote } from '../api';
-import { replaceLocalDraftWithSynced } from '../storage';
-import type { ClinicalNote, HistoryItem } from '../types';
+import { loadHistoryNote, replaceLocalDraftWithSynced } from '../storage';
+import type { ClinicalNote, HistoryItem, LedgerVerifyResult } from '../types';
 import Card from '../components/Card';
 import StatusBadge from '../components/StatusBadge';
 import { colors, spacing, font, radius } from '../theme';
@@ -29,6 +29,67 @@ const badges = {
   unverified: { label: 'Unverified', tone: 'danger' },
 } as const;
 
+type RowProps = {
+  item: HistoryItem;
+  syncing: boolean;
+  onOpenNoteCard: (item: HistoryItem) => void;
+  onOpenPdfCard: (item: HistoryItem) => void;
+  onSyncDraft: (item: HistoryItem) => void;
+};
+
+const HistoryRowCard = memo(function HistoryRowCardInner({
+  item,
+  syncing,
+  onOpenNoteCard,
+  onOpenPdfCard,
+  onSyncDraft,
+}: RowProps) {
+  const badge = badges[item.status] || badges.unverified;
+  const hasNote = Boolean(item.note || item.hasNote);
+
+  return (
+    <Card>
+      <View style={styles.rowHeader}>
+        <StatusBadge label={badge.label} tone={badge.tone} />
+        <Text style={styles.idText}>{item.id}</Text>
+      </View>
+      <Text style={styles.title}>{item.title}</Text>
+      <Text style={styles.time}>{item.time}</Text>
+      {item.transcript ? (
+        <Text style={styles.snippet} numberOfLines={2}>
+          {item.transcript}
+        </Text>
+      ) : null}
+
+      <View style={styles.actionsRow}>
+        {hasNote ? (
+          <>
+            <TouchableOpacity
+              style={styles.cardBtn}
+              onPress={() => onOpenNoteCard(item)}>
+              <Text style={styles.cardBtnText}>Open Note</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.cardBtn, styles.cardBtnPrimary]}
+              onPress={() => onOpenPdfCard(item)}>
+              <Text style={styles.cardBtnPrimaryText}>Export PDF</Text>
+            </TouchableOpacity>
+          </>
+        ) : (
+          <TouchableOpacity
+            style={[styles.cardBtn, styles.cardBtnPrimary]}
+            disabled={syncing}
+            onPress={() => onSyncDraft(item)}>
+            <Text style={styles.cardBtnPrimaryText}>
+              {syncing ? 'Syncing...' : 'Extract & Seal'}
+            </Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    </Card>
+  );
+});
+
 export default function HistoryScreen({
   refreshTrigger,
   onOpenNote,
@@ -37,14 +98,22 @@ export default function HistoryScreen({
 }: Props) {
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [verification, setVerification] = useState<LedgerVerifyResult | null>(null);
+
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedQuery(query), 150);
+    return () => clearTimeout(id);
+  }, [query]);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await getHistory();
       setItems(res.items);
+      setVerification(res.verification);
     } finally {
       setLoading(false);
     }
@@ -54,45 +123,83 @@ export default function HistoryScreen({
     load();
   }, [load, refreshTrigger]);
 
-  const handleSyncDraft = async (item: HistoryItem) => {
-    if (!item.transcript) {
-      return;
-    }
-    setSyncingId(item.id);
-    try {
-      const extracted = await extractNote(item.transcript);
-      const syncedItem: HistoryItem = {
-        id: extracted.encounterId || `ENC-${Date.now()}`,
-        title: extracted.title || item.title,
-        time: extracted.timestamp || new Date().toISOString(),
-        status: 'verified',
-        transcript: item.transcript,
-        note: extracted,
-      };
-      await replaceLocalDraftWithSynced(item.id, syncedItem);
-      onRecordsChanged();
-      await load();
-    } catch (e: unknown) {
-      Alert.alert(
-        'Sync failed',
-        e instanceof Error ? e.message : 'Edge backend unavailable.',
-      );
-    } finally {
-      setSyncingId(null);
-    }
-  };
+  const handleOpenNoteCard = useCallback(
+    async (item: HistoryItem) => {
+      const resolvedNote = item.note ?? (await loadHistoryNote(item.id));
+      onOpenNote(item.transcript || '', resolvedNote ?? undefined);
+    },
+    [onOpenNote],
+  );
 
-  const filtered = items.filter(item => {
-    const q = query.trim().toLowerCase();
+  const handleOpenPdfCard = useCallback(
+    async (item: HistoryItem) => {
+      const resolvedNote = item.note ?? (await loadHistoryNote(item.id));
+      if (!resolvedNote) {
+        onOpenNote(item.transcript || '');
+        return;
+      }
+      onOpenPdf(resolvedNote, item.transcript);
+    },
+    [onOpenNote, onOpenPdf],
+  );
+
+  const handleSyncDraft = useCallback(
+    async (item: HistoryItem) => {
+      if (!item.transcript) {
+        return;
+      }
+      setSyncingId(item.id);
+      try {
+        const extracted = await extractNote(item.transcript);
+        const syncedItem: HistoryItem = {
+          id: extracted.encounterId || `ENC-${Date.now()}`,
+          title: extracted.title || item.title,
+          time: extracted.timestamp || new Date().toISOString(),
+          status: 'verified',
+          transcript: item.transcript,
+          hasNote: true,
+          note: extracted,
+        };
+        await replaceLocalDraftWithSynced(item.id, syncedItem);
+        onRecordsChanged();
+        await load();
+      } catch (e: unknown) {
+        Alert.alert(
+          'Sync failed',
+          e instanceof Error ? e.message : 'Edge backend unavailable.',
+        );
+      } finally {
+        setSyncingId(null);
+      }
+    },
+    [load, onRecordsChanged],
+  );
+
+  const filtered = useMemo(() => {
+    const q = debouncedQuery.trim().toLowerCase();
     if (!q) {
-      return true;
+      return items;
     }
-    return (
-      item.id.toLowerCase().includes(q) ||
-      item.title.toLowerCase().includes(q) ||
-      (item.transcript || '').toLowerCase().includes(q)
+    return items.filter(
+      item =>
+        item.id.toLowerCase().includes(q) ||
+        item.title.toLowerCase().includes(q) ||
+        (item.transcript || '').toLowerCase().includes(q),
     );
-  });
+  }, [debouncedQuery, items]);
+
+  const renderHistoryItem = useCallback(
+    ({ item }: { item: HistoryItem }) => (
+      <HistoryRowCard
+        item={item}
+        syncing={syncingId === item.id}
+        onOpenNoteCard={handleOpenNoteCard}
+        onOpenPdfCard={handleOpenPdfCard}
+        onSyncDraft={handleSyncDraft}
+      />
+    ),
+    [handleOpenNoteCard, handleOpenPdfCard, handleSyncDraft, syncingId],
+  );
 
   return (
     <View style={styles.container}>
@@ -104,6 +211,11 @@ export default function HistoryScreen({
           placeholder="Search ID, medication, or dictation..."
           placeholderTextColor={colors.textMuted}
         />
+        {query.length > 0 ? (
+          <TouchableOpacity style={styles.clearBtn} onPress={() => setQuery('')}>
+            <Text style={styles.clearText}>Clear</Text>
+          </TouchableOpacity>
+        ) : null}
         <TouchableOpacity style={styles.refreshBtn} onPress={load}>
           <Text style={styles.refreshText}>Refresh</Text>
         </TouchableOpacity>
@@ -114,6 +226,20 @@ export default function HistoryScreen({
         contentContainerStyle={styles.content}
         data={filtered}
         keyExtractor={item => item.id}
+        initialNumToRender={8}
+        maxToRenderPerBatch={6}
+        windowSize={5}
+        removeClippedSubviews
+        ListHeaderComponent={
+          verification && !verification.valid ? (
+            <Card style={{ borderColor: colors.danger, backgroundColor: colors.dangerBg }}>
+              <StatusBadge label="Ledger Integrity Alert" tone="danger" />
+              <Text style={styles.tamperText}>
+                {verification.reason || 'Audit chain mismatch detected in edge ledger.'}
+              </Text>
+            </Card>
+          ) : undefined
+        }
         ListEmptyComponent={
           <Text style={styles.empty}>
             {loading
@@ -121,50 +247,7 @@ export default function HistoryScreen({
               : 'No records yet. Use REC (MIC or TEXT) to create one.'}
           </Text>
         }
-        renderItem={({ item }) => {
-          const badge = badges[item.status] || badges.unverified;
-          return (
-            <Card>
-              <View style={styles.rowHeader}>
-                <StatusBadge label={badge.label} tone={badge.tone} />
-                <Text style={styles.idText}>{item.id}</Text>
-              </View>
-              <Text style={styles.title}>{item.title}</Text>
-              <Text style={styles.time}>{item.time}</Text>
-              {item.transcript ? (
-                <Text style={styles.snippet} numberOfLines={2}>
-                  {item.transcript}
-                </Text>
-              ) : null}
-
-              <View style={styles.actionsRow}>
-                {item.note ? (
-                  <>
-                    <TouchableOpacity
-                      style={styles.cardBtn}
-                      onPress={() => onOpenNote(item.transcript || '', item.note)}>
-                      <Text style={styles.cardBtnText}>Open Note</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.cardBtn, styles.cardBtnPrimary]}
-                      onPress={() => onOpenPdf(item.note!, item.transcript)}>
-                      <Text style={styles.cardBtnPrimaryText}>Export PDF</Text>
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <TouchableOpacity
-                    style={[styles.cardBtn, styles.cardBtnPrimary]}
-                    disabled={syncingId === item.id}
-                    onPress={() => handleSyncDraft(item)}>
-                    <Text style={styles.cardBtnPrimaryText}>
-                      {syncingId === item.id ? 'Syncing...' : 'Extract & Seal'}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </Card>
-          );
-        }}
+        renderItem={renderHistoryItem}
       />
     </View>
   );
@@ -196,8 +279,20 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: radius.sm,
     paddingHorizontal: spacing.md,
+    minHeight: 48,
     justifyContent: 'center',
   },
+  clearBtn: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    paddingHorizontal: spacing.sm,
+    minHeight: 48,
+    justifyContent: 'center',
+  },
+  clearText: { fontSize: font.small, fontWeight: '600', color: colors.textMuted },
+  tamperText: { fontSize: font.small, fontWeight: '700', color: colors.danger, marginTop: spacing.xs },
   refreshText: { fontSize: font.small, fontWeight: '700', color: colors.primary },
   list: { flex: 1 },
   content: { padding: spacing.lg, paddingTop: spacing.sm },
@@ -210,11 +305,13 @@ const styles = StyleSheet.create({
   actionsRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
   cardBtn: {
     flex: 1,
+    minHeight: 46,
     paddingVertical: 10,
     borderRadius: radius.sm,
     borderWidth: 1,
     borderColor: colors.primary,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   cardBtnPrimary: { backgroundColor: colors.primary },
   cardBtnText: { color: colors.primary, fontWeight: '700', fontSize: font.small },

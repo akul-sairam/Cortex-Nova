@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
   TextInput,
   ScrollView,
   KeyboardAvoidingView,
+  Linking,
 } from 'react-native';
 import Sound from 'react-native-nitro-sound';
 import { saveHistoryItem } from '../storage';
@@ -31,9 +32,15 @@ const formatTime = (total: number) => {
   return `${m}:${s}`;
 };
 
-const requestMic = async () => {
+const requestMic = async (): Promise<'granted' | 'denied' | 'blocked'> => {
   if (Platform.OS !== 'android') {
-    return true;
+    return 'granted';
+  }
+  const already = await PermissionsAndroid.check(
+    PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+  );
+  if (already) {
+    return 'granted';
   }
   const result = await PermissionsAndroid.request(
     PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
@@ -44,7 +51,13 @@ const requestMic = async () => {
       buttonNegative: 'Deny',
     },
   );
-  return result === PermissionsAndroid.RESULTS.GRANTED;
+  if (result === PermissionsAndroid.RESULTS.GRANTED) {
+    return 'granted';
+  }
+  if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
+    return 'blocked';
+  }
+  return 'denied';
 };
 
 export default function RecordScreen({
@@ -58,6 +71,21 @@ export default function RecordScreen({
   const [seconds, setSeconds] = useState(0);
   const [textOpen, setTextOpen] = useState(false);
   const [typedText, setTypedText] = useState('');
+  const recordingRef = useRef(false);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+
+  useEffect(() => {
+    recordingRef.current = recording;
+  }, [recording]);
+
+  useEffect(() => {
+    return () => {
+      if (recordingRef.current) {
+        Sound.stopRecorder().catch(() => {});
+        recordingRef.current = false;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!recording) {
@@ -78,8 +106,19 @@ export default function RecordScreen({
   const start = async () => {
     setBusy(true);
     try {
-      const allowed = await requestMic();
-      if (!allowed) {
+      const micState = await requestMic();
+      if (micState === 'blocked') {
+        Alert.alert(
+          'Microphone permission disabled',
+          'Enable Microphone permission in Android Settings to record audio.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => Linking.openSettings() },
+          ],
+        );
+        return;
+      }
+      if (micState !== 'granted') {
         Alert.alert('Microphone needed', 'Allow microphone permission to record.');
         return;
       }
@@ -138,24 +177,29 @@ export default function RecordScreen({
       Alert.alert('Empty text', 'Enter text before saving an offline draft.');
       return;
     }
-    await saveHistoryItem({
-      id: `DRAFT-${Date.now()}`,
-      title: cleaned.length > 64 ? `${cleaned.slice(0, 61)}...` : cleaned,
-      time: new Date().toISOString(),
-      status: 'pending',
-      transcript: cleaned,
-    });
-    setTypedText('');
-    setTextOpen(false);
-    onPendingUpdated();
-    Alert.alert('Saved locally', 'Draft saved offline. Open VIEW REC or PROFILE to sync later.');
+    try {
+      await saveHistoryItem({
+        id: `DRAFT-${Date.now()}`,
+        title: cleaned.length > 64 ? `${cleaned.slice(0, 61)}...` : cleaned,
+        time: new Date().toISOString(),
+        status: 'pending',
+        transcript: cleaned,
+      });
+      setTypedText('');
+      setTextOpen(false);
+      onPendingUpdated();
+      Alert.alert('Saved locally', 'Draft saved offline. Open VIEW REC or PROFILE to sync later.');
+    } catch (e) {
+      Alert.alert('Save failed', String(e));
+    }
   };
 
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled">
         <View style={styles.micStage}>
@@ -226,7 +270,10 @@ export default function RecordScreen({
           ) : (
             <TouchableOpacity
               style={styles.textTrigger}
-              onPress={() => setTextOpen(true)}
+              onPress={() => {
+                setTextOpen(true);
+                setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+              }}
               activeOpacity={0.8}>
               <Text style={styles.textTriggerLabel}>TEXT</Text>
               <Text style={styles.textTriggerHint}>
@@ -370,9 +417,11 @@ const styles = StyleSheet.create({
   },
   actionBtn: {
     flex: 1,
+    minHeight: 48,
     paddingVertical: 12,
     borderRadius: radius.sm,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   primaryBtn: {
     backgroundColor: colors.primary,

@@ -5,6 +5,8 @@ import android.net.Uri
 import com.fieldtorecord.pdfexport.engine.NativePdfRenderer
 import com.fieldtorecord.pdfexport.engine.PdfConfig
 import com.fieldtorecord.pdfexport.mapper.JsonToPdfMapper
+import com.fieldtorecord.pdfexport.model.PdfBlock
+import com.fieldtorecord.pdfexport.model.PdfDocumentInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -34,16 +36,20 @@ object PdfExportManager {
     ): PdfExportResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
         try {
-            val input = withContext(Dispatchers.Default) {
-                JsonToPdfMapper(zoneId).parse(jsonString)
+            val mapper = JsonToPdfMapper(zoneId)
+            val (input, blocks) = withContext(Dispatchers.Default) {
+                val parsed = mapper.parse(jsonString)
+                parsed to mapper.toBlocks(parsed)
             }
             val fileName = PdfFileWriter.sanitizeFileName(fileNamePrefix)
-            val (uri, stream) = PdfFileWriter.writeToDownloads(context, fileName)
-            val result = renderMapped(context, input, stream, config)
-            val size = if (uri != null) {
-                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+            val destination = PdfFileWriter.openDownloadDestination(context, fileName)
+            val result = renderMapped(input, blocks, destination.stream, config)
+            val size = if (destination.uri != null) {
+                context.contentResolver.openAssetFileDescriptor(destination.uri, "r")?.use { it.length } ?: 0L
+            } else if (!destination.filePath.isNullOrBlank()) {
+                File(destination.filePath).length()
             } else 0L
-            PdfExportResult.Success(uri, null, fileName, result.pageCount, size,
+            PdfExportResult.Success(destination.uri, destination.filePath, fileName, result.pageCount, size,
                 System.currentTimeMillis() - started)
         } catch (t: Throwable) {
             PdfExportResult.Failure("PDF export failed: ${t.message ?: t.javaClass.simpleName}", t)
@@ -59,12 +65,14 @@ object PdfExportManager {
     ): PdfExportResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
         try {
-            val input = withContext(Dispatchers.Default) {
-                JsonToPdfMapper(zoneId).parse(jsonString)
+            val mapper = JsonToPdfMapper(zoneId)
+            val (input, blocks) = withContext(Dispatchers.Default) {
+                val parsed = mapper.parse(jsonString)
+                parsed to mapper.toBlocks(parsed)
             }
             val fileName = PdfFileWriter.sanitizeFileName(fileNamePrefix)
             val (file, stream) = PdfFileWriter.writeToCache(context, fileName)
-            val result = renderMapped(context, input, stream, config)
+            val result = renderMapped(input, blocks, stream, config)
             PdfExportResult.Success(null, file.absolutePath, fileName, result.pageCount, file.length(),
                 System.currentTimeMillis() - started)
         } catch (t: Throwable) {
@@ -92,22 +100,18 @@ object PdfExportManager {
     }
 
     private fun renderMapped(
-        context: Context,
-        input: com.fieldtorecord.pdfexport.model.PdfDocumentInput,
+        input: PdfDocumentInput,
+        blocks: List<PdfBlock>,
         stream: OutputStream,
         config: PdfConfig,
-    ) = try {
-        stream.use {
-            NativePdfRenderer.render(
-                JsonToPdfMapper().toBlocks(input),
-                it,
-                config,
-                input.documentId,
-                input.statusTag,
-                input.generatedAt,
-            )
-        }
-    } finally {
-        Unit
+    ) = stream.use {
+        NativePdfRenderer.render(
+            blocks,
+            it,
+            config,
+            input.documentId,
+            input.statusTag,
+            input.generatedAt,
+        )
     }
 }

@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { ScrollView, View, Text, StyleSheet, ActivityIndicator, Alert } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { RootStackParamList } from '../types';
 import { PdfExport, type PdfExportOutput } from '../native/PdfExport';
 import { buildPdfJsonFromNote } from '../utils/pdfPayload';
@@ -13,15 +14,27 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Pdf'>;
 
 export default function PdfScreen({ route }: Props) {
   const { note, transcript } = route.params;
+  const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(false);
   const [lastOutput, setLastOutput] = useState<PdfExportOutput | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const cacheRef = useRef<{ payload: string; output: PdfExportOutput } | null>(null);
 
   const payloadString = useMemo(
     () => JSON.stringify(buildPdfJsonFromNote(note, transcript)),
     [note, transcript],
   );
   const prefix = note.encounterId || `MedicScribe_${Date.now()}`;
+
+  const getOrCreateCachePdf = async (): Promise<PdfExportOutput> => {
+    if (cacheRef.current && cacheRef.current.payload === payloadString) {
+      return cacheRef.current.output;
+    }
+    const out = await PdfExport.exportToCache(payloadString, prefix);
+    cacheRef.current = { payload: payloadString, output: out };
+    setLastOutput(out);
+    return out;
+  };
 
   const saveToDownloads = async () => {
     setLoading(true);
@@ -44,8 +57,7 @@ export default function PdfScreen({ route }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const out = await PdfExport.exportToCache(payloadString, prefix);
-      setLastOutput(out);
+      const out = await getOrCreateCachePdf();
       await PdfExport.openPdf(out.uri || out.filePath);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -58,8 +70,7 @@ export default function PdfScreen({ route }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const out = await PdfExport.exportToCache(payloadString, prefix);
-      setLastOutput(out);
+      const out = await getOrCreateCachePdf();
       await PdfExport.sharePdf(out.uri || out.filePath, `Handover ${prefix}`);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -72,8 +83,7 @@ export default function PdfScreen({ route }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const out = await PdfExport.exportToCache(payloadString, prefix);
-      setLastOutput(out);
+      const out = await getOrCreateCachePdf();
       await PdfExport.printPdf(out.filePath, prefix);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -115,7 +125,7 @@ export default function PdfScreen({ route }: Props) {
         ) : null}
       </ScrollView>
 
-      <View style={styles.footer}>
+      <View style={[styles.footer, { paddingBottom: spacing.lg + insets.bottom }]}>
         {loading ? (
           <ActivityIndicator color={colors.primary} size="large" />
         ) : (

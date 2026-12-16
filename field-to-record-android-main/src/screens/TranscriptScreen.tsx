@@ -1,20 +1,33 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ScrollView, View, Text, TextInput, StyleSheet, Alert } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Sound from 'react-native-nitro-sound';
 import type { RootStackParamList } from '../types';
 import { transcribeAudio } from '../api';
+import { PdfExport } from '../native/PdfExport';
 import { saveHistoryItem } from '../storage';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import ErrorState from '../components/ErrorState';
+import StatusBadge from '../components/StatusBadge';
 import { colors, spacing, font, radius } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Transcript'>;
 
 export default function TranscriptScreen({ navigation, route }: Props) {
   const { audioPath } = route.params;
+  const insets = useSafeAreaInsets();
   const [text, setText] = useState('');
+  const [silentAudio, setSilentAudio] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -22,8 +35,12 @@ export default function TranscriptScreen({ navigation, route }: Props) {
   const load = useCallback(() => {
     setLoading(true);
     setError(null);
+    setSilentAudio(false);
     transcribeAudio(audioPath)
-      .then(setText)
+      .then(res => {
+        setText(res.text);
+        setSilentAudio(res.silent || !res.text);
+      })
       .catch(e => setError(e?.message ?? 'Could not reach the edge server.'))
       .finally(() => setLoading(false));
   }, [audioPath]);
@@ -37,8 +54,9 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       Sound.stopPlayer().catch(() => {});
       Sound.removePlayBackListener();
       Sound.removePlaybackEndListener();
+      PdfExport.deleteLocalFile(audioPath).catch(() => {});
     };
-  }, []);
+  }, [audioPath]);
 
   const togglePlay = async () => {
     try {
@@ -84,6 +102,15 @@ export default function TranscriptScreen({ navigation, route }: Props) {
           <Text style={styles.file}>{fileName}</Text>
         </Card>
 
+        {silentAudio && !loading && !error ? (
+          <Card style={{ borderColor: colors.warning }}>
+            <StatusBadge label="No Speech Heard" tone="warning" />
+            <Text style={styles.note}>
+              The recording had no audible speech. Check that your device or emulator microphone is enabled (Emulator: ... {"->"} Microphone {"->"} Virtual microphone uses host audio input), or type the dictation below.
+            </Text>
+          </Card>
+        ) : null}
+
         <Text style={styles.label}>Dictated Transcript</Text>
         {error ? (
           <>
@@ -106,7 +133,10 @@ export default function TranscriptScreen({ navigation, route }: Props) {
         ) : (
           <Card>
             {loading ? (
-              <Text style={styles.body}>Transcribing audio offline...</Text>
+              <View style={styles.loadingRow}>
+                <ActivityIndicator color={colors.primary} size="small" />
+                <Text style={styles.body}>Transcribing audio offline...</Text>
+              </View>
             ) : (
               <TextInput
                 style={styles.input}
@@ -125,7 +155,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
         </Text>
       </ScrollView>
 
-      <View style={styles.footer}>
+      <View style={[styles.footer, { paddingBottom: spacing.lg + insets.bottom }]}>
         <Button
           title={playing ? 'Stop playback' : 'Play recording'}
           variant="outline"
@@ -161,13 +191,17 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   file: { fontSize: font.body, color: colors.text },
-  body: { fontSize: font.title, color: colors.textMuted, lineHeight: 28 },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  body: { fontSize: font.body, color: colors.textMuted, lineHeight: 24 },
   input: {
-    minHeight: 120,
+    minHeight: 130,
     fontSize: font.body,
     color: colors.text,
     lineHeight: 24,
-    padding: spacing.xs,
+    padding: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.background,
     borderRadius: radius.sm,
   },
   note: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs },

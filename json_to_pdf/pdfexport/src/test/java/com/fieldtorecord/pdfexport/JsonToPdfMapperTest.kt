@@ -46,4 +46,47 @@ class JsonToPdfMapperTest {
         }
         assertTrue(error.message!!.contains("Malformed JSON"))
     }
+
+    @Test fun alertsLongHashesAndNarrativePaginateCleanly() {
+        val longNarrative = (1..80).joinToString(" ") {
+            "Patient maintained stable oxygenation on room air at minute $it."
+        }
+        val sha = "a".repeat(64)
+        val payload = """
+            {
+              "documentTitle": "Emergency Clinical Handover",
+              "documentId": "ENC-STRESS-99",
+              "statusTag": "CRITICAL ALERT",
+              "statusSeverity": "CRITICAL",
+              "alerts": ["Allergy: Penicillin", "Elevated blood pressure 160/100 mmHg"],
+              "metadataPairs": [
+                {"key": "Encounter ID", "value": "ENC-STRESS-99"},
+                {"key": "Summary", "value": "paracetamol 650 mg ORAL + morphine 4 mg INTRAVENOUS + 12-lead ECG"}
+              ],
+              "tables": [
+                {
+                  "title": "Vital Signs",
+                  "columnHeaders": ["Vital", "Measurement", "Status"],
+                  "columnWeights": [1.2, 1.5, 1.1],
+                  "rows": [["BP", "160/100 mmHg", "ABNORMAL"], ["SpO2", "91 %", "ABNORMAL"]]
+                }
+              ],
+              "textSections": [
+                {"heading": "Source Dictation", "body": "$longNarrative", "monospace": false}
+              ],
+              "sealSection": {
+                "title": "Cryptographic Audit Seal",
+                "entries": [
+                  {"key": "Block Hash (SHA-256)", "value": "$sha"},
+                  {"key": "Ledger Status", "value": "VERIFIED (SQLite SHA-256 Chain)"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val input = mapper.parse(payload)
+        assertEquals(2, input.alerts.size)
+        val blocks = mapper.toBlocks(input)
+        val stats = PdfMeasurePass.measure(blocks, PdfConfig())
+        assertTrue(stats.totalPages >= 1)
+    }
 }

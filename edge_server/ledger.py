@@ -50,6 +50,8 @@ class AuditLedger:
 
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS ledger_blocks (
@@ -84,6 +86,37 @@ class AuditLedger:
         payload_hash = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()
 
         with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT id, encounter_id, timestamp, unit, clinician, title,
+                       transcript, payload_hash, previous_hash, block_hash
+                FROM ledger_blocks
+                WHERE encounter_id = ?
+                LIMIT 1
+                """,
+                (encounter_id,),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    existing["transcript"] == transcript
+                    and existing["unit"] == unit
+                    and existing["clinician"] == clinician
+                ):
+                    return {
+                        "block_id": int(existing["id"]),
+                        "encounter_id": existing["encounter_id"],
+                        "timestamp": existing["timestamp"],
+                        "unit": existing["unit"],
+                        "clinician": existing["clinician"],
+                        "title": existing["title"],
+                        "payload_hash": existing["payload_hash"],
+                        "previous_hash": existing["previous_hash"],
+                        "block_hash": existing["block_hash"],
+                    }
+                raise ValueError(
+                    f"Encounter '{encounter_id}' is already sealed in the audit ledger with different clinical content."
+                )
+
             row = conn.execute(
                 "SELECT block_hash FROM ledger_blocks ORDER BY id DESC LIMIT 1"
             ).fetchone()
@@ -132,7 +165,10 @@ class AuditLedger:
             "block_hash": block_hash,
         }
 
-    def list_records(self, limit: int = 100) -> list[dict[str, Any]]:
+    def list_records_with_verification(
+        self,
+        limit: int = 100,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         verification = self.verify_chain()
         chain_valid = bool(verification["valid"])
         with self._lock, self._connect() as conn:
@@ -147,6 +183,7 @@ class AuditLedger:
                 (limit,),
             ).fetchall()
 
+        status = "verified" if chain_valid else "unverified"
         out: list[dict[str, Any]] = []
         for row in rows:
             out.append(
@@ -162,10 +199,14 @@ class AuditLedger:
                     "payload_hash": row["payload_hash"],
                     "previous_hash": row["previous_hash"],
                     "block_hash": row["block_hash"],
-                    "status": "verified" if chain_valid else "unverified",
+                    "status": status,
                 }
             )
-        return out
+        return out, verification
+
+    def list_records(self, limit: int = 100) -> list[dict[str, Any]]:
+        records, _ = self.list_records_with_verification(limit=limit)
+        return records
 
     def count_blocks(self) -> int:
         with self._lock, self._connect() as conn:

@@ -11,6 +11,8 @@ import onnxruntime as ort
 
 from stt_engine.audio import AudioRingBuffer
 
+_EMPTY_AUDIO = np.empty(0, dtype=np.float32)
+
 
 class VADBackend(Protocol):
     """Protocol for frame-level voice activity detectors."""
@@ -121,6 +123,7 @@ class SpeechSegmenter:
 
         self._speaking = False
         self._speech_frames: list[np.ndarray] = []
+        self._total_speech_samples = 0
         self._active_voice_frames = 0
         self._silence_frames = 0
 
@@ -133,14 +136,22 @@ class SpeechSegmenter:
         self._pre_roll.clear()
         self._speaking = False
         self._speech_frames.clear()
+        self._total_speech_samples = 0
         self._active_voice_frames = 0
         self._silence_frames = 0
 
+    def active_audio(self) -> np.ndarray:
+        """Return concatenated audio for the currently active speech segment."""
+        if not self._speech_frames:
+            return _EMPTY_AUDIO
+        return np.concatenate(self._speech_frames)
+
     def _finalize_segment(self) -> SegmentEvent | None:
-        audio = np.concatenate(self._speech_frames)
+        audio = np.concatenate(self._speech_frames) if self._speech_frames else _EMPTY_AUDIO
         voice_frames = self._active_voice_frames
         self._speaking = False
         self._speech_frames.clear()
+        self._total_speech_samples = 0
         self._active_voice_frames = 0
         self._silence_frames = 0
 
@@ -153,7 +164,11 @@ class SpeechSegmenter:
             duration_ms=audio.size / float(self.sample_rate) * 1000.0,
         )
 
-    def process_frame(self, frame: np.ndarray) -> SegmentEvent | None:
+    def process_frame(
+        self,
+        frame: np.ndarray,
+        include_active_audio: bool = True,
+    ) -> SegmentEvent | None:
         """Process one 32 ms frame and return a SegmentEvent if state transitions or active."""
         frame_f32 = np.asarray(frame, dtype=np.float32).ravel()
         prob = self._vad.speech_probability(frame_f32)
@@ -166,17 +181,19 @@ class SpeechSegmenter:
                 pre = self._pre_roll.read_all()
                 self._pre_roll.clear()
                 self._speech_frames = [pre, frame_f32] if pre.size > 0 else [frame_f32]
+                self._total_speech_samples = sum(chunk.size for chunk in self._speech_frames)
                 audio = np.concatenate(self._speech_frames)
                 return SegmentEvent(
                     kind="speech_start",
                     audio=audio,
-                    duration_ms=audio.size / float(self.sample_rate) * 1000.0,
+                    duration_ms=self._total_speech_samples / float(self.sample_rate) * 1000.0,
                 )
             self._pre_roll.write(frame_f32)
             return None
 
         # Currently inside a speech segment
         self._speech_frames.append(frame_f32)
+        self._total_speech_samples += frame_f32.size
         if prob >= self.neg_threshold:
             self._active_voice_frames += 1
             self._silence_frames = 0
@@ -188,11 +205,11 @@ class SpeechSegmenter:
         if reached_hangover or reached_max:
             return self._finalize_segment()
 
-        audio = np.concatenate(self._speech_frames)
+        audio = np.concatenate(self._speech_frames) if include_active_audio else _EMPTY_AUDIO
         return SegmentEvent(
             kind="speech_active",
             audio=audio,
-            duration_ms=audio.size / float(self.sample_rate) * 1000.0,
+            duration_ms=self._total_speech_samples / float(self.sample_rate) * 1000.0,
         )
 
     def flush(self) -> SegmentEvent | None:

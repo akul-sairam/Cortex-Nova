@@ -11,9 +11,7 @@ import numpy as np
 
 from stt_engine.postprocess import normalize_transcript
 
-_DEFAULT_INITIAL_PROMPT = (
-    "At 10:24 AM, the patient was examined. By 4:00 PM, the results were clear."
-)
+_DEFAULT_INITIAL_PROMPT: str | None = None
 
 
 @dataclass(slots=True)
@@ -81,10 +79,23 @@ class OfflineASR:
             temperature=0.0,
             initial_prompt=_DEFAULT_INITIAL_PROMPT,
             condition_on_previous_text=False,
+            no_speech_threshold=0.6,
+            log_prob_threshold=-1.0,
+            compression_ratio_threshold=2.4,
             vad_filter=False,  # Upstream Silero VAD already segmented speech
             without_timestamps=True,
         )
-        raw_text = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+        raw_parts: list[str] = []
+        for seg in segments:
+            text_part = (seg.text or "").strip()
+            if not text_part:
+                continue
+            no_speech = getattr(seg, "no_speech_prob", 0.0)
+            avg_logprob = getattr(seg, "avg_logprob", 0.0)
+            if no_speech > 0.65 and avg_logprob < -1.0:
+                continue
+            raw_parts.append(text_part)
+        raw_text = " ".join(raw_parts).strip()
         text = normalize_transcript(raw_text)
         elapsed_s = time.perf_counter() - t0
         rtf = elapsed_s / audio_duration_s if audio_duration_s > 0 else 0.0

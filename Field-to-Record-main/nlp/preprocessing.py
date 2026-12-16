@@ -11,7 +11,8 @@ def preprocess(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
     text = re.sub(r"\r\n?", "\n", text)
     text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r" *([,.!?]) *", r"\1 ", text)
+    text = re.sub(r"\s*([!?])\s*", r"\1 ", text)
+    text = re.sub(r"(?<!\d)\s*([,.])\s*(?!\d)", r"\1 ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 

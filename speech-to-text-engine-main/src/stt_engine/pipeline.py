@@ -142,7 +142,7 @@ class STTPipeline:
                 self._job_queue.task_done()
 
     def _handle_frame(self, frame: np.ndarray) -> None:
-        seg_event = self.segmenter.process_frame(frame)
+        seg_event = self.segmenter.process_frame(frame, include_active_audio=False)
         if seg_event is None:
             return
 
@@ -166,7 +166,7 @@ class STTPipeline:
                     _ASRJob(
                         utterance_id=self._utterance_id,
                         is_final=False,
-                        audio=seg_event.audio,
+                        audio=self.segmenter.active_audio(),
                     )
                 )
             return
@@ -244,47 +244,83 @@ class STTPipeline:
         realtime: bool = False,
         fallback_full_if_non_silent: bool = False,
     ) -> list[TranscriptionEvent]:
-        """Process an in-memory 16 kHz mono float32 array without touching disk."""
+        """Process an in-memory 16 kHz mono float32 array directly without extra worker threads."""
         samples = np.asarray(audio, dtype=np.float32).ravel()
         if samples.size == 0:
             return []
 
+        rms = float(np.sqrt(np.mean(np.square(samples))))
+        peak = float(np.max(np.abs(samples)))
+        # Reject dead silence / mic floor static before Silero VAD or Whisper can hallucinate.
+        if rms < 0.002 or peak < 0.015:
+            return []
+
+        # Gently normalize quiet mobile/laptop microphones so Silero VAD and Whisper catch speech cleanly.
+        if peak < 0.35:
+            gain = min(10.0, 0.7 / peak)
+            samples = np.clip(samples * gain, -1.0, 1.0).astype(np.float32, copy=False)
+
         events: list[TranscriptionEvent] = []
         self.segmenter.reset()
-        worker = threading.Thread(target=self._asr_worker, args=(events,), daemon=True)
-        worker.start()
+        utterance_id = 0
 
-        try:
-            for frame in iter_audio_frames(
-                samples,
-                sample_rate=self.config.sample_rate,
-                frame_samples=self.config.frame_samples,
-                realtime=realtime,
-            ):
-                self._handle_frame(frame)
+        for frame in iter_audio_frames(
+            samples,
+            sample_rate=self.config.sample_rate,
+            frame_samples=self.config.frame_samples,
+            realtime=realtime,
+        ):
+            seg_event = self.segmenter.process_frame(frame, include_active_audio=False)
+            if seg_event is None:
+                continue
+            if seg_event.kind == "speech_start":
+                utterance_id += 1
+            elif seg_event.kind == "speech_end":
+                res = self.asr.transcribe(seg_event.audio, sample_rate=self.config.sample_rate)
+                if res.text:
+                    ev = TranscriptionEvent(
+                        type="final",
+                        text=res.text,
+                        utterance_id=utterance_id,
+                        latency_ms=res.latency_ms,
+                        audio_duration_s=res.audio_duration_s,
+                        rtf=res.rtf,
+                    )
+                    events.append(ev)
+                    if self.on_event is not None:
+                        self.on_event(ev)
 
-            self._flush_tail()
-        finally:
-            self._job_queue.put(None)
-            worker.join(timeout=30.0)
+        tail = self.segmenter.flush()
+        if tail is not None:
+            res = self.asr.transcribe(tail.audio, sample_rate=self.config.sample_rate)
+            if res.text:
+                ev = TranscriptionEvent(
+                    type="final",
+                    text=res.text,
+                    utterance_id=utterance_id,
+                    latency_ms=res.latency_ms,
+                    audio_duration_s=res.audio_duration_s,
+                    rtf=res.rtf,
+                )
+                events.append(ev)
+                if self.on_event is not None:
+                    self.on_event(ev)
 
         finals = [e for e in events if e.type == "final" and e.text]
         if not finals and fallback_full_if_non_silent:
-            rms = float(np.sqrt(np.mean(np.square(samples))))
-            if rms > 1e-4:
-                self._utterance_id += 1
-                res = self.asr.transcribe(samples, sample_rate=self.config.sample_rate)
-                if res.text:
-                    events.append(
-                        TranscriptionEvent(
-                            type="final",
-                            text=res.text,
-                            utterance_id=self._utterance_id,
-                            latency_ms=res.latency_ms,
-                            audio_duration_s=res.audio_duration_s,
-                            rtf=res.rtf,
-                        )
+            utterance_id += 1
+            res = self.asr.transcribe(samples, sample_rate=self.config.sample_rate)
+            if res.text:
+                events.append(
+                    TranscriptionEvent(
+                        type="final",
+                        text=res.text,
+                        utterance_id=utterance_id,
+                        latency_ms=res.latency_ms,
+                        audio_duration_s=res.audio_duration_s,
+                        rtf=res.rtf,
                     )
+                )
 
         return events
 
@@ -292,6 +328,15 @@ class STTPipeline:
         """Start an external-frame streaming session (e.g., from WebSocket audio)."""
         if self._stream_worker is not None and self._stream_worker.is_alive():
             return
+        while not self._job_queue.empty():
+            try:
+                self._job_queue.get_nowait()
+                self._job_queue.task_done()
+            except queue.Empty:
+                break
+        self._utterance_id = 0
+        self._last_partial_time = 0.0
+        self._last_partial_text = ""
         self.segmenter.reset()
         self._stream_worker = threading.Thread(target=self._asr_worker, daemon=True)
         self._stream_worker.start()
@@ -307,3 +352,10 @@ class STTPipeline:
             self._job_queue.put(None)
             self._stream_worker.join(timeout=10.0)
             self._stream_worker = None
+        while not self._job_queue.empty():
+            try:
+                self._job_queue.get_nowait()
+                self._job_queue.task_done()
+            except queue.Empty:
+                break
+        self.segmenter.reset()
