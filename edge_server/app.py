@@ -1,0 +1,389 @@
+"""Unified FastAPI edge gateway connecting stt_engine, Field-to-Record NLP, and SQLite SHA-256 ledger."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+STT_SRC_DIR = ROOT_DIR / "speech-to-text-engine-main" / "src"
+NLP_ROOT_DIR = ROOT_DIR / "Field-to-Record-main"
+
+for _path in (str(STT_SRC_DIR), str(NLP_ROOT_DIR)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+# Guarantee zero accidental network calls during offline field operation unless explicitly overridden.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+from nlp.json_generator import process_transcript  # noqa: E402
+from stt_engine.audio import decode_audio_bytes_to_mono_float32  # noqa: E402
+from stt_engine.config import EngineConfig  # noqa: E402
+from stt_engine.pipeline import STTPipeline, TranscriptionEvent  # noqa: E402
+
+from edge_server.ledger import AuditLedger  # noqa: E402
+from edge_server.pdf_mapper import (  # noqa: E402
+    build_clinical_note_entries,
+    build_pdf_document,
+    summarize_entries,
+)
+
+
+class ExtractRequest(BaseModel):
+    transcript: str = Field(..., description="Clinical speech transcript or typed note")
+    encounter_id: str | None = Field(default=None, description="Optional encounter identifier")
+    unit: str = Field(default="Medic 1", description="Responding ambulance/unit call sign")
+    clinician: str = Field(default="Field Paramedic", description="Authoring clinician")
+
+
+def _new_encounter_id() -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    return f"ENC-{stamp}-{uuid.uuid4().hex[:4].upper()}"
+
+
+def _is_ner_model_cached(model_name: str = "d4data/biomedical-ner-all") -> bool:
+    hf_cache = Path.home() / ".cache" / "huggingface" / "hub"
+    folder = f"models--{model_name.replace('/', '--')}"
+    return (hf_cache / folder).exists()
+
+
+def create_app(
+    *,
+    stt_pipeline: Any | None = None,
+    ledger_path: Path | str | None = None,
+    use_ner: bool | None = None,
+    load_stt: bool = True,
+) -> FastAPI:
+    db_path = Path(ledger_path) if ledger_path is not None else ROOT_DIR / "edge_server" / "data" / "ledger.db"
+    ledger = AuditLedger(db_path)
+
+    asr_model_name = os.getenv("STT_MODEL", "base.en")
+    env_ner = os.getenv("MEDICSCRIBE_USE_NER")
+    resolved_use_ner = (
+        use_ner
+        if use_ner is not None
+        else (env_ner == "1" if env_ner is not None else _is_ner_model_cached())
+    )
+
+    state: dict[str, Any] = {
+        "stt": stt_pipeline,
+        "stt_error": None,
+        "asr_lock": asyncio.Semaphore(1),
+        "ws_lock": asyncio.Lock(),
+    }
+
+    def _ensure_stt() -> Any | None:
+        if state["stt"] is not None or not load_stt:
+            return state["stt"]
+        try:
+            cfg = EngineConfig(asr_model_name=asr_model_name)
+            state["stt"] = STTPipeline(config=cfg)
+            state["stt_error"] = None
+        except Exception as exc:  # pragma: no cover - surfaced in /api/health
+            state["stt_error"] = str(exc)
+            state["stt"] = None
+        return state["stt"]
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if load_stt and state["stt"] is None:
+            await asyncio.to_thread(_ensure_stt)
+        yield
+
+    app = FastAPI(
+        title="MedicScribe EMS Edge Gateway",
+        version="1.0.0",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        stt = state["stt"]
+        return {
+            "status": "ok",
+            "offline": True,
+            "asr_model": asr_model_name,
+            "stt_ready": stt is not None,
+            "stt_error": state["stt_error"],
+            "nlp_ready": True,
+            "ner_enabled": resolved_use_ner,
+            "ledger_blocks": ledger.count_blocks(),
+        }
+
+    @app.post("/api/transcribe")
+    async def transcribe_audio(file: UploadFile = File(...)) -> dict[str, Any]:
+        stt = _ensure_stt()
+        if stt is None:
+            detail = state["stt_error"] or "Speech-to-text models are not loaded offline."
+            raise HTTPException(status_code=503, detail=detail)
+
+        raw_bytes = await file.read()
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded audio file is empty")
+
+        try:
+            samples = await asyncio.to_thread(
+                decode_audio_bytes_to_mono_float32,
+                raw_bytes,
+                file.filename or "recording.mp4",
+                16000,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Could not decode audio: {exc}") from exc
+
+        if samples.size == 0:
+            return {"text": "", "segments": [], "audio_duration_s": 0.0, "latency_ms": 0.0}
+
+        async with state["asr_lock"]:
+            events: list[TranscriptionEvent] = await asyncio.to_thread(
+                stt.run_audio_samples,
+                samples,
+                False,
+                True,
+            )
+
+        finals = [ev for ev in events if ev.type == "final" and ev.text.strip()]
+        text = " ".join(ev.text.strip() for ev in finals).strip()
+        duration_s = round(samples.size / 16000.0, 3)
+        total_latency = round(sum(ev.latency_ms for ev in finals), 1)
+        return {
+            "text": text,
+            "segments": [
+                {
+                    "utterance_id": ev.utterance_id,
+                    "text": ev.text,
+                    "latency_ms": round(ev.latency_ms, 1),
+                    "audio_duration_s": round(ev.audio_duration_s, 3),
+                    "rtf": round(ev.rtf, 3),
+                }
+                for ev in finals
+            ],
+            "audio_duration_s": duration_s,
+            "latency_ms": total_latency,
+        }
+
+    @app.post("/api/extract")
+    async def extract_clinical_note(req: ExtractRequest) -> dict[str, Any]:
+        transcript = req.transcript.strip()
+        if not transcript:
+            raise HTTPException(status_code=400, detail="Transcript cannot be empty")
+
+        encounter_id = (req.encounter_id or "").strip() or _new_encounter_id()
+        unit = req.unit.strip() or "Medic 1"
+        clinician = req.clinician.strip() or "Field Paramedic"
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        raw = await asyncio.to_thread(
+            process_transcript,
+            transcript,
+            use_ner=resolved_use_ner,
+        )
+        entries, observations, warnings = build_clinical_note_entries(raw)
+        title = summarize_entries(entries, observations)
+
+        core_payload: dict[str, Any] = {
+            "resourceType": "Bundle",
+            "encounterId": encounter_id,
+            "timestamp": timestamp,
+            "unit": unit,
+            "clinician": clinician,
+            "title": title,
+            "transcript": transcript,
+            "entry": entries,
+            "observations": observations,
+            "warnings": warnings,
+            "raw_extraction": raw,
+        }
+
+        block = ledger.append_record(
+            encounter_id=encounter_id,
+            unit=unit,
+            clinician=clinician,
+            title=title,
+            transcript=transcript,
+            payload=core_payload,
+            timestamp=timestamp,
+        )
+
+        pdf_document = build_pdf_document(
+            raw=raw,
+            encounter_id=encounter_id,
+            timestamp=timestamp,
+            unit=unit,
+            clinician=clinician,
+            audit_hash=block["block_hash"],
+            payload_hash=block["payload_hash"],
+            previous_hash=block["previous_hash"],
+        )
+
+        return {
+            **core_payload,
+            "auditHash": block["block_hash"],
+            "payloadHash": block["payload_hash"],
+            "previousHash": block["previous_hash"],
+            "pdfDocument": pdf_document,
+        }
+
+    @app.get("/api/history")
+    async def history(limit: int = 100) -> dict[str, Any]:
+        records = ledger.list_records(limit=limit)
+        items = []
+        for rec in records:
+            payload = rec["payload"]
+            pdf_doc = build_pdf_document(
+                raw=payload.get("raw_extraction") or {"source_text": rec["transcript"]},
+                encounter_id=rec["encounter_id"],
+                timestamp=rec["timestamp"],
+                unit=rec["unit"],
+                clinician=rec["clinician"],
+                audit_hash=rec["block_hash"],
+                payload_hash=rec["payload_hash"],
+                previous_hash=rec["previous_hash"],
+            )
+            items.append(
+                {
+                    "id": rec["encounter_id"],
+                    "title": rec["title"],
+                    "time": rec["timestamp"],
+                    "status": rec["status"],
+                    "transcript": rec["transcript"],
+                    "note": {
+                        **payload,
+                        "auditHash": rec["block_hash"],
+                        "payloadHash": rec["payload_hash"],
+                        "previousHash": rec["previous_hash"],
+                        "pdfDocument": pdf_doc,
+                    },
+                }
+            )
+        return {"items": items, "verification": ledger.verify_chain()}
+
+    @app.get("/api/ledger/verify")
+    async def verify_ledger() -> dict[str, Any]:
+        return ledger.verify_chain()
+
+    @app.websocket("/ws/transcribe")
+    async def ws_transcribe(websocket: WebSocket) -> None:
+        await websocket.accept()
+        stt = _ensure_stt()
+        if stt is None:
+            await websocket.send_json({"type": "error", "message": "Offline STT model not loaded"})
+            await websocket.close(code=1011)
+            return
+
+        loop = asyncio.get_running_loop()
+        event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
+        pcm_buf = bytearray()
+        final_parts: list[str] = []
+        active = False
+
+        async with state["ws_lock"]:
+            prev_cb = stt.on_event
+
+            def _on_event(ev: TranscriptionEvent) -> None:
+                if ev.type == "final" and ev.text.strip():
+                    final_parts.append(ev.text.strip())
+                payload = {
+                    "type": ev.type,
+                    "utterance_id": ev.utterance_id,
+                    "text": ev.text,
+                    "latency_ms": round(ev.latency_ms, 1),
+                    "audio_duration_s": round(ev.audio_duration_s, 3),
+                }
+                loop.call_soon_threadsafe(_safe_put, event_queue, payload)
+
+            async def _drain_events() -> None:
+                while True:
+                    msg = await event_queue.get()
+                    if msg.get("type") == "__done__":
+                        break
+                    await websocket.send_json(msg)
+
+            stt.on_event = _on_event
+            sender_task = asyncio.create_task(_drain_events())
+            try:
+                await websocket.send_json({"type": "ready"})
+                frame_bytes = stt.config.frame_samples * 2
+                import numpy as np
+
+                while True:
+                    packet = await websocket.receive()
+                    if packet.get("type") == "websocket.disconnect":
+                        break
+                    if packet.get("text") is not None:
+                        try:
+                            cmd = json.loads(packet["text"])
+                        except json.JSONDecodeError:
+                            continue
+                        kind = cmd.get("type") or cmd.get("action")
+                        if kind in ("start", "start_browser_mic") and not active:
+                            pcm_buf.clear()
+                            final_parts.clear()
+                            await asyncio.to_thread(stt.start_stream_session)
+                            active = True
+                        elif kind in ("stop", "stop_browser_mic"):
+                            if active:
+                                pcm_buf.clear()
+                                await asyncio.to_thread(stt.stop_stream_session)
+                                active = False
+                            await websocket.send_json(
+                                {
+                                    "type": "completed",
+                                    "transcript": " ".join(final_parts).strip(),
+                                }
+                            )
+                            break
+                        elif kind == "cancel":
+                            pcm_buf.clear()
+                            if active:
+                                await asyncio.to_thread(stt.stop_stream_session)
+                                active = False
+                            break
+                    elif packet.get("bytes") is not None and active:
+                        pcm_buf.extend(packet["bytes"])
+                        while len(pcm_buf) >= frame_bytes:
+                            raw_chunk = bytes(pcm_buf[:frame_bytes])
+                            del pcm_buf[:frame_bytes]
+                            samples = np.frombuffer(raw_chunk, dtype=np.int16).astype(np.float32) / 32768.0
+                            await asyncio.to_thread(stt.push_audio_frame, samples)
+            except WebSocketDisconnect:
+                pass
+            finally:
+                pcm_buf.clear()
+                if active:
+                    await asyncio.to_thread(stt.stop_stream_session)
+                stt.on_event = prev_cb
+                await event_queue.put({"type": "__done__"})
+                await sender_task
+
+    return app
+
+
+def _safe_put(q: asyncio.Queue[dict[str, Any]], item: dict[str, Any]) -> None:
+    try:
+        q.put_nowait(item)
+    except asyncio.QueueFull:
+        pass
+
+
+app = create_app()

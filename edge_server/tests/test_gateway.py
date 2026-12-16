@@ -1,0 +1,178 @@
+"""Automated integration tests for edge_server linking stt_engine, Field-to-Record NLP, ledger, and pdf_mapper."""
+
+from __future__ import annotations
+
+import io
+import sqlite3
+import wave
+from pathlib import Path
+
+import numpy as np
+from fastapi.testclient import TestClient
+
+from edge_server.app import create_app
+from edge_server.ledger import AuditLedger
+from stt_engine.pipeline import TranscriptionEvent
+
+
+class _FakeSTT:
+    def __init__(self) -> None:
+        self.calls: list[int] = []
+        self.on_event = None
+
+    def run_audio_samples(
+        self,
+        audio: np.ndarray,
+        realtime: bool = False,
+        fallback_full_if_non_silent: bool = False,
+    ) -> list[TranscriptionEvent]:
+        del realtime, fallback_full_if_non_silent
+        self.calls.append(int(audio.size))
+        return [
+            TranscriptionEvent(
+                type="final",
+                text="Administered morphine 4 mg IV at 10:48 AM.",
+                utterance_id=1,
+                latency_ms=12.4,
+                audio_duration_s=1.0,
+                rtf=0.012,
+            )
+        ]
+
+
+def _make_wav_bytes(seconds: float = 0.5, sr: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        samples = (np.sin(np.linspace(0, 20, int(seconds * sr))) * 8000).astype(np.int16)
+        wf.writeframes(samples.tobytes())
+    return buf.getvalue()
+
+
+def test_health_transcribe_extract_history_and_ledger_verification(tmp_path: Path) -> None:
+    db_path = tmp_path / "ledger.db"
+    fake_stt = _FakeSTT()
+    app = create_app(stt_pipeline=fake_stt, ledger_path=db_path, use_ner=False, load_stt=False)
+
+    with TestClient(app) as client:
+        # 1. Health endpoint
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        hdata = health.json()
+        assert hdata["status"] == "ok"
+        assert hdata["offline"] is True
+        assert hdata["stt_ready"] is True
+        assert hdata["nlp_ready"] is True
+
+        # 2. WAV upload -> in-memory decode -> STT
+        wav = _make_wav_bytes()
+        tx_resp = client.post(
+            "/api/transcribe",
+            files={"file": ("recording.wav", wav, "audio/wav")},
+        )
+        assert tx_resp.status_code == 200
+        assert "morphine 4 mg" in tx_resp.json()["text"].lower()
+        assert fake_stt.calls == [8000]
+
+        # 3. Extract clinical JSON + seal ledger + map to json_to_pdf schema
+        ext_resp = client.post(
+            "/api/extract",
+            json={
+                "transcript": (
+                    "At 10:48 AM, administered morphine 4 mg IV for severe chest pain. "
+                    "Established IV access and started monitoring. Patient denies shortness of breath."
+                ),
+                "encounter_id": "ENC-TEST-001",
+                "unit": "Medic 7",
+                "clinician": "A. Rivera",
+            },
+        )
+        assert ext_resp.status_code == 200
+        note = ext_resp.json()
+        assert note["encounterId"] == "ENC-TEST-001"
+        assert note["resourceType"] == "Bundle"
+        assert len(note["auditHash"]) == 64
+        assert any(e["resource"] == "MedicationAdministration" for e in note["entry"])
+        assert len(note["observations"]) >= 1
+
+        pdf_doc = note["pdfDocument"]
+        assert pdf_doc["documentId"] == "ENC-TEST-001"
+        assert pdf_doc["documentTitle"] == "Emergency Clinical Handover"
+        assert pdf_doc["sealSection"]["entries"][0]["value"] == note["auditHash"]
+        assert any(t["title"] == "Medications" for t in pdf_doc["tables"])
+
+        # 4. History & verification endpoints
+        hist = client.get("/api/history")
+        assert hist.status_code == 200
+        assert len(hist.json()["items"]) == 1
+        assert hist.json()["verification"]["valid"] is True
+
+        ver = client.get("/api/ledger/verify")
+        assert ver.status_code == 200
+        assert ver.json()["valid"] is True
+        assert ver.json()["block_count"] == 1
+
+
+def test_ledger_detects_tampering(tmp_path: Path) -> None:
+    db_path = tmp_path / "tamper.db"
+    ledger = AuditLedger(db_path)
+    ledger.append_record(
+        encounter_id="ENC-1",
+        unit="Medic 1",
+        clinician="Paramedic",
+        title="Morphine 4 mg IV",
+        transcript="Administered morphine 4 mg IV.",
+        payload={"a": 1},
+    )
+    assert ledger.verify_chain()["valid"] is True
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("UPDATE ledger_blocks SET payload_json = '{\"a\":999}' WHERE encounter_id = 'ENC-1'")
+        conn.commit()
+
+    check = ledger.verify_chain()
+    assert check["valid"] is False
+    assert check["invalid_block_id"] == 1
+
+
+def _make_mp4_aac_bytes(seconds: float = 0.5, sr: int = 16000) -> bytes:
+    import av
+
+    buf = io.BytesIO()
+    with av.open(buf, mode="w", format="mp4") as container:
+        stream = container.add_stream("aac", rate=sr, layout="mono")
+        total = int(seconds * sr)
+        t = np.linspace(0.0, seconds, total, endpoint=False)
+        pcm = (np.sin(2.0 * np.pi * 440.0 * t) * 0.25).astype(np.float32)
+        chunk = 1024
+        for idx in range(0, total, chunk):
+            part = pcm[idx : idx + chunk]
+            if part.size < chunk:
+                part = np.pad(part, (0, chunk - part.size))
+            frame = av.AudioFrame.from_ndarray(part.reshape(1, -1), format="fltp", layout="mono")
+            frame.sample_rate = sr
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+    return buf.getvalue()
+
+
+def test_mp4_aac_in_memory_decoding(tmp_path: Path) -> None:
+    db_path = tmp_path / "mp4_ledger.db"
+    fake_stt = _FakeSTT()
+    app = create_app(stt_pipeline=fake_stt, ledger_path=db_path, use_ner=False, load_stt=False)
+
+    mp4_bytes = _make_mp4_aac_bytes()
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/transcribe",
+            files={"file": ("recording.mp4", mp4_bytes, "audio/mp4")},
+        )
+    assert resp.status_code == 200
+    assert "morphine 4 mg" in resp.json()["text"].lower()
+    assert len(fake_stt.calls) == 1
+    assert fake_stt.calls[0] >= 7000
+

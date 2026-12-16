@@ -1,0 +1,230 @@
+package com.fieldtorecord.pdf
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
+import androidx.core.content.FileProvider
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.fieldtorecord.pdfexport.io.PdfExportManager
+import com.fieldtorecord.pdfexport.io.PdfExportResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+
+class PdfExportModule(
+    private val reactContext: ReactApplicationContext,
+) : ReactContextBaseJavaModule(reactContext) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun getName(): String = "PdfExportModule"
+
+    override fun invalidate() {
+        scope.cancel()
+        super.invalidate()
+    }
+
+    @ReactMethod
+    fun exportToDownloads(jsonString: String, fileNamePrefix: String, promise: Promise) {
+        scope.launch {
+            val result = PdfExportManager.exportJsonToDownloads(
+                context = reactContext,
+                jsonString = jsonString,
+                fileNamePrefix = fileNamePrefix,
+            )
+            withContext(Dispatchers.Main) {
+                when (result) {
+                    is PdfExportResult.Success -> {
+                        val map = Arguments.createMap().apply {
+                            putString("uri", result.uri?.toString() ?: "")
+                            putString("filePath", result.filePath ?: "")
+                            putString("fileName", result.fileName)
+                            putInt("pageCount", result.pageCount)
+                            putDouble("sizeBytes", result.sizeBytes.toDouble())
+                            putDouble("durationMs", result.durationMs.toDouble())
+                        }
+                        promise.resolve(map)
+                    }
+                    is PdfExportResult.Failure -> {
+                        promise.reject("PDF_EXPORT_ERROR", result.message, result.cause)
+                    }
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun exportToCache(jsonString: String, fileNamePrefix: String, promise: Promise) {
+        scope.launch {
+            val result = PdfExportManager.exportJsonToCache(
+                context = reactContext,
+                jsonString = jsonString,
+                fileNamePrefix = fileNamePrefix,
+            )
+            withContext(Dispatchers.Main) {
+                when (result) {
+                    is PdfExportResult.Success -> {
+                        val path = result.filePath
+                        val contentUri = if (!path.isNullOrBlank()) {
+                            FileProvider.getUriForFile(
+                                reactContext,
+                                "${reactContext.packageName}.fileprovider",
+                                File(path),
+                            ).toString()
+                        } else {
+                            result.uri?.toString() ?: ""
+                        }
+                        val map = Arguments.createMap().apply {
+                            putString("uri", contentUri)
+                            putString("filePath", path ?: "")
+                            putString("fileName", result.fileName)
+                            putInt("pageCount", result.pageCount)
+                            putDouble("sizeBytes", result.sizeBytes.toDouble())
+                            putDouble("durationMs", result.durationMs.toDouble())
+                        }
+                        promise.resolve(map)
+                    }
+                    is PdfExportResult.Failure -> {
+                        promise.reject("PDF_EXPORT_ERROR", result.message, result.cause)
+                    }
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun openPdf(targetUriOrPath: String, promise: Promise) {
+        try {
+            val uri = resolvePdfUri(targetUriOrPath)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/pdf")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val activity = reactContext.currentActivity
+            if (activity != null) {
+                activity.startActivity(intent)
+            } else {
+                reactContext.startActivity(intent)
+            }
+            promise.resolve(true)
+        } catch (_: ActivityNotFoundException) {
+            promise.reject("NO_PDF_VIEWER", "No PDF viewer app installed on this device. Use Save, Print/Preview, or Share instead.")
+        } catch (t: Throwable) {
+            promise.reject("PDF_OPEN_ERROR", t.message ?: "Failed to open PDF", t)
+        }
+    }
+
+    @ReactMethod
+    fun sharePdf(targetUriOrPath: String, title: String, promise: Promise) {
+        try {
+            val uri = resolvePdfUri(targetUriOrPath)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(send, title).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactContext.startActivity(chooser)
+            promise.resolve(true)
+        } catch (t: Throwable) {
+            promise.reject("PDF_SHARE_ERROR", t.message ?: "Failed to share PDF", t)
+        }
+    }
+
+    @ReactMethod
+    fun printPdf(filePath: String, jobName: String, promise: Promise) {
+        scope.launch(Dispatchers.Main) {
+            try {
+                val activity = reactContext.currentActivity
+                if (activity == null) {
+                    promise.reject("NO_ACTIVITY", "Cannot open system print preview without an active Activity.")
+                    return@launch
+                }
+                val file = File(filePath)
+                if (!file.exists()) {
+                    promise.reject("FILE_MISSING", "PDF cache file not found at $filePath")
+                    return@launch
+                }
+                val manager = activity.getSystemService(Context.PRINT_SERVICE) as PrintManager
+                val adapter = object : PrintDocumentAdapter() {
+                    override fun onLayout(
+                        oldAttributes: PrintAttributes?,
+                        newAttributes: PrintAttributes,
+                        cancellationSignal: CancellationSignal?,
+                        callback: LayoutResultCallback,
+                        extras: Bundle?,
+                    ) {
+                        if (cancellationSignal?.isCanceled == true) {
+                            callback.onLayoutCancelled()
+                            return
+                        }
+                        val info = PrintDocumentInfo.Builder(file.name)
+                            .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                            .build()
+                        callback.onLayoutFinished(info, true)
+                    }
+
+                    override fun onWrite(
+                        pages: Array<out PageRange>?,
+                        destination: ParcelFileDescriptor,
+                        cancellationSignal: CancellationSignal?,
+                        callback: WriteResultCallback,
+                    ) {
+                        try {
+                            FileInputStream(file).use { input ->
+                                FileOutputStream(destination.fileDescriptor).use { output ->
+                                    input.copyTo(output)
+                                }
+                            }
+                            if (cancellationSignal?.isCanceled == true) {
+                                callback.onWriteCancelled()
+                            } else {
+                                callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                            }
+                        } catch (t: Throwable) {
+                            callback.onWriteFailed(t.message)
+                        }
+                    }
+                }
+                manager.print(jobName.ifBlank { file.nameWithoutExtension }, adapter, null)
+                promise.resolve(true)
+            } catch (t: Throwable) {
+                promise.reject("PDF_PRINT_ERROR", t.message ?: "Print preview failed", t)
+            }
+        }
+    }
+
+    private fun resolvePdfUri(target: String): Uri {
+        return if (target.startsWith("content://")) {
+            Uri.parse(target)
+        } else {
+            val cleaned = target.removePrefix("file://")
+            FileProvider.getUriForFile(
+                reactContext,
+                "${reactContext.packageName}.fileprovider",
+                File(cleaned),
+            )
+        }
+    }
+}

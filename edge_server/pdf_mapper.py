@@ -1,0 +1,244 @@
+"""Canonical adapters from Field-to-Record-main output -> React Native ClinicalNote + json_to_pdf."""
+
+from __future__ import annotations
+
+from typing import Any
+
+WARNING_LABELS = {
+    "MISSING_DOSE": "Medication dose missing or unconfirmed",
+    "MISSING_ROUTE": "Medication route not specified",
+    "MISSING_EVENT_TIME": "Event time not specified in dictation",
+    "AMBIGUOUS_EVENT_TIME": "Multiple conflicting times detected",
+    "AMBIGUOUS_EVENT_REFERENCE": "Ambiguous confirmation reference",
+    "ADMINISTRATION_STATUS_UNCERTAIN": "Medication administration status uncertain",
+}
+
+
+def _dedupe(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        if item and item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def build_clinical_note_entries(raw: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Convert raw Field-to-Record-main events and observations to Android ClinicalNote entries."""
+    entries: list[dict[str, Any]] = []
+    warnings: list[str] = []
+
+    for ev in raw.get("events", []):
+        ev_warnings = list(ev.get("warnings") or [])
+        warnings.extend(ev_warnings)
+        if ev.get("event_type") == "medication_administration":
+            dose_obj = ev.get("dose") or {}
+            route_obj = ev.get("route") or {}
+            entries.append(
+                {
+                    "resource": "MedicationAdministration",
+                    "drug": (ev.get("medication") or {}).get("name") or "Unknown Medication",
+                    "dosage": {
+                        "value": dose_obj.get("value"),
+                        "unit": dose_obj.get("unit") or "",
+                        "route": (route_obj.get("value") or "unspecified").upper(),
+                    },
+                    "status": ev.get("status") or "UNKNOWN",
+                    "reason": ev.get("reason"),
+                    "effectiveTime": ev.get("event_time") or "Unspecified",
+                    "warnings": ev_warnings,
+                }
+            )
+        elif ev.get("event_type") == "procedure":
+            entries.append(
+                {
+                    "resource": "Procedure",
+                    "name": (ev.get("procedure") or {}).get("name") or "Procedure",
+                    "status": ev.get("status") or "NEEDS_REVIEW",
+                    "performedTime": ev.get("event_time") or "Unspecified",
+                    "confirmationTime": ev.get("confirmation_time"),
+                    "warnings": ev_warnings,
+                }
+            )
+
+    observations: list[dict[str, Any]] = []
+    for obs in raw.get("observations", []):
+        obs_warnings = list(obs.get("warnings") or [])
+        warnings.extend(obs_warnings)
+        observations.append(
+            {
+                "observation": obs.get("observation") or "Observation",
+                "status": obs.get("status") or "PRESENT",
+                "time": obs.get("event_time") or "Unspecified",
+                "sourceText": obs.get("source_text") or "",
+                "warnings": obs_warnings,
+            }
+        )
+
+    return entries, observations, _dedupe(warnings)
+
+
+def summarize_entries(entries: list[dict[str, Any]], observations: list[dict[str, Any]]) -> str:
+    """Create a concise one-line summary for history cards."""
+    parts: list[str] = []
+    for entry in entries:
+        if entry["resource"] == "MedicationAdministration":
+            dosage = entry.get("dosage") or {}
+            val = dosage.get("value")
+            unit = dosage.get("unit") or ""
+            route = dosage.get("route") or ""
+            dose_text = f"{val} {unit}".strip() if val is not None else ""
+            route_text = str(route) if route and route != "UNSPECIFIED" else ""
+            parts.append(" ".join(p for p in (str(entry["drug"]), dose_text, route_text) if p))
+        else:
+            parts.append(entry["name"])
+
+    if not parts and observations:
+        parts.extend(f"{obs['observation']} ({obs['status']})" for obs in observations[:2])
+
+    return " + ".join(parts) if parts else "Clinical dictation note"
+
+
+def build_pdf_document(
+    raw: dict[str, Any],
+    encounter_id: str,
+    timestamp: str,
+    unit: str,
+    clinician: str,
+    audit_hash: str,
+    payload_hash: str,
+    previous_hash: str,
+) -> dict[str, Any]:
+    """Map Field-to-Record-main output + audit seal to json_to_pdf JsonToPdfMapper JSON."""
+    entries, observations, warnings = build_clinical_note_entries(raw)
+
+    med_rows: list[list[str]] = []
+    proc_rows: list[list[str]] = []
+    alerts: list[str] = []
+
+    for entry in entries:
+        if entry["resource"] == "MedicationAdministration":
+            dosage = entry["dosage"]
+            dose_val = dosage.get("value")
+            dose_unit = dosage.get("unit") or ""
+            dose_str = f"{dose_val} {dose_unit}".strip() if dose_val is not None else "Not specified"
+            route_str = dosage.get("route") or "UNSPECIFIED"
+            med_rows.append(
+                [
+                    str(entry["drug"]),
+                    f"{dose_str} / {route_str}",
+                    str(entry["status"]),
+                    str(entry["effectiveTime"]),
+                ]
+            )
+            if entry["status"] == "NOT_ADMINISTERED":
+                alerts.append(f"Withheld / not administered: {entry['drug']}")
+        else:
+            proc_rows.append(
+                [
+                    str(entry["name"]),
+                    str(entry["status"]),
+                    str(entry["performedTime"]),
+                    str(entry.get("confirmationTime") or "Pending"),
+                ]
+            )
+
+    obs_rows: list[list[str]] = [
+        [
+            str(obs["observation"]),
+            str(obs["status"]),
+            str(obs["time"]),
+            str(obs["sourceText"]),
+        ]
+        for obs in observations
+    ]
+
+    for code in warnings:
+        alerts.append(WARNING_LABELS.get(code, code))
+    alerts = _dedupe(alerts)
+
+    status_severity = "WARNING" if alerts else "NORMAL"
+    status_tag = "NEEDS REVIEW" if alerts else "VERIFIED"
+
+    tables: list[dict[str, Any]] = []
+    if med_rows:
+        tables.append(
+            {
+                "title": "Medications",
+                "columnHeaders": ["Medication", "Dose / Route", "Status", "Time"],
+                "columnWeights": [1.4, 1.4, 1.2, 1.0],
+                "rows": med_rows,
+            }
+        )
+    if proc_rows:
+        tables.append(
+            {
+                "title": "Procedures",
+                "columnHeaders": ["Procedure", "Status", "Time", "Confirmed"],
+                "columnWeights": [1.5, 1.2, 1.1, 1.2],
+                "rows": proc_rows,
+            }
+        )
+    if obs_rows:
+        tables.append(
+            {
+                "title": "Clinical Observations",
+                "columnHeaders": ["Finding", "Status", "Time", "Notes"],
+                "columnWeights": [1.3, 1.0, 0.9, 1.8],
+                "rows": obs_rows,
+            }
+        )
+    if not tables:
+        tables.append(
+            {
+                "title": "Structured Clinical Events",
+                "columnHeaders": ["Item", "Status", "Details"],
+                "columnWeights": [1.2, 1.0, 1.8],
+                "rows": [["No structured events detected", status_tag, "See source dictation below"]],
+            }
+        )
+
+    metadata_pairs = [
+        {"key": "Encounter ID", "value": encounter_id},
+        {"key": "Unit / Call Sign", "value": unit},
+        {"key": "Clinician", "value": clinician},
+        {"key": "Summary", "value": summarize_entries(entries, observations)},
+        {"key": "Medications", "value": str(len(med_rows))},
+        {"key": "Procedures", "value": str(len(proc_rows))},
+    ]
+
+    source_text = (raw.get("source_text") or "").strip() or "No source dictation provided."
+    text_sections = [
+        {"heading": "Source Dictation", "body": source_text, "monospace": False}
+    ]
+    if warnings:
+        text_sections.append(
+            {
+                "heading": "Extraction Review Flags",
+                "body": "\n".join(f"- {WARNING_LABELS.get(w, w)} ({w})" for w in warnings),
+                "monospace": False,
+            }
+        )
+
+    return {
+        "documentTitle": "Emergency Clinical Handover",
+        "documentId": encounter_id,
+        "subtitle": "Offline voice-to-record clinical handover sheet",
+        "generatedAt": timestamp,
+        "statusTag": status_tag,
+        "statusSeverity": status_severity,
+        "alerts": alerts,
+        "metadataPairs": metadata_pairs,
+        "tables": tables,
+        "textSections": text_sections,
+        "sealSection": {
+            "title": "Cryptographic Audit Seal",
+            "entries": [
+                {"key": "Block Hash (SHA-256)", "value": audit_hash},
+                {"key": "Payload Hash (SHA-256)", "value": payload_hash},
+                {"key": "Previous Hash", "value": previous_hash},
+                {"key": "Ledger Status", "value": "SEALED (SQLite SHA-256 Chain)"},
+            ],
+        },
+    }

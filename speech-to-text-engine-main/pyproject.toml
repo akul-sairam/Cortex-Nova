@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stt-engine"
+version = "0.1.0"
+description = "100% offline, low-latency, CPU-optimized English speech-to-text engine"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24.0",
+    "onnxruntime>=1.17.0",
+    "faster-whisper>=1.0.0",
+    "sounddevice>=0.4.6",
+    "huggingface_hub>=0.23.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+stt-engine = "stt_engine.cli:main"
+stt-engine-server = "stt_engine.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

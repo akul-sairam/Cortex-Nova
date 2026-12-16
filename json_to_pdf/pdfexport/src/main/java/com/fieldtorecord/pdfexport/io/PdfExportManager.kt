@@ -43,7 +43,7 @@ object PdfExportManager {
             val size = if (uri != null) {
                 context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
             } else 0L
-            Success(uri, null, fileName, result.pageCount, size,
+            PdfExportResult.Success(uri, null, fileName, result.pageCount, size,
                 System.currentTimeMillis() - started)
         } catch (t: Throwable) {
             PdfExportResult.Failure("PDF export failed: ${t.message ?: t.javaClass.simpleName}", t)
@@ -65,7 +65,7 @@ object PdfExportManager {
             val fileName = PdfFileWriter.sanitizeFileName(fileNamePrefix)
             val (file, stream) = PdfFileWriter.writeToCache(context, fileName)
             val result = renderMapped(context, input, stream, config)
-            Success(null, file.absolutePath, fileName, result.pageCount, file.length(),
+            PdfExportResult.Success(null, file.absolutePath, fileName, result.pageCount, file.length(),
                 System.currentTimeMillis() - started)
         } catch (t: Throwable) {
             PdfExportResult.Failure("PDF export failed: ${t.message ?: t.javaClass.simpleName}", t)

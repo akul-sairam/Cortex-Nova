@@ -1,0 +1,20 @@
+# Python / virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Offline model weights & local ledger data
+speech-to-text-engine-main/models/
+Field-to-Record-main/models/
+edge_server/data/
+*.db
+
+# Android / Gradle build outputs
+local.properties
+.gradle/
+build/
+.kotlin/
+.cxx/
+node_modules/

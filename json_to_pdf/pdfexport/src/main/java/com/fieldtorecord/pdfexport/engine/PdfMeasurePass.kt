@@ -46,20 +46,20 @@ object PdfMeasurePass {
         is CalloutBlock -> 34f + block.alerts.size * 22f
         is KeyValueGridBlock -> 28f + ceil(block.pairs.size / block.columns.toFloat()).toInt() * 34f
         is TableBlock -> estimateTableHeader(block, width) +
-            block.rows.maxOfOrNull { row ->
+            (block.rows.maxOfOrNull { row ->
                 row.mapIndexed { i, cell ->
                     estimateWrappedLines(cell, max(24f, width * block.columnFraction(i))) * 16f
                 }.maxOrNull() ?: 24f
-            }?.times(block.rows.size.coerceAtLeast(1))?.plus(18f) ?: 48f
+            }?.times(block.rows.size.coerceAtLeast(1))?.plus(18f) ?: 48f)
         is TextSectionBlock -> 30f +
             estimateWrappedLines(block.body, width) * 15f
         is SealBlock -> 30f + block.entries.size * 26f
     }
 
     private fun estimateTableHeader(block: TableBlock, width: Float): Float =
-        30f + block.headers.maxOfOrNull { header ->
+        30f + (block.headers.maxOfOrNull { header ->
             estimateWrappedLines(header, width / block.headers.size.coerceAtLeast(1)) * 14f
-        } ?: 30f
+        } ?: 30f)
 
     private fun estimateWrappedLines(text: String, width: Float): Int {
         val averageCharacterWidth = 7f

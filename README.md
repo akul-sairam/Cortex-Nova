@@ -1,141 +1,102 @@
 # MedicScribe EMS • Offline Edge Clinical Handover System
-### Android Field App, Voice-to-JSON Clinical Pipeline & SHA-256 Audit Ledger
+### Voice-to-Text, Clinical Text-to-JSON, On-Device PDF Export & Android Field App
 
-An offline, edge-deployed clinical dictation and electronic handover platform engineered for emergency first responders (paramedics, EMTs, triage nurses, and flight/tactical medics) with a **FastAPI edge backend** and a **React Native + Kotlin Android field app**.
+An offline, edge-deployed clinical dictation and handover system linking four modular engines with zero cloud dependency:
 
-MedicScribe EMS converts spoken audio (`m4a` AAC, `wav` PCM, `mp4`, `3gp`, `ogg`, `webm`) or typed clinician notes into a structured, timestamped clinical record of physiological vitals, medications (with administration/negation/withheld/planned polarity), procedures, and observations. It normalizes EMS terminology and relative times, generates HL7 FHIR-lite R4 bundles, chains every encounter onto a tamper-evident SQLite SHA-256 audit ledger, and renders hospital-ready `fpdf2` handover PDFs with zero cloud dependencies.
-
----
-
-## Core Engines & Architecture
-
-### 1. Voice-to-Text (`backend/stt_engine/`)
-- **Universal In-Memory Audio Decoding (`io.BytesIO`):** Decodes Web (`webm`, `ogg`, `opus`) and Android (`wav` PCM, `m4a` AAC, `mp4`, `3gp`) streams directly in RAM via `wave` and PyAV (`av`) with zero disk writes.
-- **Human Voice Activity Detection (`SileroVAD` + `SpeechSegmenter`):** Runs Silero VAD ONNX (`onnxruntime`) across 512-sample (32 ms) frames with a 320 ms pre-roll ring buffer, hysteresis, and 550 ms silence hangover to drop siren/engine noise.
-- **CPU-Optimized Offline ASR (`OfflineASR`):** Executes `faster-whisper` (`tiny.en` / `base.en`, INT8, `local_files_only=True`, `HF_HUB_OFFLINE=1`) followed by **ITN Time & Number Normalization (`normalize_transcript`)**.
-
-### 2. Text-to-JSON Clinical Intelligence (`backend/nlp/`)
-- **Clause-Level Clinical Segmentation (`event_segmenter.py`):** Splits multi-event transcripts into `MEDICATION`, `PROCEDURE`, `OBSERVATION`, and `OTHER` spans with exact source character offsets, preventing timestamp and negation leakage across clauses.
-- **Negation, Uncertainty & Status Polarity (`negation_detector.py`):** Accurately distinguishes `ADMINISTERED`, `NOT_ADMINISTERED`, `PLANNED`, `WITHHELD`, `UNCERTAIN`, and `NEEDS_REVIEW` medications, `PERFORMED` / `NEEDS_REVIEW` procedures (with separate confirmation timestamps), and `PRESENT` / `NEGATED` / `UNCERTAIN` observations.
-- **EMS Slang, Vitals & FHIR-lite Conversion (`ai_engine.py`, `normalizer.py`):** Maps EMS terminology (`epi`, `narcan`, `nitro`, `asa`, `wide open`, `mikes`, `18g IV left AC`, `12-lead ECG`), physiological vitals (BP, HR, SpO2, RR, GCS, Blood Glucose), and allergies into `ClinicalExtraction` and HL7 FHIR R4 bundles. Optional local `.gguf` GBNF SLM and biomedical NER (`d4data/biomedical-ner-all`) are supported automatically when staged in `models/`.
-
-### 3. Android Field App (`android-app/`)
-Built with React Native + TypeScript + Kotlin native Android modules in a calm, high-contrast dark clinical theme (`>= 48dp` touch targets and tabular numerals for fast reading in moving ambulances):
-- **Record:** On-device 16 kHz mono AAC recording with runtime `RECORD_AUDIO` handling, live recording timer, flat audio level bar, immediate temp-audio cleanup after upload, Encounter ID / Unit inputs, clinical notes editor, and optional sample case presets.
-- **Handover:** Patient summary (`Age/Sex`, `Chief Complaint`, `Encounter ID`, `Unit`, `Transfer Status`), red top-level Allergies / Critical Alerts banner when present, tabular Vitals Grid (`BP`, `HR`, `SpO2`, `RR`, `GCS`, `Glucose`) with abnormal flags, Medications & Procedures rows, Observations, Clinical Narrative, collapsible Raw Transcript & FHIR Bundle inspector, and direct `Export PDF` / `Share` / `Print` controls.
-- **Patients:** Chronological shift history (`GET /api/patient-history`) with single-line search by Encounter ID, Chief Complaint, Unit, or Symptoms, offline `AsyncStorage` cache fallback, and `Open` / `PDF` actions.
-- **Audit:** Sequential SQLite SHA-256 chain blocks (`GET /api/ledger`) with expandable full hashes and one-tap **Verify Chain Integrity** (`GET /api/ledger/verify`).
-- **Native Android PDF Viewer, Share & Print (`EmsPdfModule.kt`):** Resilient `GET /api/download-pdf/{id}` with automatic `POST /api/generate-pdf` fallback, native `PdfRenderer` page viewer, `FileProvider` Share Sheet (`ACTION_SEND`), and Android `PrintManager` wireless triage printing.
-- **Server Settings:** Supports USB (`adb reverse tcp:8000 tcp:8000` -> `http://127.0.0.1:8000`), Emulator (`http://10.0.2.2:8000`), and Ambulance Wi-Fi LAN IPs via **Settings** in the top app bar.
+1. **Voice-to-Text (`speech-to-text-engine-main/`)** — Silero VAD ONNX (`silero_vad.onnx`) + `faster-whisper` (`base.en` INT8, `HF_HUB_OFFLINE=1`) + ITN normalization + in-memory `wave` and PyAV (`av`) container decoding (`.wav`, `.mp4`, `.m4a`, `.aac`, `.ogg`, `.webm`).
+2. **Text-to-JSON (`Field-to-Record-main/`)** — Clause-level clinical segmentation (`event_segmenter.py`), negation/uncertainty polarity detection, medication/procedure/observation linking (`process_transcript()`), and optional offline biomedical NER (`d4data/biomedical-ner-all`).
+3. **Unified Edge Gateway (`edge_server/`)** — Local FastAPI server (`:8000`) bridging `speech-to-text-engine-main` and `Field-to-Record-main`, maintaining a SQLite SHA-256 hash-chain audit ledger (`ledger.py`), and mapping extracted notes into `json_to_pdf` payloads (`pdf_mapper.py`).
+4. **JSON-to-PDF & Android Field App (`json_to_pdf/` + `field-to-record-android-main/`)** — React Native `0.88.2` app directly linked to the Kotlin `:pdfexport` Gradle module (`PdfExportModule.kt` -> `PdfExportManager` -> `JsonToPdfMapper` -> `NativePdfRenderer`), generating paginated PDFs on-device with native `Downloads` export, `FileProvider` sharing, and Android `PrintManager` preview.
 
 ---
 
-## Project Structure
+## Mobile App Layout & Screens
+
+- **Top Status Header (`TIME | SYNC STATUS`):** Live shift clock/recording timer on the left and live edge backend & pending-sync badge on the right (`GET /api/health`).
+- **Bottom Menu (`REC | VIEW REC | PROFILE`):**
+  - **`REC` (`RecordScreen`):** Centered **`MIC`** box for offline audio capture (16 kHz mono via `react-native-nitro-sound` -> `TranscriptScreen` editable text) plus lower **`TEXT`** dictation panel (`Sample` / `Save Draft` / `Extract JSON`) routing directly to `NoteScreen`.
+  - **`VIEW REC` (`HistoryScreen`):** Searchable shift record list combining synced SQLite audit records and local `AsyncStorage` offline drafts, with direct **Open Note**, **Export PDF**, and **Extract & Seal** actions.
+  - **`PROFILE` (`ProfileScreen`):** Clinician Name & Unit/Call Sign settings, Edge Server URL selector (`10.0.2.2:8000` emulator, `127.0.0.1:8000` ADB USB, or LAN IP), ASR/NLP readiness readout, **Verify SHA-256 Audit Chain** (`GET /api/ledger/verify`), and **Sync Offline Drafts**.
+
+---
+
+## Repository Structure
 
 ```
-Coders-Nova/
-├── backend/
-│   ├── main.py                  # FastAPI entrypoint & REST endpoints
-│   ├── ai_engine.py             # Unified stt_engine ASR + Field-to-Record NLP orchestrator
-│   ├── schemas.py               # Pydantic v2 ClinicalExtraction, FHIR-lite & Ledger models
-│   ├── normalizer.py            # EMS slang normalization, temporal resolution & FHIR-lite bundler
-│   ├── ledger.py                # SQLite WAL-backed SHA-256 cryptographic audit ledger
-│   ├── pdf_generator.py         # In-memory fpdf2 tamper-evident clinical handover PDF compiler
-│   ├── stt_engine/              # Offline Silero VAD ONNX + faster-whisper INT8 + ITN + PyAV decoder
-│   ├── nlp/                     # Field-to-Record clause segmentation, negation, entity linking & NER
-│   ├── tests/                   # Pytest unit, PDF workflow & FastAPI integration suite
-│   └── requirements.txt
-├── android-app/                 # React Native + Kotlin Native Android Field App
-│   ├── android/                 # Gradle project + EmsPdfModule.kt (PdfRenderer, FileProvider, PrintManager)
-│   ├── src/                     # Flat dark clinical screens, components, API & storage
-│   └── __tests__/
-├── models/                      # Local offline Whisper, Silero VAD & optional GGUF weights
-└── docs/screenshots/            # Reference screenshots
+Coders Nova/
+├── speech-to-text-engine-main/   # Offline Silero VAD + faster-whisper ASR + in-memory decoder
+├── Field-to-Record-main/         # Clinical NLP extractor & event/observation JSON schemas
+├── json_to_pdf/                  # Kotlin Android :pdfexport library module
+├── field-to-record-android-main/ # React Native 0.88.2 Android app + PdfExportModule bridge
+├── edge_server/                  # Unified FastAPI service, SQLite SHA-256 ledger & PDF mapper
+├── start_backend.ps1             # Launches offline FastAPI server (:8000) + adb reverse
+└── README.md
 ```
 
 ---
 
-## Quickstart & Testing
+## Setup & Running Locally
 
-### 1. Backend (FastAPI + Edge Engines)
-```bash
-cd backend
-pip install -r requirements.txt
-python -m pytest -v
-python main.py
+### Prerequisites
+- **Python:** `3.12+`
+- **Node.js:** `>= 22.11.0` and `npm`
+- **JDK:** JDK 17 (`JAVA_HOME`)
+- **Android SDK (`ANDROID_HOME`):** Platform-Tools (`adb`), Compile SDK `35` & `37`, Build-Tools `37.0.0`, NDK `27.1.12297006`, CMake, and Android Emulator (`MedicScribe_API34`).
+
+### 1. Python Edge Backend & Offline Models
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install "torch>=2.2,<3.0" --index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python.exe -m pip install -r edge_server\requirements.txt
+.\.venv\Scripts\python.exe -m pip install --no-deps -e .\speech-to-text-engine-main
+.\.venv\Scripts\python.exe speech-to-text-engine-main\scripts\download_models.py --model base.en
 ```
-*Swagger UI: `http://127.0.0.1:8000/docs`*
 
-### 2. Android App (`android-app/`)
+Start the offline server (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` on `http://0.0.0.0:8000`):
+```powershell
+.\start_backend.ps1
+```
 
-See also [android-app/README.md](android-app/README.md) for the full mobile module & native PDF breakdown.
+### 2. Android App (Emulator / Device)
+Ensure `field-to-record-android-main/android/local.properties` sets your Android SDK path (`sdk.dir=C\:\\Users\\<you>\\AppData\\Local\\Android\\Sdk`), install JS dependencies, build the standalone debug APK (which embeds the Hermes JS bundle for full offline launch without Metro), and install onto your emulator/device:
 
-#### Prerequisites
-- **Node.js:** `>= 22.11.0` (`package.json` `engines.node`) and `npm`
-- **JDK:** JDK 17 (`JAVA_HOME` pointing to JDK 17)
-- **Android SDK (`ANDROID_HOME`):**
-  - Platform-Tools (`adb`)
-  - Android SDK Build-Tools `37.0.0`, Compile SDK `37`, Target SDK `36`, Min SDK `24`
-  - Android NDK `27.1.12297006` and CMake
-  - Android Emulator + System Image (e.g., `system-images;android-34;google_apis;x86_64`) if running without a physical phone
-- **SDK Path File:** Ensure `android-app/android/local.properties` points to your local SDK:
-  ```properties
-  sdk.dir=C\:\\Users\\<you>\\AppData\\Local\\Android\\Sdk   # Windows example (use /Users/<you>/Library/Android/sdk on macOS)
-  ```
-
-#### Step 1: Start the FastAPI Edge Backend & Metro Bundler
-Keep the backend running on port `8000` (see Section 1 above), then install Android JS dependencies and start Metro in `android-app/`:
-```bash
-cd android-app
+```powershell
+cd field-to-record-android-main
 npm install
-npm start       # Starts Metro dev server on http://localhost:8081
-```
-
-#### Step 2A: Run on an Android Emulator
-1. **Create an AVD (one-time setup if none exists):**
-   ```bash
-   sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
-   avdmanager create avd -n MedicScribe_API34 -k "system-images;android-34;google_apis;x86_64" -d "pixel_6"
-   ```
-2. **Boot the emulator:**
-   ```bash
-   emulator -avd MedicScribe_API34 -no-snapshot-load -no-boot-anim -gpu swiftshader_indirect
-   ```
-   > **Tip:** `-gpu swiftshader_indirect` avoids `gfxstream` blank/black-screen OpenGL errors on some Windows GPU drivers. In the emulator side toolbar (`...` -> **Microphone**), enable host microphone pass-through for voice dictation.
-3. **Wait for boot, forward Metro & Backend ports, and launch the app:**
-   ```bash
-   adb wait-for-device
-   adb reverse tcp:8081 tcp:8081   # Metro bundler
-   adb reverse tcp:8000 tcp:8000   # FastAPI edge backend (http://127.0.0.1:8000)
-   cd android-app
-   npm run android                 # Builds & installs com.fieldtorecord/.MainActivity
-   ```
-   Or install an already-built debug APK directly:
-   ```bash
-   adb install -r android-app/android/app/build/outputs/apk/debug/app-debug.apk
-   adb shell am start -n com.fieldtorecord/.MainActivity
-   ```
-
-#### Step 2B: Run on a Physical Android Device (USB or Ambulance Wi-Fi LAN)
-1. Enable **Developer options -> USB debugging** on your Android device and connect via USB (`adb devices` should show `device`).
-2. Forward ports and launch:
-   ```bash
-   adb reverse tcp:8081 tcp:8081
-   adb reverse tcp:8000 tcp:8000
-   cd android-app
-   npm run android
-   ```
-3. **Wireless LAN mode (without USB):** Tap **Settings** in the top app bar to open **Server Settings**, choose or enter `http://<PC_LAN_IP>:8000` (for example `http://192.168.1.100:8000`), and tap **Save Settings**. Emulator users can also choose the built-in `http://10.0.2.2:8000` preset if `adb reverse` is not active.
-
-#### Step 3: Tests, Typecheck, Lint & Standalone APK Build
-```bash
-cd android-app
-npx tsc --noEmit
-npm test
-npm run lint
 cd android
-./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug   # Use .\gradlew.bat on Windows
+$env:JAVA_HOME = 'C:\Program Files\Java\jdk-17'
+.\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=x86_64
 ```
-- **Output APK:** `android-app/android/app/build/outputs/apk/debug/app-debug.apk`
-- **Windows IPv4 Note:** `android/gradle.properties` sets `-Djava.net.preferIPv4Stack=true` so Gradle/SDK downloads do not stall on broken IPv6 routes.
-- **Persistent `adb reverse` Note:** If `adb` restarts or the USB cable reconnects, re-run `adb reverse tcp:8081 tcp:8081 && adb reverse tcp:8000 tcp:8000` (or run `adb nodaemon server` in a dedicated terminal).
+*(Omit `-PreactNativeArchitectures=x86_64` to build all ABIs configured in `gradle.properties` for physical devices.)*
+
+Launch on the emulator:
+```powershell
+emulator -avd MedicScribe_API34 -no-boot-anim -gpu auto
+adb wait-for-device
+adb reverse tcp:8000 tcp:8000
+adb install -r field-to-record-android-main\android\app\build\outputs\apk\debug\app-debug.apk
+adb shell am start -n com.fieldtorecord/.MainActivity
+```
+
+> **Endpoint routing:** The app defaults to `http://10.0.2.2:8000` for Android Emulator and includes a one-tap `127.0.0.1:8000` preset under **PROFILE** for USB `adb reverse`, plus editable LAN IP support.
+
+---
+
+## Automated Verification Commands
+
+```powershell
+# Python unit & integration suites
+.\.venv\Scripts\python.exe -m pytest speech-to-text-engine-main\tests -v
+$env:PYTHONPATH="Field-to-Record-main"; .\.venv\Scripts\python.exe -m pytest Field-to-Record-main -v; $env:PYTHONPATH=""
+.\.venv\Scripts\python.exe -m pytest edge_server\tests -v
+
+# React Native TypeScript, lint & Jest
+cd field-to-record-android-main
+npx tsc --noEmit
+npm run lint
+npm test
+
+# Native Android PDF unit tests & APK build
+cd android
+.\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=x86_64
+```

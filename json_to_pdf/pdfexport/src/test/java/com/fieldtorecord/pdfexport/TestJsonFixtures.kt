@@ -1,7 +1,7 @@
 package com.fieldtorecord.pdfexport
 
 object TestJsonFixtures {
-    const val FULL_STRUCTURED_JSON = """
+    val FULL_STRUCTURED_JSON = """
     {
       "documentTitle":"Emergency Clinical Handover",
       "documentId":"EMS-2026-000123",
@@ -33,14 +33,13 @@ object TestJsonFixtures {
           "documentTitle":"Longitudinal Audit and Telemetry Report",
           "documentId":"STRESS-""")
         append("A".repeat(64))
-        append("""
-          ",
+        append("""",
           "subtitle":"High-volume edge-case dataset",
           "generatedAt":"2026-12-15T06:53:19-05:00",
           "statusTag":"WARNING",
           "statusSeverity":"WARNING",
           "alerts":["< 90% saturation"," > 120 heart rate","A & B"],
-          "metadataPairs":[{"key":"URL","value":"https://example.invalid/"""")
+          "metadataPairs":[{"key":"URL","value":"https://example.invalid/""")
         append("x".repeat(64))
         append("\"},{\"key\":\"Quoted\",\"value\":\"\\\"quoted\\\" and 'single'\"}],")
         append("\"tables\":[{\"title\":\"Stress Measurements\",\"columnHeaders\":[\"Index\",\"Reading\",\"Hash\",\"Location\"],\"columnWeights\":[0.5,1,3,1],\"rows\":[")
@@ -61,7 +60,7 @@ object TestJsonFixtures {
         append("\"}]}}")
     }
 
-    const val SPARSE_NULL_JSON = """
+    val SPARSE_NULL_JSON = """
     {
       "documentTitle":null,
       "documentId":"",

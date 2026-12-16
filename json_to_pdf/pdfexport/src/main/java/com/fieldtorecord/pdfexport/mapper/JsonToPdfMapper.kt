@@ -98,7 +98,7 @@ class JsonToPdfMapper(private val targetZone: ZoneId = ZoneId.systemDefault()) {
     }
 
     fun formatTimestamp(raw: String?): String {
-        val value = cleanText(raw, null)
+        val value = cleanTextOrNull(raw)
         if (value == null) return "Unspecified time"
         val normalized = value.trim()
         return try {
@@ -123,7 +123,6 @@ class JsonToPdfMapper(private val targetZone: ZoneId = ZoneId.systemDefault()) {
         } catch (_: Exception) {
             sanitize(normalized)
         }
-        return zoned
     }
 
     private fun parseTable(root: JSONObject): PdfTableSection {
@@ -207,7 +206,10 @@ class JsonToPdfMapper(private val targetZone: ZoneId = ZoneId.systemDefault()) {
             .replace('\u0000', '\uFFFD')
             .trim()
 
-        private fun cleanText(value: String?, fallback: String?): String? =
+        private fun cleanTextOrNull(value: String?): String? =
+            if (value.isNullOrBlank() || value == "null") null else sanitize(value)
+
+        private fun cleanText(value: String?, fallback: String): String =
             if (value.isNullOrBlank() || value == "null") fallback else sanitize(value)
 
         private fun Any?.toDisplayString(): String = when (this) {
