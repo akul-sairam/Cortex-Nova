@@ -35,6 +35,18 @@ def test_missing_fields_are_explicit():
     assert "MISSING_ROUTE" in event["warnings"]
 
 
+def test_common_asr_misspelling_of_paracetamol_keeps_strength():
+    event = process_transcript(
+        "Given paracetomal 650.", use_ner=False,
+    )["events"][0]
+
+    assert event["event_type"] == "medication_administration"
+    assert event["medication"]["name"] == "paracetamol"
+    assert event["dose"]["value"] == 650
+    assert event["dose"]["unit"] == "mg"
+    assert event["status"] == "ADMINISTERED"
+
+
 def test_multiple_medication_events():
     result = process_transcript(
         "Administered morphine 4 mg IV and paracetamol 500 mg orally.",

@@ -20,6 +20,7 @@ export type NoteEntry =
       status?: string;
       performedTime: string;
       confirmationTime?: string | null;
+      details?: string;
       warnings?: string[];
     };
 

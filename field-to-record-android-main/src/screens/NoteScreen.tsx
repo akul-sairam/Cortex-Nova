@@ -220,6 +220,7 @@ export default function NoteScreen({ navigation, route }: Props) {
                 <>
                   <StatusBadge label={entry.status || 'PROCEDURE'} tone={eventTone(entry.status)} />
                   <Text style={styles.eventTitle}>{entry.name}</Text>
+                  {entry.details ? <Text style={styles.bodyLine}>{entry.details}</Text> : null}
                   <Text style={styles.bodyLine}>Time: {entry.performedTime}</Text>
                   {entry.confirmationTime ? (
                     <Text style={styles.bodyLine}>Confirmed: {entry.confirmationTime}</Text>

@@ -6,6 +6,7 @@ import {
   loadProfile,
   saveBaseUrl,
 } from './storage';
+import { extractOfflineEntries } from './offlineExtraction';
 import type {
   ClinicalNote,
   HealthStatus,
@@ -237,22 +238,26 @@ export async function transcribeAudio(audioPath: string): Promise<TranscribeResu
 
 export async function extractNote(transcript: string): Promise<ClinicalNote> {
   const profile = await loadProfile();
+  const offlineEntries = extractOfflineEntries(transcript);
   const offlineNote: ClinicalNote = {
     resourceType: 'Bundle',
     encounterId: `DRAFT-${Date.now()}`,
     timestamp: new Date().toISOString(),
     unit: profile.unitCallSign,
     clinician: profile.clinicianName,
-    title: 'Offline transcript — review required',
+    title: 'Offline extraction — review required',
     transcript,
     auditHash: 'UNSEALED-OFFLINE',
-    entry: [],
+    entry: offlineEntries,
     observations: [],
     vitals: [],
     alerts: [],
     historicalContext: [],
     warnings: [
-      'OFFLINE TRANSCRIPT ONLY: No clinical events were inferred. Review the source dictation and enter all medications, procedures, observations, and vital signs before clinical use.',
+      'OFFLINE RULE-BASED EXTRACTION: Matched medications and oxygen therapy are provisional. Confirm each event, dose, route, and flow rate; other clinical details may not be extracted.',
+      ...(offlineEntries.length === 0
+        ? ['No supported medication or oxygen events matched; review the transcript and add any missing events.']
+        : []),
     ],
   };
   if (!(await checkBackend())) {

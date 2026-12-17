@@ -38,18 +38,29 @@ PROCEDURE_PATTERN = re.compile(
     r"intubat(?:ion|e|ed|ing)|defibrillat(?:ion|e|ed|ing)|"
     r"bandag(?:e|ing)|splint(?:ed|ing)?|incision\s+and\s+drainage|"
     r"12[-\s]?lead\s+ECG|ECG|EKG|cardiac\s+monitoring|IV\s+access|"
-    r"oxygen\s+therapy|suctioning|tourniquet|cervical\s+collar|"
+    r"oxygen\s+(?:therapy|supply|support|administration)|supplemental\s+oxygen|"
+    r"suctioning|tourniquet|cervical\s+collar|"
     r"CPR|procedure)\b",
+    re.IGNORECASE,
+)
+_OXYGEN_ACTION = re.compile(
+    r"\b(?:administer(?:ed|ing)?|give|gave|given|start(?:ed|ing)?|"
+    r"provid(?:e|ed|ing)|suppl(?:y|ied|ying))\s+"
+    r"(?:the\s+)?(?:supplemental\s+)?(?P<oxygen>oxygen)\b",
+    re.IGNORECASE,
+)
+_OXYGEN_THERAPY = re.compile(
+    r"\b(?:supplemental\s+oxygen|oxygen\s+(?:therapy|supply|support|administration))\b",
     re.IGNORECASE,
 )
 _MEDICATION = re.compile(
     r"\b(?:medicat(?:ion|ions|ed)|drug(?:s)?|dose|"
-    r"morphine|paracetamol|acetaminophen|aspirin|ibuprofen|"
+    r"morphine|paracetamol|paracetomal|paracetomol|acetaminophen|aspirin|ibuprofen|"
     r"adrenaline|epinephrine|naloxone|nitroglycerin|fentanyl|"
     r"ketamine|midazolam|ondansetron|metoprolol|amiodarone|"
     r"albuterol|salbutamol|insulin|heparin|furosemide|dextrose|"
     r"lorazepam|diazepam|tranexamic\s+acid|ketorolac|ceftriaxone|"
-    r"diphenhydramine|oxygen|normal\s+saline|adenosine|atropine|"
+    r"diphenhydramine|normal\s+saline|adenosine|atropine|"
     r"lidocaine|dopamine|norepinephrine|"
     r"calpol|dolo|tylenol|crocin|panadol|advil|motrin|brufen|"
     r"epipen|narcan|zofran|ventolin|lasix|ativan|valium|txa)\b",
@@ -86,6 +97,8 @@ def _trim_span(text: str, start: int, end: int) -> tuple[int, int]:
 def _classify(text: str) -> EventCategory:
     if _CONFIRMATION.search(text):
         return "OTHER"
+    if _OXYGEN_ACTION.search(text) or _OXYGEN_THERAPY.search(text):
+        return "PROCEDURE"
     if _MEDICATION.search(text):
         return "MEDICATION"
     if PROCEDURE_PATTERN.search(text):

@@ -11,6 +11,7 @@ WARNING_LABELS = {
     "AMBIGUOUS_EVENT_TIME": "Multiple conflicting times detected",
     "AMBIGUOUS_EVENT_REFERENCE": "Ambiguous confirmation reference",
     "ADMINISTRATION_STATUS_UNCERTAIN": "Medication administration status uncertain",
+    "MISSING_OXYGEN_FLOW_RATE": "Oxygen flow rate missing or unconfirmed",
 }
 
 
@@ -51,13 +52,21 @@ def build_clinical_note_entries(raw: dict[str, Any]) -> tuple[list[dict[str, Any
                 }
             )
         elif ev.get("event_type") == "procedure":
+            procedure = ev.get("procedure") or {}
+            flow_rate = procedure.get("flow_rate") or {}
+            details = (
+                f"Flow rate: {flow_rate['value']} {flow_rate['unit']}"
+                if flow_rate.get("value") is not None and flow_rate.get("unit")
+                else None
+            )
             entries.append(
                 {
                     "resource": "Procedure",
-                    "name": (ev.get("procedure") or {}).get("name") or "Procedure",
+                    "name": procedure.get("name") or "Procedure",
                     "status": ev.get("status") or "NEEDS_REVIEW",
                     "performedTime": ev.get("event_time") or "Unspecified",
                     "confirmationTime": ev.get("confirmation_time"),
+                    "details": details,
                     "warnings": ev_warnings,
                 }
             )
@@ -145,7 +154,7 @@ def build_pdf_document(
                     str(entry["name"]),
                     str(entry["status"]),
                     str(entry["performedTime"]),
-                    str(entry.get("confirmationTime") or "Pending"),
+                    str(entry.get("confirmationTime") or entry.get("details") or "Pending"),
                 ]
             )
 
@@ -223,7 +232,7 @@ def build_pdf_document(
         tables.append(
             {
                 "title": "Procedures",
-                "columnHeaders": ["Procedure", "Status", "Time", "Confirmed"],
+                "columnHeaders": ["Procedure", "Status", "Time", "Confirmed / Details"],
                 "columnWeights": [1.5, 1.2, 1.1, 1.2],
                 "rows": proc_rows,
             }

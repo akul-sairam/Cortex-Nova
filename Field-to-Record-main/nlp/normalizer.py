@@ -30,6 +30,8 @@ BRAND_TO_GENERIC = {
     "tylenol": "paracetamol",
     "crocin": "paracetamol",
     "panadol": "paracetamol",
+    "paracetomal": "paracetamol",
+    "paracetomol": "paracetamol",
     "advil": "ibuprofen",
     "motrin": "ibuprofen",
     "brufen": "ibuprofen",

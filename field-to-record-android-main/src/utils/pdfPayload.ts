@@ -7,6 +7,7 @@ const WARNING_LABELS: Record<string, string> = {
   AMBIGUOUS_EVENT_TIME: 'Multiple conflicting times detected',
   AMBIGUOUS_EVENT_REFERENCE: 'Ambiguous confirmation reference',
   ADMINISTRATION_STATUS_UNCERTAIN: 'Medication administration status uncertain',
+  MISSING_OXYGEN_FLOW_RATE: 'Oxygen flow rate missing or unconfirmed',
 };
 
 export function buildPdfJsonFromNote(
@@ -38,7 +39,7 @@ export function buildPdfJsonFromNote(
         item.name,
         item.status || 'PERFORMED',
         item.performedTime || 'Unspecified',
-        item.confirmationTime || 'Pending',
+        item.details || item.confirmationTime || 'Pending',
       ]);
     }
   }
@@ -76,7 +77,7 @@ export function buildPdfJsonFromNote(
   if (procRows.length > 0) {
     tables.push({
       title: 'Procedures',
-      columnHeaders: ['Procedure', 'Status', 'Time', 'Confirmed'],
+      columnHeaders: ['Procedure', 'Status', 'Time', 'Confirmed / Details'],
       columnWeights: [1.5, 1.2, 1.1, 1.2],
       rows: procRows,
     });

@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient
 
 from edge_server.app import create_app
 from edge_server.ledger import AuditLedger
+from edge_server.pdf_mapper import build_clinical_note_entries
 from stt_engine.pipeline import TranscriptionEvent
+from nlp.json_generator import process_transcript
 
 
 class _FakeSTT:
@@ -118,7 +120,9 @@ def test_health_transcribe_extract_history_and_ledger_verification(tmp_path: Pat
             json={
                 "transcript": (
                     "At 10:48 AM, administered morphine 4 mg IV for severe chest pain. "
-                    "Established IV access and started monitoring. Patient denies shortness of breath."
+                    "Established IV access and started monitoring. "
+                    "Administered oxygen supply at 4L per minute. "
+                    "Given paracetomal 650. Patient denies shortness of breath."
                 ),
                 "encounter_id": "ENC-TEST-001",
                 "unit": "Medic 7",
@@ -131,6 +135,18 @@ def test_health_transcribe_extract_history_and_ledger_verification(tmp_path: Pat
         assert note["resourceType"] == "Bundle"
         assert len(note["auditHash"]) == 64
         assert any(e["resource"] == "MedicationAdministration" for e in note["entry"])
+        assert any(
+            e["resource"] == "MedicationAdministration"
+            and e["drug"] == "paracetamol"
+            and e["dosage"]["value"] == 650
+            and e["dosage"]["unit"] == "mg"
+            for e in note["entry"]
+        )
+        oxygen = next(
+            e for e in note["entry"]
+            if e["resource"] == "Procedure" and "oxygen" in e["name"].lower()
+        )
+        assert oxygen["details"] == "Flow rate: 4 L/min"
         assert len(note["observations"]) >= 1
 
         pdf_doc = note["pdfDocument"]
@@ -154,6 +170,25 @@ def test_health_transcribe_extract_history_and_ledger_verification(tmp_path: Pat
         assert ver.status_code == 200
         assert ver.json()["valid"] is True
         assert ver.json()["block_count"] == 1
+
+
+def test_extract_maps_oxygen_flow_and_asr_medication_aliases() -> None:
+    raw = process_transcript(
+        "Administered oxygen supply at 4L per minute. Given paracetomal 650.",
+        use_ner=False,
+    )
+    entries, _, _ = build_clinical_note_entries(raw)
+
+    oxygen = next(entry for entry in entries if entry["resource"] == "Procedure")
+    medication = next(
+        entry for entry in entries
+        if entry["resource"] == "MedicationAdministration"
+    )
+    assert oxygen["name"].lower() == "oxygen supply"
+    assert oxygen["details"] == "Flow rate: 4 L/min"
+    assert medication["drug"] == "paracetamol"
+    assert medication["dosage"]["value"] == 650
+    assert medication["dosage"]["unit"] == "mg"
 
 
 def test_ledger_detects_tampering(tmp_path: Path) -> None:

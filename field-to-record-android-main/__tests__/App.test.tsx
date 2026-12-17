@@ -120,12 +120,22 @@ test('buildPdfJsonFromNote produces JsonToPdfMapper schema fallback', () => {
         status: 'ADMINISTERED',
         effectiveTime: '10:48 AM',
       },
+      {
+        resource: 'Procedure',
+        name: 'Oxygen supply',
+        status: 'PERFORMED',
+        performedTime: 'Unspecified',
+        details: 'Flow rate: 4 L/min',
+      },
     ],
     warnings: ['MISSING_EVENT_TIME'],
   });
   expect(payload.documentId).toBe('ENC-42');
   expect(payload.statusTag).toBe('NEEDS REVIEW');
   expect(Array.isArray(payload.tables)).toBe(true);
+  const tables = payload.tables as Array<{ title: string; rows: string[][] }>;
+  const procedureTable = tables.find(table => table.title === 'Procedures');
+  expect(procedureTable?.rows[0][3]).toBe('Flow rate: 4 L/min');
 
   const unsealedPayload = buildPdfJsonFromNote({
     resourceType: 'Bundle',
@@ -200,17 +210,34 @@ test('checkBackend probes local endpoints concurrently and caches responsive URL
   expect(mockStore['edge-server-url-v1']).toBe('http://127.0.0.1:8000');
 });
 
-test('extractNote creates an explicitly unsealed transcript draft when offline', async () => {
+test('extractNote extracts supported medication and oxygen events when offline', async () => {
   (globalThis as { fetch?: unknown }).fetch = jest.fn().mockRejectedValue(
     new Error('Network request failed'),
   );
 
-  const note = await extractNote('Administered medication; review dose and route.');
+  const transcript =
+    'Administered oxygen supply at 4L per minute. Given paracetomal 650.';
+  const note = await extractNote(transcript);
 
   expect(note.auditHash).toBe('UNSEALED-OFFLINE');
-  expect(note.entry).toEqual([]);
-  expect(note.transcript).toBe('Administered medication; review dose and route.');
-  expect(note.warnings?.[0]).toContain('No clinical events were inferred');
+  expect(note.transcript).toBe(transcript);
+  expect(note.entry).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        resource: 'Procedure',
+        name: 'Oxygen supply',
+        details: 'Flow rate: 4 L/min',
+        status: 'PERFORMED',
+      }),
+      expect.objectContaining({
+        resource: 'MedicationAdministration',
+        drug: 'paracetamol',
+        dosage: expect.objectContaining({ value: 650, unit: 'mg' }),
+        status: 'ADMINISTERED',
+      }),
+    ]),
+  );
+  expect(note.warnings?.[0]).toContain('OFFLINE RULE-BASED EXTRACTION');
 });
 
 test('transcribeAudio uses native PdfExportModule multipart upload when present', async () => {

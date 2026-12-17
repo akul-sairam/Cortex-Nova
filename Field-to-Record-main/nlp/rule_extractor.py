@@ -29,7 +29,7 @@ DOSE_PATTERN = re.compile(
 )
 
 BRAND_STRENGTH_PATTERN = re.compile(
-    r"\b(?:calpol|dolo|tylenol|crocin|panadol|aspirin|paracetamol|ibuprofen)\s+(\d{2,4})"
+    r"\b(?:calpol|dolo|tylenol|crocin|panadol|aspirin|paracetamol|paracetomal|paracetomol|ibuprofen)\s+(\d{2,4})"
     r"(?!\s*(?:%|/|mmHg|bpm|:))(?=\s|$|[,.;!?])",
     re.IGNORECASE,
 )
@@ -65,7 +65,8 @@ COMMON_MEDICATIONS = (
     "ketamine", "midazolam", "ondansetron", "metoprolol", "amiodarone",
     "albuterol", "salbutamol", "insulin", "heparin", "furosemide",
     "dextrose", "lorazepam", "diazepam", "tranexamic acid", "ketorolac",
-    "ceftriaxone", "diphenhydramine", "oxygen", "normal saline", "adenosine",
+    "ceftriaxone", "diphenhydramine", "normal saline", "adenosine",
+    "paracetomal", "paracetomol",
     "atropine", "lidocaine", "dopamine", "norepinephrine",
     "calpol", "dolo", "tylenol", "crocin", "panadol", "advil", "motrin",
     "brufen", "epipen", "narcan", "zofran", "ventolin", "lasix", "ativan",
@@ -136,6 +137,12 @@ _ALLERGY_OR_HISTORY_CONTEXT = re.compile(
     r"\b(?:allergic\s+to|allergy\s*(?:to|:)|history\s+of|pmh\b|home\s+med(?:ication)?s?[:\s]|takes)\s*[^,.;!?]*$",
     re.IGNORECASE,
 )
+_OXYGEN_THERAPY_CONTEXT = re.compile(
+    r"\b(?:supplemental\s+oxygen|oxygen\s+(?:therapy|supply|support|administration)|"
+    r"(?:administer(?:ed|ing)?|gave|give|given|start(?:ed|ing)?|provided|supplied)"
+    r"\s+(?:the\s+)?oxygen)\b",
+    re.IGNORECASE,
+)
 
 
 def extract_medications(text: str, ner_entities: list[Entity]) -> list[tuple[str, int, int]]:
@@ -145,7 +152,12 @@ def extract_medications(text: str, ner_entities: list[Entity]) -> list[tuple[str
         label = entity.label.lower()
         if any(token in label for token in ("med", "drug", "medicine", "chemical")):
             prefix = text[max(0, entity.start - 64):entity.start]
-            if not _ALLERGY_OR_HISTORY_CONTEXT.search(prefix):
+            context = text[max(0, entity.start - 32):min(len(text), entity.end + 48)]
+            is_oxygen_therapy = (
+                entity.text.strip().lower() == "oxygen"
+                and _OXYGEN_THERAPY_CONTEXT.search(context) is not None
+            )
+            if not _ALLERGY_OR_HISTORY_CONTEXT.search(prefix) and not is_oxygen_therapy:
                 candidates[(entity.start, entity.end)] = entity.text
 
     for medication in COMMON_MEDICATIONS:
@@ -164,7 +176,9 @@ def extract_medications(text: str, ner_entities: list[Entity]) -> list[tuple[str
             word = match.group(1)
             start = action.end() + match.start(1)
             end = action.end() + match.end(1)
-            if word.lower() not in {"a", "an", "the", "dose", "no", "not", "patient", "to"}:
+            if word.lower() not in {
+                "a", "an", "the", "dose", "no", "not", "patient", "to", "oxygen",
+            }:
                 candidates.setdefault((start, end), word)
 
     return [(text[start:end], start, end) for start, end in sorted(candidates)]

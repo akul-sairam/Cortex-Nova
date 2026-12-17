@@ -15,7 +15,8 @@ document without a laptop or network.
 | History saved on the phone | Done |
 | Error and "try again" screens | Done |
 | Live preview, MedASR final transcription, audio playback, PDF export | Available offline |
-| Structured clinical extraction and audit ledger | Optional edge backend; offline mode saves an unsealed transcript-only draft |
+| Basic offline event extraction | Common medication events and oxygen therapy/flow rate; unsealed and requires review |
+| Full structured clinical extraction and audit ledger | Optional edge backend |
 
 Vosk provides a quick, general-English live preview. After recording, the app
 uses the bundled INT8 MedASR model for a medical-domain final pass; both run
@@ -37,9 +38,10 @@ is larger because it bundles both offline models.
 The MedASR weights and quantized derivative are subject to Google's HAI-DEF
 Terms of Use and Prohibited Use Policy. Copies are included in
 `android/app/src/main/assets/licenses/`. Read `NOTICE.txt` before distributing
-the APK. The optional edge backend can perform structured extraction; offline
-mode preserves the reviewed transcript as an unsealed draft and does not infer
-clinical events.
+the APK. Offline notes use limited local rules to recognize supported
+medications and oxygen therapy/flow rate; they remain unsealed and may omit
+other event types or details. The optional edge backend provides the fuller
+clinical extraction pipeline and audit ledger.
 
 The bundled ONNX graph was inspected directly: it expects `input_features`
 with shape `[1, time_steps, 128]` plus a Boolean `attention_mask`, and returns
@@ -116,9 +118,9 @@ when the app asks.
 
 ## Optional edge backend
 
-The app works offline for recording, English speech transcription, review,
-transcript-only drafts, and PDF export. To enable server-based structured
-clinical extraction and ledger verification, start the repository backend
+The app works offline for recording, English speech transcription, limited
+medication/oxygen event extraction, review, and PDF export. To enable fuller
+structured clinical extraction and ledger verification, start the repository backend
 with `.\start_backend.ps1` and configure its URL under **Profile → Edge
 Server**. A physical phone and computer must be on the same Wi-Fi; use the
 computer's LAN IPv4 address, not `127.0.0.1` or `10.0.2.2`.
@@ -167,7 +169,7 @@ git push
 
 - Recognition quality may vary with accent, noise, and terminology; MedASR can still misrecognize medication names, doses, routes, and times.
 - MedASR is not verified for clinical use or on the target phones; manually review every result.
-- Structured clinical extraction and audit sealing require the optional edge backend. Offline notes are transcript-only and explicitly marked unsealed for manual review.
+- Offline extraction covers only supported deterministic medication and oxygen rules; it is not a substitute for the fuller backend NLP pipeline. Offline notes are explicitly unsealed and must be reviewed manually.
 
 ## Troubleshooting
 

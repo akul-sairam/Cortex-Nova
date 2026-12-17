@@ -6,6 +6,7 @@ from typing import Any
 from .entity_linker import MedicationEvent, link_medication_events
 from .event_segmenter import (
     ClinicalSegment,
+    _OXYGEN_ACTION,
     PROCEDURE_PATTERN,
     segment_clinical_events,
 )
@@ -30,7 +31,14 @@ _REASON = re.compile(
     re.IGNORECASE,
 )
 _PROCEDURE_PERFORMED = re.compile(
-    r"\b(?:performed|completed|done|carried\s+out|started|obtained|established|applied|placed|initiated)\b",
+    r"\b(?:administer(?:ed|ing)?|give|gave|given|received|performed|completed|done|carried\s+out|"
+    r"started|obtained|established|applied|placed|initiated|provided|supplied)\b",
+    re.IGNORECASE,
+)
+_OXYGEN_FLOW_RATE = re.compile(
+    r"(?<![\w.])(?P<value>\d+(?:\.\d+)?)\s*"
+    r"(?:L\s*(?:/\s*(?:min|minute)|per\s+minute)|LPM|"
+    r"lit(?:er|re)s?\s+(?:per\s+)?minute)\b",
     re.IGNORECASE,
 )
 _CONFIRMATION = re.compile(
@@ -250,7 +258,17 @@ def _extract_reason(segment: str) -> str | None:
 def _procedure_events(
     segment: ClinicalSegment,
 ) -> list[dict[str, Any]]:
-    matches = list(PROCEDURE_PATTERN.finditer(segment.text))
+    matches = [
+        (match.group(0), match.start(), match.end())
+        for match in PROCEDURE_PATTERN.finditer(segment.text)
+    ]
+    oxygen_action = _OXYGEN_ACTION.search(segment.text)
+    if oxygen_action:
+        oxygen_start = oxygen_action.start("oxygen")
+        oxygen_end = oxygen_action.end("oxygen")
+        if not any(start <= oxygen_start and oxygen_end <= end for _, start, end in matches):
+            matches.append(("oxygen", oxygen_start, oxygen_end))
+            matches.sort(key=lambda item: item[1])
     if not matches:
         return []
     event_time, warnings = _one_event_time(segment.text)
@@ -260,17 +278,35 @@ def _procedure_events(
         else "NEEDS_REVIEW"
     )
     events: list[dict[str, Any]] = []
-    for match in matches:
+    for name, name_start, name_end in matches:
+        flow_match = (
+            _OXYGEN_FLOW_RATE.search(segment.text)
+            if "oxygen" in name.lower()
+            else None
+        )
+        procedure_warnings = warnings.copy()
+        procedure: dict[str, Any] = {
+            "name": name,
+            "source_text": name,
+            "source_start": segment.start + name_start,
+            "source_end": segment.start + name_end,
+        }
+        if flow_match:
+            flow_value = float(flow_match.group("value"))
+            procedure["flow_rate"] = {
+                "value": int(flow_value) if flow_value.is_integer() else flow_value,
+                "unit": "L/min",
+                "source_text": flow_match.group(0),
+                "source_start": segment.start + flow_match.start(),
+                "source_end": segment.start + flow_match.end(),
+            }
+        elif "oxygen" in name.lower():
+            procedure_warnings.append("MISSING_OXYGEN_FLOW_RATE")
         events.append({
             "event_id": "",
             "event_type": "procedure",
             "event_time": event_time,
-            "procedure": {
-                "name": match.group(0),
-                "source_text": match.group(0),
-                "source_start": segment.start + match.start(),
-                "source_end": segment.start + match.end(),
-            },
+            "procedure": procedure,
             "status": status,
             "confirmation_time": None,
             "confirmation_source_text": None,
@@ -279,7 +315,7 @@ def _procedure_events(
             "source_text": segment.text,
             "source_start": segment.start,
             "source_end": segment.end,
-            "warnings": warnings.copy(),
+            "warnings": procedure_warnings,
             "review_status": "PENDING",
         })
     return events

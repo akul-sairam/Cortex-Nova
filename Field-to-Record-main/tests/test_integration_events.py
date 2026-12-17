@@ -133,6 +133,31 @@ def test_missing_whitespace_still_separates_medication_and_procedure():
     ]
 
 
+def test_oxygen_flow_is_an_oxygen_therapy_event_not_a_medication_dose():
+    result = process_transcript(
+        "Administered oxygen supply at 4L per minute.", use_ner=False,
+    )
+
+    assert len(result["events"]) == 1
+    event = result["events"][0]
+    assert event["event_type"] == "procedure"
+    assert event["procedure"]["name"].lower() == "oxygen supply"
+    assert event["procedure"]["flow_rate"]["value"] == 4
+    assert event["procedure"]["flow_rate"]["unit"] == "L/min"
+    assert event["status"] == "PERFORMED"
+
+
+def test_oxygen_treatment_is_not_duplicated_as_a_saturation_procedure():
+    result = process_transcript(
+        "SpO2 92%, administered oxygen at 4 L/min.", use_ner=False,
+    )
+
+    assert len(result["events"]) == 1
+    assert result["events"][0]["event_type"] == "procedure"
+    assert result["events"][0]["procedure"]["name"].lower() == "oxygen"
+    assert result["vitals"][0]["label"] == "SpO2"
+
+
 def test_all_event_source_offsets_reference_the_original_transcript():
     text = (
         "At 5:12 PM paracetamol 500 mg orally was administered. "
