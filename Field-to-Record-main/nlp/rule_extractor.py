@@ -178,6 +178,7 @@ def extract_medications(text: str, ner_entities: list[Entity]) -> list[tuple[str
             end = action.end() + match.end(1)
             if word.lower() not in {
                 "a", "an", "the", "dose", "no", "not", "patient", "to", "oxygen",
+                "at", "on", "in", "of", "for", "with", "by", "via", "after", "before",
             }:
                 candidates.setdefault((start, end), word)
 

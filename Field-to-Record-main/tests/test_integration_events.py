@@ -158,6 +158,20 @@ def test_oxygen_treatment_is_not_duplicated_as_a_saturation_procedure():
     assert result["vitals"][0]["label"] == "SpO2"
 
 
+def test_oxygen_procedure_status_preserves_negation_withholding_and_plans():
+    cases = (
+        ("Oxygen therapy was not administered at 4 L/min.", "NOT_ADMINISTERED"),
+        ("Withheld oxygen therapy at 4 L/min.", "WITHHELD"),
+        ("Plan oxygen therapy at 4 L/min.", "PLANNED"),
+    )
+
+    for transcript, expected_status in cases:
+        result = process_transcript(transcript, use_ner=False)
+        assert len(result["events"]) == 1
+        assert result["events"][0]["event_type"] == "procedure"
+        assert result["events"][0]["status"] == expected_status
+
+
 def test_all_event_source_offsets_reference_the_original_transcript():
     text = (
         "At 5:12 PM paracetamol 500 mg orally was administered. "

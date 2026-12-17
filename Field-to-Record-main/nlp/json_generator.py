@@ -272,11 +272,15 @@ def _procedure_events(
     if not matches:
         return []
     event_time, warnings = _one_event_time(segment.text)
-    status = (
-        "PERFORMED"
-        if _PROCEDURE_PERFORMED.search(segment.text)
-        else "NEEDS_REVIEW"
-    )
+    detected_status = detect_status(segment.text)
+    if detected_status == "ADMINISTERED":
+        status = "PERFORMED"
+    elif detected_status in {"NOT_ADMINISTERED", "WITHHELD", "PLANNED", "UNCERTAIN"}:
+        status = detected_status
+    elif _PROCEDURE_PERFORMED.search(segment.text):
+        status = "PERFORMED"
+    else:
+        status = "NEEDS_REVIEW"
     events: list[dict[str, Any]] = []
     for name, name_start, name_end in matches:
         flow_match = (

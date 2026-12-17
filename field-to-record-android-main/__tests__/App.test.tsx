@@ -240,6 +240,28 @@ test('extractNote extracts supported medication and oxygen events when offline',
   expect(note.warnings?.[0]).toContain('OFFLINE RULE-BASED EXTRACTION');
 });
 
+test('offline oxygen extraction preserves non-performed statuses', async () => {
+  (globalThis as { fetch?: unknown }).fetch = jest.fn().mockRejectedValue(
+    new Error('Network request failed'),
+  );
+
+  const cases = [
+    ['Oxygen therapy was not administered at 4 L/min.', 'NOT_ADMINISTERED'],
+    ['Withheld oxygen therapy at 4 L/min.', 'WITHHELD'],
+    ['Plan oxygen therapy at 4 L/min.', 'PLANNED'],
+  ];
+
+  for (const [transcript, expectedStatus] of cases) {
+    const note = await extractNote(transcript);
+    expect(note.entry[0]).toEqual(
+      expect.objectContaining({
+        resource: 'Procedure',
+        status: expectedStatus,
+      }),
+    );
+  }
+});
+
 test('transcribeAudio uses native PdfExportModule multipart upload when present', async () => {
   const uploadMock = jest.fn().mockResolvedValue({
     status: 200,

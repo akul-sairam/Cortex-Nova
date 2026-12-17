@@ -40,7 +40,7 @@ const ACTION_PATTERNS: Array<[RegExp, string]> = [
   [/\b(?:uncertain|possibly|maybe|not sure whether|unable to confirm)\b/i, 'UNCERTAIN'],
   [/\b(?:withheld|withhold|held)\b/i, 'WITHHELD'],
   [/\b(?:not given|not administered|was not given|was not administered)\b/i, 'NOT_ADMINISTERED'],
-  [/\b(?:planned|plan to|will administer|will give)\b/i, 'PLANNED'],
+  [/\b(?:planned|plan(?:ned)?(?:\s+to)?|will administer|will give)\b/i, 'PLANNED'],
   [/\b(?:administered|gave|given|received)\b/i, 'ADMINISTERED'],
 ];
 
@@ -179,13 +179,14 @@ const oxygenEvents = (
     }
     const flowRate = sentence.match(OXYGEN_FLOW_PATTERN)?.groups?.value;
     const warnings = flowRate ? [] : ['MISSING_OXYGEN_FLOW_RATE'];
+    const detectedStatus = getStatus(sentence);
     entries.push({
       position: (sentenceMatch.index ?? 0) + oxygenMatch.index,
       entry: {
         resource: 'Procedure',
         name: /oxygen\s+supply/i.test(sentence) ? 'Oxygen supply' : 'Oxygen therapy',
         details: flowRate ? `Flow rate: ${flowRate} L/min` : undefined,
-        status: getStatus(sentence) === 'NEEDS_REVIEW' ? 'NEEDS_REVIEW' : 'PERFORMED',
+        status: detectedStatus === 'ADMINISTERED' ? 'PERFORMED' : detectedStatus,
         performedTime: getTime(sentence),
         warnings,
       },
