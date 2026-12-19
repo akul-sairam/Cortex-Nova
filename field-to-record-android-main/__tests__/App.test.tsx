@@ -244,7 +244,8 @@ test('extractNote extracts supported medication and oxygen events when offline',
     'Administered oxygen supply at 4L per minute. Given paracetomal 650.';
   const note = await extractNote(transcript);
 
-  expect(note.auditHash).toBe('UNSEALED-OFFLINE');
+  expect(note.sealScope).toBe('local');
+  expect(note.auditHash).toMatch(/^[0-9a-f]{64}$/);
   expect(note.transcript).toBe(transcript);
   expect(note.entry).toEqual(
     expect.arrayContaining([

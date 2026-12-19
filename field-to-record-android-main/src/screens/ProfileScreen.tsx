@@ -11,7 +11,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { checkBackend, extractNote, getBaseUrl, setBaseUrl, verifyAuditLedger } from '../api';
+import { checkBackend, extractNote, getBaseUrl, setBaseUrl, verifyAuditLedger, verifyLocalChain } from '../api';
 import { PdfExport, type LocalStorageStats } from '../native/PdfExport';
 import {
   clearAllLocalRecords,
@@ -19,10 +19,12 @@ import {
   loadApiKey,
   loadHistory,
   loadProfile,
+  loadStandaloneMode,
   replaceLocalDraftWithSynced,
   saveApiKey,
   saveMedAsrTermsAccepted,
   saveProfile,
+  saveStandaloneMode,
 } from '../storage';
 import type { HealthStatus, LedgerVerifyResult } from '../types';
 import Button from '../components/Button';
@@ -52,7 +54,9 @@ export default function ProfileScreen({
   const [testingConnection, setTestingConnection] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [standaloneMode, setStandaloneMode] = useState(true);
   const [ledgerCheck, setLedgerCheck] = useState<LedgerVerifyResult | null>(null);
+  const [localLedgerCheck, setLocalLedgerCheck] = useState<LedgerVerifyResult | null>(null);
   const [storageStats, setStorageStats] = useState<LocalStorageStats | null>(null);
   const [licenseModalVisible, setLicenseModalVisible] = useState(false);
   const [licenseFiles, setLicenseFiles] = useState<string[]>([]);
@@ -66,18 +70,38 @@ export default function ProfileScreen({
   }, [backendHealth, connectionError, initialHealth]);
 
   const loadSettings = useCallback(async () => {
-    const [profile, savedUrl, savedKey, stats] = await Promise.all([
+    const [profile, savedUrl, savedKey, stats, standalone] = await Promise.all([
       loadProfile(),
       getBaseUrl(),
       loadApiKey(),
       PdfExport.getLocalStorageStats().catch(() => null),
+      loadStandaloneMode(),
     ]);
     setClinicianName(profile.clinicianName);
     setUnitCallSign(profile.unitCallSign);
     setBackendUrl(savedUrl);
     setApiKey(savedKey);
     setStorageStats(stats);
+    setStandaloneMode(standalone);
   }, []);
+
+  const handleToggleStandalone = async () => {
+    const next = !standaloneMode;
+    setStandaloneMode(next);
+    await saveStandaloneMode(next);
+    await onStatusRefresh();
+  };
+
+  const handleVerifyLocalLedger = async () => {
+    setVerifying(true);
+    try {
+      setLocalLedgerCheck(await verifyLocalChain());
+    } catch (e) {
+      Alert.alert('Local audit error', String(e));
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   const handleOpenLicenses = async () => {
     try {
@@ -191,8 +215,12 @@ export default function ProfileScreen({
       let failed = 0;
       for (const draft of drafts) {
         try {
-          const extracted = await extractNote(draft.transcript!, draft.id);
-          if (!extracted.auditHash || extracted.auditHash === 'UNSEALED-OFFLINE') {
+          const extracted = await extractNote(draft.transcript!, draft.id, { forceServer: true });
+          if (
+            !extracted.auditHash ||
+            extracted.auditHash === 'UNSEALED-OFFLINE' ||
+            extracted.sealScope === 'local'
+          ) {
             offline++;
             continue;
           }
@@ -422,8 +450,32 @@ export default function ProfileScreen({
           ) : null}
           <View style={styles.gap} />
           <Button
-            title={verifying ? 'VERIFYING…' : 'VERIFY AUDIT CHAIN'}
+            title={standaloneMode ? 'MODE: STANDALONE ON-DEVICE (ON)' : 'MODE: EDGE SERVER SYNC (ON)'}
+            variant={standaloneMode ? 'secondary' : 'outline'}
+            onPress={handleToggleStandalone}
+          />
+          <View style={styles.gap} />
+          <Button
+            title={verifying ? 'VERIFYING…' : 'VERIFY ON-DEVICE CHAIN'}
             variant="secondary"
+            loading={verifying}
+            disabled={verifying}
+            onPress={handleVerifyLocalLedger}
+          />
+          {localLedgerCheck ? (
+            <View style={styles.telemetry}>
+              <StatusBadge
+                label={localLedgerCheck.valid ? 'LOCAL CHAIN INTACT' : 'LOCAL TAMPER DETECTED'}
+                tone={localLedgerCheck.valid ? 'success' : 'danger'}
+              />
+              <Text style={styles.bodyText}>{localLedgerCheck.block_count} on-device sealed block(s)</Text>
+              <Text selectable style={styles.hash}>LOCAL HEAD · {localLedgerCheck.head_hash}</Text>
+            </View>
+          ) : null}
+          <View style={styles.gap} />
+          <Button
+            title={verifying ? 'VERIFYING…' : 'VERIFY EDGE SERVER CHAIN'}
+            variant="outline"
             loading={verifying}
             disabled={verifying}
             onPress={handleVerifyLedger}

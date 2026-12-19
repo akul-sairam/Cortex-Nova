@@ -135,6 +135,7 @@ test('checkBackend preserves custom LAN URL on timeout and extractNote surfaces 
   expect(await checkBackend()).toBeNull();
   expect(mockStore['edge-server-url-v1']).toBe('http://192.168.1.55:8000');
 
+  mockStore['standalone-mode-v1'] = 'false';
   (globalThis as { fetch?: unknown }).fetch = jest.fn(async () => ({
     ok: false,
     status: 409,

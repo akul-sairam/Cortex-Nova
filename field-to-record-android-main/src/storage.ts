@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { clearLocalLedger } from './localLedger';
 import { PdfExport } from './native/PdfExport';
 import type { ClinicalNote, ClinicianProfile, HistoryItem } from './types';
 
@@ -9,6 +10,7 @@ const BASE_URL_KEY = 'edge-server-url-v1';
 const PROFILE_KEY = 'clinician-profile-v1';
 const API_KEY_STORAGE_KEY = 'edge-api-key-v1';
 const MEDASR_TERMS_KEY = 'medasr-terms-accepted-v1';
+const STANDALONE_MODE_KEY = 'standalone-mode-v1';
 const MAX_HISTORY_ITEMS = 1000;
 
 export const DEFAULT_BASE_URL = 'http://10.0.2.2:8000';
@@ -191,6 +193,7 @@ export async function clearAllLocalRecords(): Promise<void> {
   }
   await AsyncStorage.removeItem(INDEX_KEY);
   await AsyncStorage.removeItem(LEGACY_HISTORY_KEY);
+  await clearLocalLedger();
 }
 
 export async function exportLocalBackupJson(): Promise<string> {
@@ -284,4 +287,21 @@ export async function saveMedAsrTermsAccepted(accepted: boolean): Promise<void> 
   } else {
     await AsyncStorage.removeItem(MEDASR_TERMS_KEY);
   }
+}
+
+export async function loadStandaloneMode(): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(STANDALONE_MODE_KEY);
+    // Default to 100% standalone on-device mode (no laptop server required in the field).
+    if (raw === null) {
+      return true;
+    }
+    return raw === 'true';
+  } catch {
+    return true;
+  }
+}
+
+export async function saveStandaloneMode(enabled: boolean): Promise<void> {
+  await AsyncStorage.setItem(STANDALONE_MODE_KEY, enabled ? 'true' : 'false');
 }

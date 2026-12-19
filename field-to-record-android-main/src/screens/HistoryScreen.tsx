@@ -40,6 +40,7 @@ type Props = {
 const badges = {
   sample: { label: 'Sample', tone: 'warning' },
   verified: { label: 'Verified', tone: 'success' },
+  local: { label: 'Local Seal', tone: 'success' },
   pending: { label: 'Pending Sync', tone: 'warning' },
   unverified: { label: 'Unverified', tone: 'danger' },
 } as const;
@@ -207,7 +208,7 @@ export default function HistoryScreen({
       const itemVerificationValid =
         item.status === 'unverified'
           ? false
-          : item.status === 'verified'
+          : item.status === 'verified' || item.status === 'local'
           ? verification?.valid ?? null
           : null;
       onOpenNote(
@@ -226,14 +227,14 @@ export default function HistoryScreen({
       if (!resolvedNote) {
         Alert.alert(
           'PDF unavailable',
-          'The structured payload is not cached on this device. Refresh while connected to the edge server first.',
+          'The structured payload is not cached on this device.',
         );
         return;
       }
       const itemVerificationValid =
         item.status === 'unverified'
           ? false
-          : item.status === 'verified'
+          : item.status === 'verified' || item.status === 'local'
           ? verification?.valid ?? null
           : null;
       onOpenPdf(resolvedNote, item.transcript, itemVerificationValid);
@@ -261,7 +262,7 @@ export default function HistoryScreen({
           id: extracted.encounterId || item.id,
           title: extracted.title || item.title,
           time: extracted.timestamp || new Date().toISOString(),
-          status: 'verified',
+          status: extracted.sealScope === 'local' ? 'local' : 'verified',
           transcript: item.transcript,
           audioPath: item.audioPath,
           audioSha256: item.audioSha256,
@@ -323,7 +324,7 @@ export default function HistoryScreen({
     return items.filter(item => {
       const matchesStatus =
         filter === 'all' ||
-        (filter === 'sealed' && item.status === 'verified') ||
+        (filter === 'sealed' && (item.status === 'verified' || item.status === 'local')) ||
         (filter === 'drafts' && item.status === 'pending') ||
         (filter === 'unverified' && item.status === 'unverified');
       const matchesQuery =
@@ -352,7 +353,7 @@ export default function HistoryScreen({
   const filterChips = useMemo(() => {
     const base: Array<[typeof filter, string]> = [
       ['all', `ALL · ${items.length}`],
-      ['sealed', `SEALED · ${items.filter(i => i.status === 'verified').length}`],
+      ['sealed', `SEALED · ${items.filter(i => i.status === 'verified' || i.status === 'local').length}`],
       ['drafts', `DRAFTS · ${items.filter(i => i.status === 'pending').length}`],
     ];
     if (unverifiedCount > 0) {
@@ -429,11 +430,11 @@ export default function HistoryScreen({
         }
         ListHeaderComponent={
           <View>
-            {online === false ? (
+            {online === false && !items.some(i => i.status === 'local') ? (
               <Card style={styles.offlineBanner}>
-                <StatusBadge label="OFFLINE · CACHED VIEW" tone="warning" />
+                <StatusBadge label="ON-DEVICE STANDALONE" tone="success" />
                 <Text style={styles.offlineText}>
-                  Showing local drafts and cached synced records. Reconnect to seal pending drafts.
+                  All records are stored and SHA-256 sealed directly on this phone. No laptop required.
                 </Text>
               </Card>
             ) : null}

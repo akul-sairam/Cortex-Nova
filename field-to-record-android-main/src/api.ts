@@ -1,3 +1,4 @@
+import { amendLocalRecord, sealLocalRecord, verifyLocalLedger } from './localLedger';
 import { PdfExport } from './native/PdfExport';
 import {
   cacheRemoteHistory,
@@ -6,6 +7,7 @@ import {
   loadBaseUrl,
   loadHistory,
   loadProfile,
+  loadStandaloneMode,
   saveBaseUrl,
 } from './storage';
 import { extractOfflineNoteData } from './offlineExtraction';
@@ -280,23 +282,30 @@ function buildOfflineNote(
   );
   return {
     resourceType: 'Bundle',
-    encounterId: encounterId || `DRAFT-${Date.now()}`,
+    encounterId:
+      encounterId ||
+      `LOC-${Date.now()}-${Math.random().toString(16).slice(2, 6).toUpperCase()}`,
     timestamp: new Date().toISOString(),
     unit,
     clinician,
-    title: titleParts.length > 0 ? titleParts.join(' + ') : 'Offline extraction — review required',
+    title: titleParts.length > 0 ? titleParts.join(' + ') : 'On-device clinical handover note',
     transcript,
     reviewStatus: 'PENDING',
     patient: data.patient,
+    incident: data.incident,
     chiefComplaint: data.chiefComplaint,
     disposition: data.disposition,
     recordMetadata: data.recordMetadata,
+    sealScope: 'local',
     auditHash: 'UNSEALED-OFFLINE',
     entry: data.entry,
     observations: data.observations,
     vitals: data.vitals,
     alerts: data.alerts,
+    allergiesStructured: data.allergiesStructured,
+    allergyMedicationConflicts: data.allergyMedicationConflicts,
     historicalContext: data.historicalContext,
+    handoverSummary: data.handoverSummary,
     warnings: data.warnings,
   };
 }
@@ -304,14 +313,20 @@ function buildOfflineNote(
 export async function extractNote(
   transcript: string,
   encounterId?: string,
+  options?: { forceServer?: boolean },
 ): Promise<ClinicalNote> {
-  const profile = await loadProfile();
+  const [profile, standalone] = await Promise.all([loadProfile(), loadStandaloneMode()]);
   const offlineNote = buildOfflineNote(
     transcript,
     profile.unitCallSign,
     profile.clinicianName,
     encounterId,
   );
+
+  if (standalone && !options?.forceServer) {
+    const { sealedNote } = await sealLocalRecord(offlineNote);
+    return sealedNote;
+  }
 
   try {
     const res = await fetchWithFailover(
@@ -340,13 +355,23 @@ export async function extractNote(
       }
       throw new HttpResponseError(res.status, detail);
     }
-    return (await res.json()) as ClinicalNote;
+    const serverNote = (await res.json()) as ClinicalNote;
+    return {
+      ...serverNote,
+      sealScope: 'server',
+      incident: serverNote.incident ?? offlineNote.incident,
+      allergiesStructured: serverNote.allergiesStructured ?? offlineNote.allergiesStructured,
+      allergyMedicationConflicts:
+        serverNote.allergyMedicationConflicts ?? offlineNote.allergyMedicationConflicts,
+      handoverSummary: serverNote.handoverSummary ?? offlineNote.handoverSummary,
+    };
   } catch (err) {
     // Surface real server-side HTTP errors (400/401/409/500/503) instead of masking them as offline.
     if (err instanceof HttpResponseError) {
       throw err;
     }
-    return offlineNote;
+    const { sealedNote } = await sealLocalRecord(offlineNote);
+    return sealedNote;
   }
 }
 
@@ -366,8 +391,28 @@ export async function amendNote(
     chiefComplaint?: string | null;
     disposition?: string | null;
   },
+  fallbackNote?: ClinicalNote,
 ): Promise<ClinicalNote> {
-  const profile = await loadProfile();
+  const [profile, standalone] = await Promise.all([loadProfile(), loadStandaloneMode()]);
+  if ((standalone || fallbackNote?.sealScope === 'local') && fallbackNote) {
+    return amendLocalRecord(encounterId, {
+      ...fallbackNote,
+      unit: profile.unitCallSign,
+      clinician: profile.clinicianName,
+      reviewStatus: update.reviewStatus,
+      amendmentNote: update.amendmentNote ?? null,
+      transcript: update.transcript ?? fallbackNote.transcript,
+      title: update.title ?? fallbackNote.title,
+      entry: update.entry ?? fallbackNote.entry,
+      observations: update.observations ?? fallbackNote.observations,
+      vitals: update.vitals ?? fallbackNote.vitals,
+      alerts: update.alerts ?? fallbackNote.alerts,
+      historicalContext: update.historicalContext ?? fallbackNote.historicalContext,
+      patient: update.patient ?? fallbackNote.patient,
+      chiefComplaint: update.chiefComplaint ?? fallbackNote.chiefComplaint,
+      disposition: update.disposition ?? fallbackNote.disposition,
+    });
+  }
   const res = await fetchWithFailover(
     `/api/records/${encodeURIComponent(encounterId)}/amend`,
     async () => ({
@@ -407,6 +452,10 @@ export async function amendNote(
   return (await res.json()) as ClinicalNote;
 }
 
+export async function verifyLocalChain(): Promise<LedgerVerifyResult> {
+  return verifyLocalLedger();
+}
+
 export async function getHistory(options?: {
   limit?: number;
   offset?: number;
@@ -417,7 +466,20 @@ export async function getHistory(options?: {
   verification: LedgerVerifyResult | null;
   totalCount?: number;
 }> {
-  const localItems = await loadHistory();
+  const [localItems, standalone] = await Promise.all([loadHistory(), loadStandaloneMode()]);
+  if (standalone) {
+    const localVerify = await verifyLocalLedger();
+    return {
+      items: localItems.map(item =>
+        item.status === 'local' && !localVerify.valid
+          ? { ...item, status: 'unverified' as const }
+          : item,
+      ),
+      online: false,
+      verification: localVerify.block_count > 0 ? localVerify : null,
+      totalCount: localItems.length,
+    };
+  }
   const params = new URLSearchParams();
   if (options?.limit) {
     params.set('limit', String(options.limit));

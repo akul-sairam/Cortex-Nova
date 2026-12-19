@@ -12,7 +12,7 @@ import {
 } from 'react-native-safe-area-context';
 import type { BottomTabKey, HealthStatus, RootStackParamList } from './src/types';
 import { checkBackend } from './src/api';
-import { countPendingDrafts } from './src/storage';
+import { countPendingDrafts, loadStandaloneMode } from './src/storage';
 import TopStatusHeader from './src/components/TopStatusHeader';
 import BottomNavBar from './src/components/BottomNavBar';
 import RecordScreen from './src/screens/RecordScreen';
@@ -63,6 +63,7 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
     route.params?.initialTab ?? 'Record',
   );
   const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [standaloneMode, setStandaloneMode] = useState(true);
   const [checking, setChecking] = useState(true);
   const [pendingCount, setPendingCount] = useState(0);
   const [recordingSeconds, setRecordingSeconds] = useState<number | null>(null);
@@ -71,9 +72,17 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
   const refreshStatus = useCallback(async () => {
     setChecking(true);
     try {
-      const [h, pending] = await Promise.all([checkBackend(), countPendingDrafts()]);
-      setHealth(h);
+      const [standalone, pending] = await Promise.all([
+        loadStandaloneMode(),
+        countPendingDrafts(),
+      ]);
+      setStandaloneMode(standalone);
       setPendingCount(pending);
+      if (standalone) {
+        setHealth(null);
+      } else {
+        setHealth(await checkBackend());
+      }
     } finally {
       setChecking(false);
     }
@@ -110,6 +119,7 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
     <SafeAreaView style={styles.shell} edges={['top', 'bottom']}>
       <TopStatusHeader
         health={health}
+        standaloneMode={standaloneMode}
         checking={checking}
         pendingCount={pendingCount}
         recordingSeconds={recordingSeconds}

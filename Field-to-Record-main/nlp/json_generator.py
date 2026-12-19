@@ -289,7 +289,7 @@ def _extract_patient(text: str, ner_entities: list[Entity], alerts: list[str]) -
 
 def _extract_incident(text: str) -> dict[str, Any]:
     inc_match = re.search(r"\b(?:CAD|incident|dispatch|run)\s*(?:#|number|id|no\.?)?\s*[:=]?\s*([A-Z0-9-]{3,24})\b", text, re.IGNORECASE)
-    loc_match = re.search(r"\b(?:scene(?:\s+location)?|location)\s*[:=]\s*([^.;!?\n]+)", text, re.IGNORECASE)
+    loc_match = re.search(r"\b(?:scene(?:\s+location)?|location)\s*[:=]\s*([^,.;!?\n]+)", text, re.IGNORECASE)
     eta_match = re.search(r"\bETA\s*(?:is|of|:)?\s*(\d{1,3}\s*(?:min(?:ute)?s?|hrs?|hours?)|[01]?\d:[0-5]\d(?:\s*(?:AM|PM))?)\b", text, re.IGNORECASE)
     priority: str | None = None
     if re.search(r"\b(?:lights\s+and\s+sirens|code\s*3|priority\s*1|emergent\s+transport)\b", text, re.IGNORECASE):

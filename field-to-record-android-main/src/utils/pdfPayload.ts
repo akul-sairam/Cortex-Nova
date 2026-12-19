@@ -117,20 +117,25 @@ export function buildPdfJsonFromNote(
   const warningAlerts = (note.warnings || []).map(w => WARNING_LABELS[w] || w);
   const allAlerts = Array.from(new Set([...alerts, ...warningAlerts]));
   const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
+  const isLocalSeal = hasSeal && note.sealScope === 'local';
 
-  let statusTag = 'VERIFIED';
+  let statusTag = isLocalSeal ? 'LOCAL SEAL' : 'VERIFIED';
   let statusSeverity: 'NORMAL' | 'WARNING' | 'CRITICAL' = 'NORMAL';
-  let ledgerStatusText = 'VERIFIED (SQLite SHA-256 Chain)';
+  let ledgerStatusText = isLocalSeal
+    ? 'LOCALLY SEALED (On-Device SHA-256 Chain)'
+    : 'VERIFIED (SQLite SHA-256 Chain)';
   if (verificationValid === false) {
     statusSeverity = 'CRITICAL';
     statusTag = 'TAMPER DETECTED';
     ledgerStatusText = 'TAMPER DETECTED (Chain Mismatch)';
   } else if (criticalAlerts.length > 0) {
     statusSeverity = 'CRITICAL';
-    statusTag = hasSeal ? 'CRITICAL ALERT' : 'PROVISIONAL / ALERT';
+    statusTag = hasSeal ? (isLocalSeal ? 'LOCAL SEAL / ALERT' : 'CRITICAL ALERT') : 'PROVISIONAL / ALERT';
     ledgerStatusText =
       hasSeal && verificationValid !== null
-        ? 'VERIFIED (SQLite SHA-256 Chain)'
+        ? isLocalSeal
+          ? 'LOCALLY SEALED (On-Device SHA-256 Chain)'
+          : 'VERIFIED (SQLite SHA-256 Chain)'
         : hasSeal
         ? 'UNVERIFIED (Check Audit Chain)'
         : 'PROVISIONAL (Unsealed Offline Draft)';
@@ -218,6 +223,30 @@ export function buildPdfJsonFromNote(
   if (patient?.allergy_status) {
     metadataPairs.push({ key: 'Allergy Status', value: patient.allergy_status });
   }
+  if (patient?.dob) {
+    metadataPairs.push({ key: 'DOB', value: patient.dob });
+  }
+  if (patient?.pregnancy_status) {
+    metadataPairs.push({
+      key: 'Pregnancy Status',
+      value: patient.pregnancy_status === 'pregnant' ? 'Pregnant' : 'Not pregnant',
+    });
+  }
+  if (patient?.language) {
+    metadataPairs.push({ key: 'Language', value: patient.language });
+  }
+  if (note.incident?.incident_id) {
+    metadataPairs.push({ key: 'Incident / CAD ID', value: note.incident.incident_id });
+  }
+  if (note.incident?.location) {
+    metadataPairs.push({ key: 'Scene Location', value: note.incident.location });
+  }
+  if (note.incident?.eta) {
+    metadataPairs.push({ key: 'ETA', value: note.incident.eta });
+  }
+  if (note.incident?.transport_priority) {
+    metadataPairs.push({ key: 'Priority', value: note.incident.transport_priority });
+  }
   if (note.chiefComplaint) {
     metadataPairs.push({ key: 'Chief Complaint', value: note.chiefComplaint });
   }
@@ -241,6 +270,29 @@ export function buildPdfJsonFromNote(
     textSections.push({
       heading: 'Past History & Home Medications',
       body: note.historicalContext.map(h => `- ${h}`).join('\n'),
+      monospace: false,
+    });
+  }
+  if (note.handoverSummary) {
+    const s = note.handoverSummary.SAMPLE;
+    const m = note.handoverSummary.MIST;
+    const handoverLines = [
+      `SAMPLE`,
+      `  S (Symptoms): ${s.symptoms.join(', ') || 'None noted'}`,
+      `  A (Allergies): ${s.allergies.join(', ') || note.patient?.allergy_status || 'Unknown'}`,
+      `  M (Meds): ${s.medications.join(', ') || 'None'}`,
+      `  P (PMH): ${s.past_history.join(', ') || 'None'}`,
+      `  L (Last intake): ${s.last_oral_intake || 'Not stated'}`,
+      `  E (Events): ${s.events_leading_up || 'Not stated'}`,
+      `MIST`,
+      `  M (Mechanism): ${m.mechanism || 'Not stated'}`,
+      `  I (Injuries/Illness): ${m.injuries_or_illness.join(', ') || 'None noted'}`,
+      `  S (Signs/Vitals): ${m.signs_vitals.join(', ') || 'None recorded'}`,
+      `  T (Treatments): ${m.treatments.join(', ') || 'None'}`,
+    ];
+    textSections.push({
+      heading: 'EMS Handover Summary (SAMPLE / MIST)',
+      body: handoverLines.join('\n'),
       monospace: false,
     });
   }

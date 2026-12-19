@@ -144,17 +144,23 @@ The following items from the checklist could not be implemented or verified in t
 - **Physical-device Bluetooth SCO, foreground-service microphone recording & phone-call interruption testing**
 - **Full FHIR R4 / HL7 v2 / NEMSIS v3.5 compliance**, **SQLCipher / Android Keystore encrypted DB**, and **handwritten/cryptographic clinician signatures**
 
+### Completed Android Standalone Parity (Zero Laptop Required)
+- [x] **On-device SHA-256 hash-chain audit ledger** (`src/utils/sha256.ts`, `src/localLedger.ts`): canonical JSON array v2 hash chain persisted in `AsyncStorage`, append-only `#v2` local amendments, tamper detection of `title`/`transcript`/payload/links, honest `LOCAL SEAL` status (never faking server `VERIFIED`), and **Verify On-Device Chain** in `PROFILE`.
+- [x] **Full offline NLP parity** (`src/offlineExtraction.ts`): `patient.dob`/`pregnancy_status`/`language`, `incident` (`CAD`/`location`/`ETA`/`priority`), `allergiesStructured` + `allergyMedicationConflicts`, procedure details (`gauge`/`site`/`attempts`/`shock_energy_j`/`rosc`/`tourniquet_time`), and `handoverSummary` (`SAMPLE`/`MIST`).
+- [x] **On-device FHIR R4 Bundle export** (`src/utils/fhirExport.ts`): **EXPORT FHIR** button on `PdfScreen` right alongside PDF, JSON, and plain text.
+- [x] **Standalone-first UX**: defaults to `STANDALONE · ON-DEVICE` (zero network timeouts or offline errors; optional edge server sync toggle in `PROFILE`).
+
 ---
 
 ## Latest Verification Summary
 
 | Suite / Build | Result |
 | :--- | :--- |
-| `pytest speech-to-text-engine-main\tests Field-to-Record-main edge_server\tests -v` | **69 passed**, 1 warning (`6.59s`) |
+| `pytest speech-to-text-engine-main\tests Field-to-Record-main edge_server\tests -v` | **69 passed**, 1 warning (`6.59s`); re-ran `Field-to-Record-main` after `loc_match` sync: **49 passed** (`0.19s`) |
 | `tsc -p field-to-record-android-main\tsconfig.json --noEmit` | **Exit 0** |
 | `npm --prefix field-to-record-android-main run lint` | **Exit 0** (0 errors, 0 warnings) |
-| `npm --prefix field-to-record-android-main test -- --watchAll=false` | **3/3 suites, 17/17 tests passed** (`8.79s`) |
-| Gradle `:pdfexport:testDebugUnitTest :app:assembleDebug --offline -PreactNativeArchitectures=arm64-v8a` | **BUILD SUCCESSFUL** (`2m 26s`, `app-debug.apk`: **162.55 MB**) |
+| `npm --prefix field-to-record-android-main test -- --watchAll=false` | **4/4 suites, 20/20 tests passed** (`11.44s`) |
+| Gradle `:pdfexport:testDebugUnitTest :app:assembleDebug --offline -PreactNativeArchitectures=arm64-v8a` | **BUILD SUCCESSFUL** (`1m 17s`, `app-debug.apk`: **162.58 MB**) |
 | `TestMedAsrDecoder` JVM smoke test | **14/14 passed** (incl. 80 Hz HPF attenuation) |
 
 > **Note:** Existing gitignored `edge_server/data/ledger.db` files created under the legacy v1 hash format (9 blocks present locally) fail v2 verification (`title` + `transcript` are now hashed). Archive/move aside the old DB to initialize a fresh v2 chain.

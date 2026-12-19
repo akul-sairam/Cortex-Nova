@@ -12,6 +12,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { RootStackParamList } from '../types';
 import { PdfExport, type PdfExportOutput } from '../native/PdfExport';
+import { buildFhirR4Bundle } from '../utils/fhirExport';
 import { buildPdfJsonFromNote } from '../utils/pdfPayload';
 import Button from '../components/Button';
 import Card from '../components/Card';
@@ -32,6 +33,7 @@ export default function PdfScreen({ route }: Props) {
   const cacheRef = useRef<{ key: string; output: PdfExportOutput } | null>(null);
 
   const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
+  const isLocalSeal = hasSeal && note.sealScope === 'local';
   const isAndroid = Platform.OS === 'android';
   const watermark =
     verificationValid === false
@@ -40,6 +42,8 @@ export default function PdfScreen({ route }: Props) {
       ? 'DRAFT - UNSEALED'
       : verificationValid === null
       ? 'UNVERIFIED'
+      : isLocalSeal
+      ? 'LOCAL SEAL'
       : null;
 
   const payloadString = useMemo(
@@ -68,8 +72,11 @@ export default function PdfScreen({ route }: Props) {
     badgeLabel = 'UNVERIFIED';
     badgeTone = 'warning';
   } else if ((note.alerts?.length ?? 0) > 0) {
-    badgeLabel = 'ALERT';
+    badgeLabel = isLocalSeal ? 'LOCAL · ALERT' : 'ALERT';
     badgeTone = 'danger';
+  } else if (isLocalSeal) {
+    badgeLabel = 'LOCAL SEAL';
+    badgeTone = 'success';
   } else {
     badgeLabel = 'SEALED';
     badgeTone = 'success';
@@ -118,6 +125,15 @@ export default function PdfScreen({ route }: Props) {
         JSON.stringify(note, null, 2),
         `${prefix}.json`,
         'application/json',
+      );
+    });
+
+  const exportFhirShare = () =>
+    runAction('share', async () => {
+      await PdfExport.shareTextContent(
+        JSON.stringify(buildFhirR4Bundle(note), null, 2),
+        `${prefix}.fhir.json`,
+        'application/fhir+json',
       );
     });
 
@@ -243,6 +259,14 @@ export default function PdfScreen({ route }: Props) {
               accessibilityRole="button"
               accessibilityLabel="Export handover as JSON">
               <Text style={styles.optionChipText}>EXPORT JSON</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.optionChip}
+              disabled={busy || !isAndroid}
+              onPress={exportFhirShare}
+              accessibilityRole="button"
+              accessibilityLabel="Export handover as FHIR R4 Bundle">
+              <Text style={styles.optionChipText}>EXPORT FHIR</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.optionChip}

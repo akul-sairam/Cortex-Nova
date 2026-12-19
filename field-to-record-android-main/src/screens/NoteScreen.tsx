@@ -120,13 +120,14 @@ export default function NoteScreen({ navigation, route }: Props) {
         };
         setNote(enriched);
         const isOffline = !enriched.auditHash || enriched.auditHash === 'UNSEALED-OFFLINE';
+        const isLocalSeal = !isOffline && enriched.sealScope === 'local';
         setCurrentVerificationValid(isOffline ? null : true);
         try {
           await saveHistoryItem({
-            id: enriched.encounterId || draftId || `ENC-${Date.now()}`,
+            id: enriched.encounterId || draftId || `LOC-${Date.now()}`,
             title: summarize(enriched),
             time: enriched.timestamp || new Date().toISOString(),
-            status: isOffline ? 'pending' : 'verified',
+            status: isOffline ? 'pending' : isLocalSeal ? 'local' : 'verified',
             transcript: enriched.transcript || transcript,
             audioPath: enriched.audioPath,
             audioSha256: enriched.audioSha256,
@@ -242,20 +243,24 @@ export default function NoteScreen({ navigation, route }: Props) {
       const sealed = Boolean(target.auditHash?.trim()) && target.auditHash !== 'UNSEALED-OFFLINE';
       let updated: ClinicalNote;
       if (sealed && target.encounterId) {
-        updated = await amendNote(target.encounterId, {
-          reviewStatus,
-          amendmentNote: amendmentText.trim() || undefined,
-          transcript: target.transcript,
-          title: summarize(target),
-          entry: target.entry,
-          observations: target.observations,
-          vitals: target.vitals,
-          alerts: target.alerts,
-          historicalContext: target.historicalContext,
-          patient: target.patient,
-          chiefComplaint: target.chiefComplaint,
-          disposition: target.disposition,
-        });
+        updated = await amendNote(
+          target.encounterId,
+          {
+            reviewStatus,
+            amendmentNote: amendmentText.trim() || undefined,
+            transcript: target.transcript,
+            title: summarize(target),
+            entry: target.entry,
+            observations: target.observations,
+            vitals: target.vitals,
+            alerts: target.alerts,
+            historicalContext: target.historicalContext,
+            patient: target.patient,
+            chiefComplaint: target.chiefComplaint,
+            disposition: target.disposition,
+          },
+          target,
+        );
         setCurrentVerificationValid(true);
       } else {
         updated = {
@@ -269,10 +274,15 @@ export default function NoteScreen({ navigation, route }: Props) {
       setEditing(false);
       setDraftNote(null);
       await saveHistoryItem({
-        id: updated.encounterId || `DRAFT-${Date.now()}`,
+        id: updated.encounterId || `LOC-${Date.now()}`,
         title: summarize(updated),
         time: updated.timestamp || new Date().toISOString(),
-        status: updated.auditHash === 'UNSEALED-OFFLINE' ? 'pending' : 'verified',
+        status:
+          updated.auditHash === 'UNSEALED-OFFLINE'
+            ? 'pending'
+            : updated.sealScope === 'local'
+            ? 'local'
+            : 'verified',
         transcript: updated.transcript || transcript,
         audioPath: note?.audioPath ?? audioPath,
         audioSha256: note?.audioSha256 ?? audioSha256,
@@ -444,6 +454,50 @@ export default function NoteScreen({ navigation, route }: Props) {
             <View style={styles.identityRow}>
               <Text style={styles.identityLabel}>ALLERGIES</Text>
               <Text style={styles.identityValue}>{activeNote.patient.allergy_status}</Text>
+            </View>
+          ) : null}
+          {activeNote.patient?.dob ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>DOB</Text>
+              <Text style={styles.identityValue}>{activeNote.patient.dob}</Text>
+            </View>
+          ) : null}
+          {activeNote.patient?.pregnancy_status ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>PREGNANCY</Text>
+              <Text style={styles.identityValue}>
+                {activeNote.patient.pregnancy_status === 'pregnant' ? 'Pregnant' : 'Not pregnant'}
+              </Text>
+            </View>
+          ) : null}
+          {activeNote.patient?.language ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>LANGUAGE</Text>
+              <Text style={styles.identityValue}>{activeNote.patient.language}</Text>
+            </View>
+          ) : null}
+          {activeNote.incident?.incident_id ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>CAD / RUN</Text>
+              <Text style={styles.identityValue}>{activeNote.incident.incident_id}</Text>
+            </View>
+          ) : null}
+          {activeNote.incident?.location ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>LOCATION</Text>
+              <Text style={styles.identityValue}>{activeNote.incident.location}</Text>
+            </View>
+          ) : null}
+          {activeNote.incident?.eta ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>ETA</Text>
+              <Text style={styles.identityValue}>{activeNote.incident.eta}</Text>
+            </View>
+          ) : null}
+          {activeNote.incident?.transport_priority ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>PRIORITY</Text>
+              <Text style={styles.identityValue}>{activeNote.incident.transport_priority}</Text>
             </View>
           ) : null}
           {activeNote.chiefComplaint ? (
@@ -745,6 +799,34 @@ export default function NoteScreen({ navigation, route }: Props) {
           </Card>
         ) : null}
 
+        {activeNote.handoverSummary ? (
+          <Card>
+            <Text style={styles.sectionTitle}>HANDOVER SUMMARY (SAMPLE / MIST)</Text>
+            <Text style={styles.bodyLine}>
+              S: {activeNote.handoverSummary.SAMPLE.symptoms.join(', ') || 'None noted'}
+            </Text>
+            <Text style={styles.bodyLine}>
+              A: {activeNote.handoverSummary.SAMPLE.allergies.join(', ') || activeNote.patient?.allergy_status || 'Unknown'}
+            </Text>
+            <Text style={styles.bodyLine}>
+              M: {activeNote.handoverSummary.SAMPLE.medications.join(', ') || 'None'}
+            </Text>
+            <Text style={styles.bodyLine}>
+              P: {activeNote.handoverSummary.SAMPLE.past_history.join(', ') || 'None'}
+            </Text>
+            {activeNote.handoverSummary.SAMPLE.last_oral_intake ? (
+              <Text style={styles.bodyLine}>
+                L: {activeNote.handoverSummary.SAMPLE.last_oral_intake}
+              </Text>
+            ) : null}
+            {activeNote.handoverSummary.MIST.mechanism ? (
+              <Text style={styles.bodyLine}>
+                Mechanism: {activeNote.handoverSummary.MIST.mechanism}
+              </Text>
+            ) : null}
+          </Card>
+        ) : null}
+
         {activeNote.historicalContext && activeNote.historicalContext.length > 0 ? (
           <Card>
             <Text style={styles.sectionTitle}>HISTORY & HOME MEDICATIONS</Text>
@@ -794,7 +876,9 @@ export default function NoteScreen({ navigation, route }: Props) {
               isTampered
                 ? 'TAMPER DETECTED · CHAIN MISMATCH'
                 : isVerifiedSeal
-                ? 'AUDIT CHAIN VERIFIED · SHA-256'
+                ? note.sealScope === 'local'
+                  ? 'LOCAL SEAL VERIFIED · ON-DEVICE SHA-256'
+                  : 'AUDIT CHAIN VERIFIED · SHA-256'
                 : hasSeal
                 ? 'SEALED · VERIFICATION UNAVAILABLE'
                 : 'UNSEALED OFFLINE DRAFT'

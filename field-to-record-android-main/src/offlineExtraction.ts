@@ -1,8 +1,12 @@
 import type {
+  AllergyConflict,
+  HandoverSummary,
+  IncidentInfo,
   NoteEntry,
   ObservationEntry,
   PatientInfo,
   RecordMetadata,
+  StructuredAllergy,
   VitalEntry,
 } from './types';
 
@@ -308,14 +312,154 @@ const extractPatient = (text: string, alerts: string[]): PatientInfo => {
     ? 'NKDA'
     : 'UNKNOWN';
 
+  const dobMatch = text.match(/\b(?:DOB|date\s+of\s+birth)\s*[:=]?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b/i);
+  const langMatch = text.match(/\b(?:language\s*[:=]\s*|speaks\s+)([A-Za-z]{3,20})\b/i);
+  let pregnancyStatus: PatientInfo['pregnancy_status'] = null;
+  if (/\b(?:not\s+pregnant|negative\s+pregnancy|non[-\s]?pregnant)\b/i.test(text)) {
+    pregnancyStatus = 'not_pregnant';
+  } else if (/\b(?:pregnant|gravida|\bG\d+P\d+\b|\d+\s+weeks?\s+gestation)\b/i.test(text)) {
+    pregnancyStatus = 'pregnant';
+  }
+
   return {
     name,
     patient_id: patientId,
+    dob: dobMatch ? dobMatch[1] : null,
     age,
     age_unit: ageUnit,
     sex,
     weight,
+    pregnancy_status: pregnancyStatus,
+    language: langMatch ? langMatch[1] : null,
     allergy_status: allergyStatus,
+  };
+};
+
+const extractIncident = (text: string): IncidentInfo => {
+  const incMatch = text.match(/\b(?:CAD|incident|dispatch|run)\s*(?:#|number|id|no\.?)?\s*[:=]?\s*([A-Z0-9-]{3,24})\b/i);
+  const locMatch = text.match(/\b(?:scene(?:\s+location)?|location)\s*[:=]\s*([^,.;!?\n]+)/i);
+  const etaMatch = text.match(/\bETA\s*(?:is|of|:)?\s*(\d{1,3}\s*(?:min(?:ute)?s?|hrs?|hours?)|[01]?\d:[0-5]\d(?:\s*(?:AM|PM))?)\b/i);
+  let priority: IncidentInfo['transport_priority'] = null;
+  if (/\b(?:lights\s+and\s+sirens|code\s*3|priority\s*1|emergent\s+transport)\b/i.test(text)) {
+    priority = 'EMERGENT';
+  } else if (/\b(?:code\s*2|priority\s*[23]|non[-\s]?emergent|routine\s+transport)\b/i.test(text)) {
+    priority = 'NON_EMERGENT';
+  }
+  return {
+    incident_id: incMatch ? incMatch[1].trim() : null,
+    location: locMatch ? locMatch[1].trim().replace(/^[ ,]+|[ ,]+$/g, '') : null,
+    eta: etaMatch ? etaMatch[1].trim() : null,
+    transport_priority: priority,
+  };
+};
+
+const extractStructuredAllergies = (
+  alerts: string[],
+  entry: NoteEntry[],
+): { structured: StructuredAllergy[]; conflicts: AllergyConflict[] } => {
+  const structured: StructuredAllergy[] = [];
+  for (const alert of alerts) {
+    if (!alert.toLowerCase().startsWith('allergy:')) {
+      continue;
+    }
+    const raw = alert.slice(alert.indexOf(':') + 1).trim();
+    const rxMatch = raw.match(/\(([^)]+)\)|\b(?:causes?|reaction[:\s]+)\s*([^,;]+)/i);
+    const reaction = rxMatch ? (rxMatch[1] || rxMatch[2]).trim() : null;
+    const allergen = raw
+      .split(/\(|causes?|reaction/i)[0]
+      .trim()
+      .replace(/^[ ,]+|[ ,]+$/g, '');
+    const severity: StructuredAllergy['severity'] = /\b(?:anaphyla|severe|airway|angioedema)\b/i.test(raw)
+      ? 'SEVERE'
+      : /\b(?:hives|rash|urticaria|moderate)\b/i.test(raw)
+      ? 'MODERATE'
+      : 'UNKNOWN';
+    if (allergen) {
+      structured.push({ allergen, reaction, severity });
+    }
+  }
+  const conflicts: AllergyConflict[] = [];
+  for (const e of entry) {
+    if (e.resource !== 'MedicationAdministration') {
+      continue;
+    }
+    if (e.status === 'NOT_ADMINISTERED' || e.status === 'WITHHELD') {
+      continue;
+    }
+    const medName = e.drug.toLowerCase();
+    for (const alg of structured) {
+      const algName = alg.allergen.toLowerCase();
+      if (algName && (algName === medName || algName.includes(medName) || medName.includes(algName))) {
+        conflicts.push({ medication: e.drug, allergen: alg.allergen, severity: alg.severity });
+      }
+    }
+  }
+  return { structured, conflicts };
+};
+
+const extractProcedureDetailsText = (sentence: string): string | null => {
+  const parts: string[] = [];
+  const gauge = sentence.match(/\b(\d{2}\s*(?:G|gauge))\b/i);
+  if (gauge) {
+    parts.push(gauge[1].replace(/\s+/g, '').toUpperCase().replace('GAUGE', 'G'));
+  }
+  const site = sentence.match(/\b((?:left|right|bilateral)\s+(?:AC|antecubital|EJ|external\s+jugular|hand|forearm|wrist|tibia|humerus|chest|arm|leg))\b/i);
+  if (site) {
+    parts.push(site[1]);
+  }
+  const attempts = sentence.match(/\b(\d+)\s+attempts?\b/i);
+  if (attempts) {
+    parts.push(`${attempts[1]} attempt${attempts[1] === '1' ? '' : 's'}`);
+  }
+  const shock = sentence.match(/\b(\d{2,3})\s*(?:J|joules?)\b/i);
+  if (shock) {
+    parts.push(`${shock[1]} J`);
+  }
+  if (/\bROSC\b/i.test(sentence)) {
+    parts.push(/\bno\s+ROSC\b/i.test(sentence) ? 'No ROSC' : 'ROSC');
+  }
+  const tq = sentence.match(/\btourniquet\s+(?:time\s*[:=]?\s*|applied\s+(?:at\s+)?)([01]?\d:[0-5]\d(?:\s*(?:AM|PM))?|\d{4}\s*hrs?)\b/i);
+  if (tq) {
+    parts.push(`TQ time: ${tq[1]}`);
+  }
+  return parts.length > 0 ? parts.join(', ') : null;
+};
+
+const buildHandoverSummary = (
+  text: string,
+  entry: NoteEntry[],
+  observations: ObservationEntry[],
+  vitals: VitalEntry[],
+  alerts: string[],
+  historicalContext: string[],
+): HandoverSummary => {
+  const lpo = text.match(/\b(?:last\s+(?:oral\s+intake|meal|ate|drank)|LPO)\s*(?:is|was|at|:)?\s*([^.;!?\n]+)/i);
+  const eventsLead = text.match(/\b(?:events?\s+leading(?:\s+up)?|mechanism(?:\s+of\s+injury)?|MOI)\s*(?:is|was|:)?\s*([^.;!?\n]+)/i);
+  const meds = entry
+    .filter(e => e.resource === 'MedicationAdministration')
+    .map(e => (e.resource === 'MedicationAdministration' ? e.drug : ''));
+  const procs = entry
+    .filter(e => e.resource === 'Procedure')
+    .map(e => (e.resource === 'Procedure' ? e.name : ''));
+  const presentObs = observations.filter(o => o.status === 'PRESENT').map(o => o.observation);
+  const vitalStrs = vitals.map(v => `${v.label} ${v.value} ${v.unit}`.trim());
+  const mechanism = eventsLead ? eventsLead[1].trim().replace(/^[ ,]+|[ ,]+$/g, '') : null;
+
+  return {
+    SAMPLE: {
+      symptoms: presentObs,
+      allergies: alerts,
+      medications: meds,
+      past_history: historicalContext,
+      last_oral_intake: lpo ? lpo[1].trim().replace(/^[ ,]+|[ ,]+$/g, '') : null,
+      events_leading_up: mechanism,
+    },
+    MIST: {
+      mechanism,
+      injuries_or_illness: presentObs,
+      signs_vitals: vitalStrs,
+      treatments: [...meds, ...procs],
+    },
   };
 };
 
@@ -640,12 +784,16 @@ const procedureEvents = (
       if (time === 'Unspecified') {
         warnings.push('MISSING_EVENT_TIME');
       }
+      const detailParts = [
+        flowRate ? `Flow rate: ${flowRate} L/min` : null,
+        extractProcedureDetailsText(sentence),
+      ].filter(Boolean);
       entries.push({
         position: sentenceStart + proc.start,
         entry: {
           resource: 'Procedure',
           name: proc.name.charAt(0).toUpperCase() + proc.name.slice(1),
-          details: flowRate ? `Flow rate: ${flowRate} L/min` : null,
+          details: detailParts.length > 0 ? detailParts.join(' · ') : null,
           status,
           performedTime: time,
           confirmationTime: null,
@@ -756,9 +904,25 @@ export function extractOfflineNoteData(transcript: string) {
   const observations = extractObservations(transcript);
   const vitals = extractVitals(transcript);
   const alerts = extractAlerts(transcript);
+  const { structured: allergiesStructured, conflicts: allergyMedicationConflicts } =
+    extractStructuredAllergies(alerts, entry);
+  for (const conflict of allergyMedicationConflicts) {
+    alerts.push(
+      `CRITICAL: Possible allergy conflict — ${conflict.medication} vs ${conflict.allergen}`,
+    );
+  }
   const historicalContext = extractHistoricalContext(transcript);
   const patient = extractPatient(transcript, alerts);
+  const incident = extractIncident(transcript);
   const recordMetadata = extractRecordMetadata(transcript);
+  const handoverSummary = buildHandoverSummary(
+    transcript,
+    entry,
+    observations,
+    vitals,
+    alerts,
+    historicalContext,
+  );
   const ccMatch =
     transcript.match(/\b(?:chief\s+complaint|CC|presenting\s+with)\s*(?:is|:)?\s*([^,.;!?\n]+)/i) ||
     transcript.match(/\b(?:\d{1,3}\s*[-\s]?\s*(?:years?|yrs?|yo|y\/o|months?|days?)(?:\s*[-\s]?old)?\s+)?(?:male|female|man|woman|boy|girl)(?:,\s*[^,.;!?]+){0,3},?\s+with\s+([^,.;!?\n]+)/i);
@@ -781,8 +945,12 @@ export function extractOfflineNoteData(transcript: string) {
     observations,
     vitals,
     alerts,
+    allergiesStructured,
+    allergyMedicationConflicts,
     historicalContext,
     patient,
+    incident,
+    handoverSummary,
     chiefComplaint: ccMatch ? ccMatch[1].trim() : null,
     disposition: dispMatch ? dispMatch[1].trim() : null,
     recordMetadata,

@@ -5,6 +5,7 @@ import type { HealthStatus } from '../types';
 
 type Props = {
   health: HealthStatus | null;
+  standaloneMode?: boolean;
   checking: boolean;
   pendingCount: number;
   recordingSeconds?: number | null;
@@ -19,6 +20,7 @@ function formatClock(d: Date): string {
 
 export default function TopStatusHeader({
   health,
+  standaloneMode = true,
   checking,
   pendingCount,
   recordingSeconds,
@@ -34,7 +36,17 @@ export default function TopStatusHeader({
   let badgeBg = colors.dangerBg;
   let badgeFg = colors.danger;
 
-  if (checking && health === null) {
+  if (standaloneMode) {
+    if (pendingCount > 0) {
+      syncLabel = `STANDALONE · ${pendingCount} DRAFT`;
+      badgeBg = colors.warningBg;
+      badgeFg = colors.warning;
+    } else {
+      syncLabel = 'STANDALONE · ON-DEVICE';
+      badgeBg = colors.successBg;
+      badgeFg = colors.success;
+    }
+  } else if (checking && health === null) {
     syncLabel = 'CHECKING...';
     badgeBg = colors.warningBg;
     badgeFg = colors.warning;
