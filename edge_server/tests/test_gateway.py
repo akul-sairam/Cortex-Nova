@@ -408,6 +408,13 @@ def test_record_fetch_amendment_pagination_and_api_key_auth(tmp_path: Path, monk
         assert len(hist.json()["items"]) == 1
         assert client.get("/api/ledger/verify", headers=headers).json()["valid"] is True
         assert client.get("/api/records/ENC-LIFE-1", headers=headers).status_code == 200
+        fhir = client.get("/api/records/ENC-LIFE-1/fhir", headers=headers)
+        assert fhir.status_code == 200
+        bundle = fhir.json()
+        assert bundle["resourceType"] == "Bundle"
+        assert bundle["type"] == "collection"
+        rtypes = {e["resource"]["resourceType"] for e in bundle["entry"]}
+        assert {"Patient", "Encounter", "MedicationAdministration", "Procedure", "Observation"}.issubset(rtypes)
         assert client.get("/api/records/NOPE", headers=headers).status_code == 404
         assert client.get("/api/history?limit=-1", headers=headers).status_code == 422
 

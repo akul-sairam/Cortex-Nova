@@ -35,6 +35,7 @@
       "properties": {
         "name": { "type": ["string", "null"] },
         "patient_id": { "type": ["string", "null"] },
+        "dob": { "type": ["string", "null"] },
         "age": { "type": ["integer", "null"], "minimum": 0, "maximum": 125 },
         "age_unit": { "enum": ["years", "months", "weeks", "days", null] },
         "sex": { "type": ["string", "null"] },
@@ -46,9 +47,23 @@
           },
           "required": ["value", "unit"]
         },
+        "pregnancy_status": { "enum": ["pregnant", "not_pregnant", null] },
+        "language": { "type": ["string", "null"] },
         "allergy_status": { "enum": ["NKDA", "REPORTED", "UNKNOWN"] }
       }
     },
+    "incident": {
+      "type": "object",
+      "properties": {
+        "incident_id": { "type": ["string", "null"] },
+        "location": { "type": ["string", "null"] },
+        "eta": { "type": ["string", "null"] },
+        "transport_priority": { "enum": ["EMERGENT", "NON_EMERGENT", null] }
+      }
+    },
+    "allergies_structured": { "type": "array", "items": { "type": "object" } },
+    "allergy_medication_conflicts": { "type": "array", "items": { "type": "object" } },
+    "handover_summary": { "type": "object" },
     "chief_complaint": { "type": ["string", "null"] },
     "disposition": { "type": ["string", "null"] },
     "source_text": { "type": "string" },

@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TouchableOpacity,
   View,
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -24,17 +25,36 @@ export default function PdfScreen({ route }: Props) {
   const { note, transcript, verificationValid } = route.params;
   const insets = useSafeAreaInsets();
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
+  const [pageSize, setPageSize] = useState<'LETTER' | 'A4'>('LETTER');
+  const [includeTranscript, setIncludeTranscript] = useState(true);
   const [lastOutput, setLastOutput] = useState<PdfExportOutput | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const cacheRef = useRef<{ payload: string; output: PdfExportOutput } | null>(null);
+  const cacheRef = useRef<{ key: string; output: PdfExportOutput } | null>(null);
 
-  const payloadString = useMemo(
-    () => JSON.stringify(buildPdfJsonFromNote(note, transcript, verificationValid)),
-    [note, transcript, verificationValid],
-  );
-  const prefix = note.encounterId || `Handover_${Date.now()}`;
   const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
   const isAndroid = Platform.OS === 'android';
+  const watermark =
+    verificationValid === false
+      ? 'TAMPER DETECTED'
+      : !hasSeal
+      ? 'DRAFT - UNSEALED'
+      : verificationValid === null
+      ? 'UNVERIFIED'
+      : null;
+
+  const payloadString = useMemo(
+    () =>
+      JSON.stringify(
+        buildPdfJsonFromNote(
+          note,
+          includeTranscript ? transcript : undefined,
+          verificationValid,
+        ),
+      ),
+    [includeTranscript, note, transcript, verificationValid],
+  );
+  const cacheKey = `${pageSize}|${watermark ?? ''}|${payloadString}`;
+  const prefix = note.encounterId || `Handover_${Date.now()}`;
 
   let badgeLabel = 'DRAFT';
   let badgeTone: 'success' | 'warning' | 'danger' = 'warning';
@@ -56,11 +76,11 @@ export default function PdfScreen({ route }: Props) {
   }
 
   const getOrCreateCachePdf = async (): Promise<PdfExportOutput> => {
-    if (cacheRef.current && cacheRef.current.payload === payloadString) {
+    if (cacheRef.current && cacheRef.current.key === cacheKey) {
       return cacheRef.current.output;
     }
-    const out = await PdfExport.exportToCache(payloadString, prefix);
-    cacheRef.current = { payload: payloadString, output: out };
+    const out = await PdfExport.exportToCache(payloadString, prefix, { pageSize, watermark });
+    cacheRef.current = { key: cacheKey, output: out };
     setLastOutput(out);
     return out;
   };
@@ -79,12 +99,47 @@ export default function PdfScreen({ route }: Props) {
 
   const saveToDownloads = () =>
     runAction('save', async () => {
-      const out = await PdfExport.exportToDownloads(payloadString, prefix);
+      const out = await PdfExport.exportToDownloads(payloadString, prefix, { pageSize, watermark });
       setLastOutput(out);
+      const isLegacyAndroid =
+        Platform.OS === 'android' && typeof Platform.Version === 'number' && Platform.Version < 29;
+      const destLabel = isLegacyAndroid
+        ? 'the app Downloads folder (Android 9 or lower)'
+        : 'Downloads';
       Alert.alert(
         'PDF Saved',
-        `Saved ${out.fileName} (${out.pageCount} page${out.pageCount === 1 ? '' : 's'}) to Downloads.`,
+        `Saved ${out.fileName} (${out.pageCount} page${out.pageCount === 1 ? '' : 's'}) to ${destLabel}.`,
       );
+    });
+
+  const exportJsonShare = () =>
+    runAction('share', async () => {
+      await PdfExport.shareTextContent(
+        JSON.stringify(note, null, 2),
+        `${prefix}.json`,
+        'application/json',
+      );
+    });
+
+  const exportTextShare = () =>
+    runAction('share', async () => {
+      const lines = [
+        `HANDOVER: ${note.title || 'Clinical Handover Record'}`,
+        `Encounter: ${note.encounterId || 'Not assigned'}`,
+        `Unit: ${note.unit || ''} | Clinician: ${note.clinician || ''}`,
+        `Status: ${badgeLabel}`,
+        '',
+        'EVENTS:',
+        ...note.entry.map(e =>
+          e.resource === 'MedicationAdministration'
+            ? `- MED: ${e.drug} ${e.dosage.value ?? ''} ${e.dosage.unit} ${e.dosage.route} (${e.status || 'UNKNOWN'}) @ ${e.effectiveTime}`
+            : `- PROC: ${e.name} (${e.status || 'NEEDS_REVIEW'}) @ ${e.performedTime}`,
+        ),
+      ];
+      if (includeTranscript && (transcript || note.transcript)) {
+        lines.push('', 'TRANSCRIPT:', transcript || note.transcript || '');
+      }
+      await PdfExport.shareTextContent(lines.join('\n'), `${prefix}.txt`, 'text/plain');
     });
 
   const openViewer = () =>
@@ -150,6 +205,53 @@ export default function PdfScreen({ route }: Props) {
               <Text style={styles.metricValue}>{note.alerts?.length ?? 0}</Text>
               <Text style={styles.metricLabel}>ALERTS</Text>
             </View>
+          </View>
+          <View style={styles.optionRow}>
+            <TouchableOpacity
+              style={[styles.optionChip, pageSize === 'LETTER' && styles.optionChipActive]}
+              onPress={() => setPageSize('LETTER')}
+              accessibilityRole="button"
+              accessibilityLabel="Use Letter page size">
+              <Text style={[styles.optionChipText, pageSize === 'LETTER' && styles.optionChipTextActive]}>
+                LETTER
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.optionChip, pageSize === 'A4' && styles.optionChipActive]}
+              onPress={() => setPageSize('A4')}
+              accessibilityRole="button"
+              accessibilityLabel="Use A4 page size">
+              <Text style={[styles.optionChipText, pageSize === 'A4' && styles.optionChipTextActive]}>
+                A4
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.optionChip, includeTranscript && styles.optionChipActive]}
+              onPress={() => setIncludeTranscript(v => !v)}
+              accessibilityRole="button"
+              accessibilityLabel="Toggle include transcript in export">
+              <Text style={[styles.optionChipText, includeTranscript && styles.optionChipTextActive]}>
+                {includeTranscript ? 'TRANSCRIPT: ON' : 'TRANSCRIPT: OFF'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.optionRow}>
+            <TouchableOpacity
+              style={styles.optionChip}
+              disabled={busy || !isAndroid}
+              onPress={exportJsonShare}
+              accessibilityRole="button"
+              accessibilityLabel="Export handover as JSON">
+              <Text style={styles.optionChipText}>EXPORT JSON</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.optionChip}
+              disabled={busy || !isAndroid}
+              onPress={exportTextShare}
+              accessibilityRole="button"
+              accessibilityLabel="Export handover as plain text">
+              <Text style={styles.optionChipText}>EXPORT TXT</Text>
+            </TouchableOpacity>
           </View>
           <Button
             title={busyAction === 'preview' ? 'PREPARING PREVIEW…' : 'OPEN PDF PREVIEW'}
@@ -240,6 +342,11 @@ const styles = StyleSheet.create({
   metricValue: { color: colors.text, fontSize: font.title, fontWeight: '900', fontVariant: ['tabular-nums'] },
   metricLabel: { color: colors.textMuted, fontSize: 10, fontWeight: '800', marginTop: spacing.xs, letterSpacing: 0.3 },
   previewNote: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.sm, textAlign: 'center' },
+  optionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm },
+  optionChip: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
+  optionChipActive: { borderColor: colors.primary, backgroundColor: colors.primary },
+  optionChipText: { color: colors.textMuted, fontSize: 11, fontWeight: '800' },
+  optionChipTextActive: { color: '#FFFFFF' },
   uriText: { fontSize: 12, fontFamily: 'monospace', color: colors.textMuted, marginTop: spacing.sm },
   errorCard: { borderColor: colors.danger },
   errorText: { fontSize: font.body, color: colors.danger, marginTop: spacing.sm, lineHeight: 23 },

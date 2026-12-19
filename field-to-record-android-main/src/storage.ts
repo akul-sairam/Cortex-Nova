@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { PdfExport } from './native/PdfExport';
 import type { ClinicalNote, ClinicianProfile, HistoryItem } from './types';
 
 const INDEX_KEY = 'notes-index-v3';
@@ -31,6 +32,8 @@ function toIndexEntry(item: HistoryItem): HistoryItem {
     time: item.time,
     status: item.status,
     transcript: item.transcript,
+    audioPath: item.audioPath,
+    audioSha256: item.audioSha256,
     hasNote: Boolean(item.note || item.hasNote),
   };
 }
@@ -169,15 +172,22 @@ export async function replaceLocalDraftWithSynced(
 
 export async function deleteHistoryItem(id: string): Promise<void> {
   const list = await loadHistory();
+  const target = list.find(item => item.id === id);
   const next = list.filter(item => item.id !== id);
   await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(next));
   await AsyncStorage.removeItem(`${NOTE_PREFIX}${id}`);
+  if (target?.audioPath) {
+    await PdfExport.deleteLocalFile(target.audioPath).catch(() => {});
+  }
 }
 
 export async function clearAllLocalRecords(): Promise<void> {
   const list = await loadHistory();
   for (const item of list) {
     await AsyncStorage.removeItem(`${NOTE_PREFIX}${item.id}`);
+    if (item.audioPath) {
+      await PdfExport.deleteLocalFile(item.audioPath).catch(() => {});
+    }
   }
   await AsyncStorage.removeItem(INDEX_KEY);
   await AsyncStorage.removeItem(LEGACY_HISTORY_KEY);

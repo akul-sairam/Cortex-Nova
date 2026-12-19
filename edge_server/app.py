@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
+import logging
 import os
 import sys
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -34,12 +38,20 @@ from stt_engine.audio import decode_audio_bytes_to_mono_float32  # noqa: E402
 from stt_engine.config import EngineConfig  # noqa: E402
 from stt_engine.pipeline import STTPipeline, TranscriptionEvent  # noqa: E402
 
+from edge_server.fhir_mapper import build_fhir_r4_bundle  # noqa: E402
 from edge_server.ledger import AuditLedger  # noqa: E402
 from edge_server.pdf_mapper import (  # noqa: E402
     build_clinical_note_entries,
     build_pdf_document,
     summarize_entries,
 )
+
+logger = logging.getLogger("edge_server")
+if not logger.handlers:
+    logging.basicConfig(
+        level=os.getenv("EDGE_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
 
 MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_TRANSCRIPT_CHARS = 100_000
@@ -55,6 +67,12 @@ class ExtractRequest(BaseModel):
     )
     unit: str = Field(default="Medic 1", description="Responding ambulance/unit call sign")
     clinician: str = Field(default="Field Paramedic", description="Authoring clinician")
+    source_audio_sha256: str | None = Field(
+        default=None,
+        max_length=64,
+        validation_alias=AliasChoices("source_audio_sha256", "audioSha256"),
+        description="Optional SHA-256 hex digest of the source audio recording",
+    )
 
 
 class AmendRequest(BaseModel):
@@ -119,8 +137,14 @@ def create_app(
         else (env_ner == "1" if env_ner is not None else _is_ner_model_cached())
     )
     api_key = os.getenv("EDGE_API_KEY", "").strip()
+    hmac_key = os.getenv("EDGE_LEDGER_HMAC_KEY", "").strip()
     cors_env = os.getenv("EDGE_CORS_ORIGINS", "http://localhost,http://127.0.0.1")
     allowed_origins = [o.strip() for o in cors_env.split(",") if o.strip()]
+
+    def _sign_block_hash(block_hash: str) -> str | None:
+        if not hmac_key:
+            return None
+        return hmac.new(hmac_key.encode("utf-8"), block_hash.encode("utf-8"), hashlib.sha256).hexdigest()
 
     # Single shared lock prevents concurrent REST /api/transcribe and WS /ws/transcribe
     # from resetting shared VAD state or leaking transcripts across sessions.
@@ -177,25 +201,37 @@ def create_app(
 
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):
+        incoming_id = (request.headers.get("X-Request-ID") or "").strip()
+        request_id = incoming_id[:64] if incoming_id else uuid.uuid4().hex[:12]
+        started = time.perf_counter()
         response = await call_next(request)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
         response.headers.setdefault("Cache-Control", "no-store")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers["X-Request-ID"] = request_id
+        # Log metadata only — never log transcript/body/PHI.
+        logger.info("req=%s method=%s path=%s status=%d ms=%.1f", request_id, request.method, request.url.path, response.status_code, elapsed_ms)
         return response
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
         stt = state["stt"]
+        nlp_ready = callable(process_transcript)
         block_count = await asyncio.to_thread(ledger.count_blocks)
+        degraded = (load_stt and stt is None) or not nlp_ready
         return {
-            "status": "ok",
+            "status": "degraded" if degraded else "ok",
+            "version": app.version,
             "offline": os.environ.get("HF_HUB_OFFLINE") == "1",
             "asr_model": asr_model_name,
+            "beam_size": beam_size,
             "stt_ready": stt is not None,
             "stt_error": state["stt_error"],
-            "nlp_ready": callable(process_transcript),
+            "nlp_ready": nlp_ready,
             "ner_enabled": resolved_use_ner,
             "auth_required": bool(api_key),
+            "hmac_enabled": bool(hmac_key),
             "ledger_blocks": block_count,
         }
 
@@ -301,6 +337,12 @@ def create_app(
             "disposition": raw.get("disposition"),
             "recordMetadata": raw.get("record_metadata"),
             "processingMetadata": raw.get("processing_metadata"),
+            "auditMetadata": {
+                "asr_model": asr_model_name,
+                "beam_size": beam_size,
+                "ner_enabled": resolved_use_ner,
+                "source_audio_sha256": (req.source_audio_sha256 or "").strip().lower() or None,
+            },
             "entry": entries,
             "observations": observations,
             "vitals": raw.get("vitals") or [],
@@ -344,6 +386,7 @@ def create_app(
             **sealed_payload,
             "timestamp": block["timestamp"],
             "auditHash": block["block_hash"],
+            "auditHmac": _sign_block_hash(block["block_hash"]),
             "payloadHash": block["payload_hash"],
             "previousHash": block["previous_hash"],
             "pdfDocument": pdf_document,
@@ -383,6 +426,13 @@ def create_app(
             "note": note_obj,
             "verification": rec["verification"],
         }
+
+    @app.get("/api/records/{encounter_id}/fhir", dependencies=[Depends(_verify_auth)])
+    async def get_record_fhir(encounter_id: str) -> dict[str, Any]:
+        rec = await asyncio.to_thread(ledger.get_record, encounter_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Encounter '{encounter_id}' not found")
+        return build_fhir_r4_bundle(rec)
 
     @app.post("/api/records/{encounter_id}/amend", dependencies=[Depends(_verify_auth)])
     async def amend_record(encounter_id: str, req: AmendRequest) -> dict[str, Any]:

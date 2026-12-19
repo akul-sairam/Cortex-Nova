@@ -45,9 +45,15 @@ export default function TranscriptScreen({ navigation, route }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [playPaused, setPlayPaused] = useState(false);
+  const [playPosMs, setPlayPosMs] = useState(0);
+  const [playDurMs, setPlayDurMs] = useState(0);
+  const [playSpeed, setPlaySpeed] = useState<1 | 1.25 | 1.5>(1);
+  const [progress, setProgress] = useState<{ chunkIndex: number; totalChunks: number; fraction: number } | null>(null);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
   const mountedRef = useRef(true);
   const transcribingRef = useRef(false);
+  const persistedAudioRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -91,8 +97,15 @@ export default function TranscriptScreen({ navigation, route }: Props) {
     setDismissedIds([]);
     if (Platform.OS === 'android') {
       const runMedAsr = () => {
+        setProgress(null);
+        const progressSub = PdfExport.addMedAsrProgressListener(evt => {
+          if (mountedRef.current) {
+            setProgress(evt);
+          }
+        });
         const transcription = PdfExport.transcribeMedicalAudio(audioPath);
         if (!transcription) {
+          progressSub?.remove();
           if (mountedRef.current) {
             setError('The on-device MedASR engine is unavailable in this app build.');
             setLoading(false);
@@ -115,8 +128,10 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             setError(e?.message ?? 'On-device MedASR transcription failed.');
           })
           .finally(() => {
+            progressSub?.remove();
             transcribingRef.current = false;
             if (mountedRef.current) {
+              setProgress(null);
               setLoading(false);
             }
           });
@@ -185,21 +200,23 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       Sound.stopPlayer().catch(() => {});
       Sound.removePlayBackListener();
       Sound.removePlaybackEndListener();
-      // Only delete temp WAV once native inference isn't reading it.
-      if (!transcribingRef.current) {
+      // Delete temp cache WAV unless persisted into filesDir/audio/ or still transcribing.
+      if (!transcribingRef.current && !persistedAudioRef.current) {
         PdfExport.deleteLocalFile(audioPath).catch(() => {});
       }
     };
   }, [audioPath]);
 
   const stopPlaybackIfNeeded = async () => {
-    if (!playing) {
+    if (!playing && !playPaused) {
       return;
     }
     await Sound.stopPlayer().catch(() => {});
     Sound.removePlayBackListener();
     Sound.removePlaybackEndListener();
     setPlaying(false);
+    setPlayPaused(false);
+    setPlayPosMs(0);
   };
 
   const confirmDiscard = useCallback(() => {
@@ -228,21 +245,83 @@ export default function TranscriptScreen({ navigation, route }: Props) {
     return () => sub.remove();
   }, [confirmDiscard]);
 
+  const formatMs = (ms: number): string => {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(totalSec / 60).toString().padStart(2, '0');
+    const s = (totalSec % 60).toString().padStart(2, '0');
+    return `${m}:${s}`;
+  };
+
   const togglePlay = async () => {
     try {
-      if (playing) {
-        await Sound.stopPlayer();
-        Sound.removePlayBackListener();
-        Sound.removePlaybackEndListener();
-        setPlaying(false);
+      if (playing && !playPaused) {
+        await Sound.pausePlayer();
+        setPlayPaused(true);
         return;
       }
-      Sound.addPlaybackEndListener(() => setPlaying(false));
+      if (playing && playPaused) {
+        await Sound.resumePlayer();
+        setPlayPaused(false);
+        return;
+      }
+      Sound.setSubscriptionDuration(0.2);
+      Sound.addPlayBackListener(e => {
+        setPlayPosMs(e.currentPosition);
+        setPlayDurMs(e.duration);
+      });
+      Sound.addPlaybackEndListener(() => {
+        setPlaying(false);
+        setPlayPaused(false);
+        setPlayPosMs(0);
+        Sound.removePlayBackListener();
+      });
       await Sound.startPlayer(audioPath);
+      if (playSpeed !== 1) {
+        await Sound.setPlaybackSpeed(playSpeed).catch(() => {});
+      }
       setPlaying(true);
+      setPlayPaused(false);
     } catch (e) {
       Alert.alert('Playback failed', String(e));
     }
+  };
+
+  const cyclePlaybackSpeed = async () => {
+    const next: 1 | 1.25 | 1.5 = playSpeed === 1 ? 1.25 : playSpeed === 1.25 ? 1.5 : 1;
+    setPlaySpeed(next);
+    if (playing) {
+      await Sound.setPlaybackSpeed(next).catch(() => {});
+    }
+  };
+
+  const seekRelative = async (deltaMs: number) => {
+    if (!playing || playDurMs <= 0) {
+      return;
+    }
+    const target = Math.max(0, Math.min(playDurMs, playPosMs + deltaMs));
+    await Sound.seekToPlayer(target).catch(() => {});
+    setPlayPosMs(target);
+  };
+
+  const persistAudioIfAvailable = async (recordId: string) => {
+    if (Platform.OS !== 'android') {
+      return undefined;
+    }
+    try {
+      const res = await PdfExport.persistAudioFile(audioPath, recordId);
+      if (res) {
+        persistedAudioRef.current = true;
+        PdfExport.deleteLocalFile(audioPath).catch(() => {});
+        return res;
+      }
+    } catch {
+      // Non-fatal: transcript can still be saved even if audio archiving fails.
+    }
+    return undefined;
+  };
+
+  const handleCancelTranscription = () => {
+    PdfExport.cancelMedicalTranscription().catch(() => {});
   };
 
   const saveDraftOffline = async () => {
@@ -252,14 +331,18 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       return;
     }
     try {
+      const draftId = `DRAFT-${Date.now()}`;
+      const persisted = await persistAudioIfAvailable(draftId);
       await saveHistoryItem({
-        id: `DRAFT-${Date.now()}`,
+        id: draftId,
         title: cleaned.length > 64 ? `${cleaned.slice(0, 61)}...` : cleaned,
         time: new Date().toISOString(),
         status: 'pending',
         transcript: cleaned,
+        audioPath: persisted?.audioPath,
+        audioSha256: persisted?.audioSha256,
       });
-      Alert.alert('Draft saved', 'Saved locally for offline sync later.');
+      Alert.alert('Draft saved', 'Saved locally with audio replay for offline sync later.');
       navigation.popToTop();
     } catch (e) {
       Alert.alert('Could not save draft', String(e));
@@ -322,13 +405,34 @@ export default function TranscriptScreen({ navigation, route }: Props) {
         ) : (
           <Card>
             {loading ? (
-              <View style={styles.loadingRow}>
-                <ActivityIndicator color={colors.primary} size="small" />
-                <Text style={styles.body}>
-                  {Platform.OS === 'android'
-                    ? 'Transcribing recording with offline MedASR…'
-                    : 'Transcribing recording…'}
-                </Text>
+              <View style={styles.loadingBlock}>
+                <View style={styles.loadingRow}>
+                  <ActivityIndicator color={colors.primary} size="small" />
+                  <Text style={styles.body}>
+                    {Platform.OS === 'android'
+                      ? progress
+                        ? `Transcribing chunk ${progress.chunkIndex}/${progress.totalChunks}…`
+                        : 'Transcribing recording with offline MedASR…'
+                      : 'Transcribing recording…'}
+                  </Text>
+                </View>
+                {progress ? (
+                  <View style={styles.progressTrack}>
+                    <View
+                      style={[
+                        styles.progressFill,
+                        { width: `${Math.max(4, Math.min(100, progress.fraction * 100))}%` },
+                      ]}
+                    />
+                  </View>
+                ) : null}
+                {Platform.OS === 'android' ? (
+                  <Button
+                    title="CANCEL TRANSCRIPTION"
+                    variant="outline"
+                    onPress={handleCancelTranscription}
+                  />
+                ) : null}
               </View>
             ) : (
               <TextInput
@@ -414,10 +518,31 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: spacing.md + insets.bottom }]}>
+        {playing ? (
+          <View style={styles.playbackBar}>
+            <Text style={styles.playbackTime}>
+              {formatMs(playPosMs)} / {formatMs(playDurMs)}
+            </Text>
+            <View style={styles.playbackControls}>
+              <TouchableOpacity style={styles.miniChip} onPress={() => seekRelative(-5000)} accessibilityRole="button" accessibilityLabel="Seek back 5 seconds">
+                <Text style={styles.miniChipText}>-5s</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.miniChip} onPress={() => seekRelative(5000)} accessibilityRole="button" accessibilityLabel="Seek forward 5 seconds">
+                <Text style={styles.miniChipText}>+5s</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.miniChip} onPress={cyclePlaybackSpeed} accessibilityRole="button" accessibilityLabel="Change playback speed">
+                <Text style={styles.miniChipText}>{playSpeed}x</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.miniChip} onPress={stopPlaybackIfNeeded} accessibilityRole="button" accessibilityLabel="Stop playback">
+                <Text style={styles.miniChipText}>STOP</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
         <View style={styles.footerRow}>
           <View style={styles.halfButton}>
             <Button
-              title={playing ? 'STOP PLAYBACK' : 'PLAY AUDIO'}
+              title={playing ? (playPaused ? 'RESUME' : 'PAUSE') : 'PLAY AUDIO'}
               variant="secondary"
               onPress={togglePlay}
               disabled={loading}
@@ -437,7 +562,14 @@ export default function TranscriptScreen({ navigation, route }: Props) {
                 title="EXTRACT HANDOVER"
                 onPress={async () => {
                   await stopPlaybackIfNeeded();
-                  navigation.navigate('Note', { transcript: text.trim() });
+                  const recId = `REC-${Date.now()}`;
+                  const persisted = await persistAudioIfAvailable(recId);
+                  navigation.navigate('Note', {
+                    transcript: text.trim(),
+                    draftId: recId,
+                    audioPath: persisted?.audioPath,
+                    audioSha256: persisted?.audioSha256,
+                  });
                 }}
                 disabled={loading}
               />
@@ -461,7 +593,15 @@ const styles = StyleSheet.create({
   body: { fontSize: font.body, color: colors.text, lineHeight: 24, marginTop: spacing.sm },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm },
   sectionTitle: { fontSize: font.title, fontWeight: '900', color: colors.text },
-  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 72 },
+  loadingBlock: { gap: spacing.sm },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 56 },
+  progressTrack: { height: 6, backgroundColor: colors.background, borderRadius: radius.round, overflow: 'hidden' },
+  progressFill: { height: '100%', backgroundColor: colors.primary },
+  playbackBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs },
+  playbackTime: { fontSize: font.small, color: colors.textMuted, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  playbackControls: { flexDirection: 'row', gap: spacing.xs },
+  miniChip: { paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border },
+  miniChipText: { color: colors.text, fontSize: font.small, fontWeight: '800' },
   input: {
     minHeight: 168,
     fontSize: font.body,

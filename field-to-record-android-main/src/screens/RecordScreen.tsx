@@ -74,11 +74,14 @@ export default function RecordScreen({
   onPendingUpdated,
 }: Props) {
   const [recording, setRecording] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [typedText, setTypedText] = useState('');
   const [liveStatus, setLiveStatus] = useState('');
   const [audioLevel, setAudioLevel] = useState(0);
+  const [audioDb, setAudioDb] = useState<number | null>(null);
+  const [clipping, setClipping] = useState(false);
   const recordingRef = useRef(false);
   const nativeRecordingRef = useRef(false);
   const liveSubscriptionRef = useRef<{ remove: () => void } | null>(null);
@@ -115,12 +118,12 @@ export default function RecordScreen({
   }, [recording, seconds, onRecordingTimerChange]);
 
   useEffect(() => {
-    if (!recording) {
+    if (!recording || paused) {
       return;
     }
     const id = setInterval(() => setSeconds(s => s + 1), 1000);
     return () => clearInterval(id);
-  }, [recording]);
+  }, [paused, recording]);
 
   useEffect(() => {
     if (!recording || Platform.OS !== 'android') {
@@ -177,12 +180,21 @@ export default function RecordScreen({
             PdfExport.stopLiveAudioCapture()?.catch(() => {});
             nativeRecordingRef.current = false;
             setRecording(false);
+            setPaused(false);
             setSeconds(0);
             setAudioLevel(0);
+            setAudioDb(null);
+            setClipping(false);
             liveSubscriptionRef.current?.remove();
             liveSubscriptionRef.current = null;
           } else if (event.level !== undefined) {
             setAudioLevel(event.level);
+            if (event.db !== undefined) {
+              setAudioDb(event.db);
+            }
+            if (event.clipping !== undefined) {
+              setClipping(event.clipping);
+            }
           }
         });
         if (!audioSubscription) {
@@ -209,6 +221,9 @@ export default function RecordScreen({
         await startFallbackRecording();
       }
       setSeconds(0);
+      setPaused(false);
+      setAudioDb(null);
+      setClipping(false);
       setRecording(true);
     } catch (e) {
       Sound.removeRecordBackListener();
@@ -234,8 +249,11 @@ export default function RecordScreen({
       nativeRecordingRef.current = false;
       Sound.removeRecordBackListener();
       setRecording(false);
+      setPaused(false);
       setSeconds(0);
       setAudioLevel(0);
+      setAudioDb(null);
+      setClipping(false);
       clearLiveSession();
       onAudioRecorded(path);
     } catch (e) {
@@ -243,6 +261,7 @@ export default function RecordScreen({
       clearLiveSession();
       Sound.removeRecordBackListener();
       setRecording(false);
+      setPaused(false);
       Alert.alert('Could not stop recording', String(e));
     } finally {
       setBusy(false);
@@ -273,17 +292,49 @@ export default function RecordScreen({
       clearLiveSession();
       await PdfExport.deleteLocalFile(path);
       setRecording(false);
+      setPaused(false);
       setSeconds(0);
       setAudioLevel(0);
+      setAudioDb(null);
+      setClipping(false);
       setLiveStatus('Recording canceled. Ready for the next dictation.');
     } catch (e) {
       nativeRecordingRef.current = false;
       clearLiveSession();
       Sound.removeRecordBackListener();
       setRecording(false);
+      setPaused(false);
       Alert.alert('Could not cancel recording', String(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const togglePause = async () => {
+    if (!recording || busy) {
+      return;
+    }
+    try {
+      if (paused) {
+        if (nativeRecordingRef.current) {
+          await PdfExport.resumeLiveAudioCapture();
+        } else {
+          await Sound.resumeRecorder();
+        }
+        setPaused(false);
+        setLiveStatus('Recording resumed. MedASR will transcribe after you stop.');
+      } else {
+        if (nativeRecordingRef.current) {
+          await PdfExport.pauseLiveAudioCapture();
+        } else {
+          await Sound.pauseRecorder();
+        }
+        setPaused(true);
+        setAudioLevel(0);
+        setLiveStatus('Recording paused. Tap Resume to continue.');
+      }
+    } catch (e) {
+      Alert.alert('Pause/Resume failed', String(e));
     }
   };
 
@@ -365,8 +416,13 @@ export default function RecordScreen({
           </TouchableOpacity>
 
           <View style={styles.timerRow}>
-            <Text style={styles.timerLabel}>{recording ? 'RECORDING' : 'READY'}</Text>
-            <Text style={[styles.timer, recording && styles.timerActive]}>{formatTime(seconds)}</Text>
+            <Text style={styles.timerLabel}>
+              {recording ? (paused ? 'PAUSED' : clipping ? 'CLIPPING!' : 'RECORDING') : 'READY'}
+            </Text>
+            <Text style={[styles.timer, recording && !paused && styles.timerActive]}>
+              {formatTime(seconds)}
+              {recording && audioDb !== null ? ` · ${Math.round(audioDb)} dB` : ''}
+            </Text>
           </View>
           {recording ? (
             <View
@@ -374,16 +430,34 @@ export default function RecordScreen({
               accessibilityLabel={`Audio level ${Math.round(audioLevel * 100)} percent`}
               accessibilityRole="progressbar"
               accessibilityValue={{ min: 0, max: 100, now: Math.round(audioLevel * 100) }}>
-              <View style={[styles.meterFill, { width: `${Math.max(3, audioLevel * 100)}%` }]} />
+              <View
+                style={[
+                  styles.meterFill,
+                  clipping ? styles.meterFillClip : undefined,
+                  { width: `${Math.max(3, Math.min(100, audioLevel * 100))}%` },
+                ]}
+              />
             </View>
           ) : null}
           {recording ? (
-            <Button
-              title="CANCEL RECORDING"
-              variant="outline"
-              onPress={confirmCancel}
-              disabled={busy}
-            />
+            <View style={styles.recordingActions}>
+              <View style={styles.recordingActionBtn}>
+                <Button
+                  title={paused ? 'RESUME' : 'PAUSE'}
+                  variant="secondary"
+                  onPress={togglePause}
+                  disabled={busy}
+                />
+              </View>
+              <View style={styles.recordingActionBtn}>
+                <Button
+                  title="CANCEL"
+                  variant="outline"
+                  onPress={confirmCancel}
+                  disabled={busy}
+                />
+              </View>
+            </View>
           ) : null}
           {liveStatus ? (
             <Text style={styles.liveStatus} accessibilityLiveRegion="polite">
@@ -477,6 +551,9 @@ const styles = StyleSheet.create({
   timerActive: { color: colors.danger },
   meterTrack: { height: 8, backgroundColor: colors.background, borderRadius: radius.round, overflow: 'hidden', marginBottom: spacing.md },
   meterFill: { height: '100%', backgroundColor: colors.success, borderRadius: radius.round },
+  meterFillClip: { backgroundColor: colors.danger },
+  recordingActions: { flexDirection: 'row', gap: spacing.sm },
+  recordingActionBtn: { flex: 1 },
   liveStatus: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.sm, lineHeight: 19 },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.md },
   sectionTitle: { color: colors.text, fontSize: font.title, fontWeight: '900' },

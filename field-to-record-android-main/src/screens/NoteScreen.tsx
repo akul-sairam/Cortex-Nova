@@ -19,6 +19,7 @@ import type {
   PatientInfo,
   RootStackParamList,
 } from '../types';
+import Sound from 'react-native-nitro-sound';
 import { amendNote, extractNote } from '../api';
 import { replaceLocalDraftWithSynced, saveHistoryItem } from '../storage';
 import { WARNING_LABELS } from '../utils/pdfPayload';
@@ -81,9 +82,10 @@ const formatPatientSummary = (patient?: PatientInfo | null): string | null => {
 };
 
 export default function NoteScreen({ navigation, route }: Props) {
-  const { transcript, savedNote, draftId, verificationValid } = route.params;
+  const { transcript, savedNote, draftId, audioPath, audioSha256, verificationValid } = route.params;
   const insets = useSafeAreaInsets();
   const [note, setNote] = useState<ClinicalNote | null>(savedNote ?? null);
+  const [playingAudio, setPlayingAudio] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showTranscript, setShowTranscript] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -111,17 +113,24 @@ export default function NoteScreen({ navigation, route }: Props) {
     setError(null);
     extractNote(transcript, draftId)
       .then(async n => {
-        setNote(n);
-        const isOffline = !n.auditHash || n.auditHash === 'UNSEALED-OFFLINE';
+        const enriched: ClinicalNote = {
+          ...n,
+          audioPath: n.audioPath ?? audioPath,
+          audioSha256: n.audioSha256 ?? audioSha256,
+        };
+        setNote(enriched);
+        const isOffline = !enriched.auditHash || enriched.auditHash === 'UNSEALED-OFFLINE';
         setCurrentVerificationValid(isOffline ? null : true);
         try {
           await saveHistoryItem({
-            id: n.encounterId || draftId || `ENC-${Date.now()}`,
-            title: summarize(n),
-            time: n.timestamp || new Date().toISOString(),
+            id: enriched.encounterId || draftId || `ENC-${Date.now()}`,
+            title: summarize(enriched),
+            time: enriched.timestamp || new Date().toISOString(),
             status: isOffline ? 'pending' : 'verified',
-            transcript: n.transcript || transcript,
-            note: n,
+            transcript: enriched.transcript || transcript,
+            audioPath: enriched.audioPath,
+            audioSha256: enriched.audioSha256,
+            note: enriched,
           });
         } catch (storageErr) {
           Alert.alert('Local cache warning', String(storageErr));
@@ -131,7 +140,14 @@ export default function NoteScreen({ navigation, route }: Props) {
         startedExtractionRef.current = false;
         setError(e?.message ?? 'Could not reach the backend.');
       });
-  }, [draftId, savedNote, transcript, verificationValid]);
+  }, [audioPath, audioSha256, draftId, savedNote, transcript, verificationValid]);
+
+  useEffect(() => {
+    return () => {
+      Sound.stopPlayer().catch(() => {});
+      Sound.removePlaybackEndListener();
+    };
+  }, []);
 
   useEffect(() => {
     load(false);
@@ -174,7 +190,13 @@ export default function NoteScreen({ navigation, route }: Props) {
         time: sealed.timestamp || new Date().toISOString(),
         status: 'verified',
         transcript: targetTranscript,
-        note: sealed,
+        audioPath: note?.audioPath ?? audioPath,
+        audioSha256: note?.audioSha256 ?? audioSha256,
+        note: {
+          ...sealed,
+          audioPath: note?.audioPath ?? audioPath,
+          audioSha256: note?.audioSha256 ?? audioSha256,
+        },
       });
       Alert.alert('Sealed', `Record sealed to ledger as ${sealed.encounterId}.`);
     } catch (e) {
@@ -252,7 +274,13 @@ export default function NoteScreen({ navigation, route }: Props) {
         time: updated.timestamp || new Date().toISOString(),
         status: updated.auditHash === 'UNSEALED-OFFLINE' ? 'pending' : 'verified',
         transcript: updated.transcript || transcript,
-        note: updated,
+        audioPath: note?.audioPath ?? audioPath,
+        audioSha256: note?.audioSha256 ?? audioSha256,
+        note: {
+          ...updated,
+          audioPath: note?.audioPath ?? audioPath,
+          audioSha256: note?.audioSha256 ?? audioSha256,
+        },
       });
       Alert.alert(
         reviewStatus === 'APPROVED' ? 'Signed off' : 'Amendment saved',
@@ -293,6 +321,27 @@ export default function NoteScreen({ navigation, route }: Props) {
   }
 
   const activeNote = editing && draftNote ? draftNote : note;
+  const replayPath = activeNote.audioPath ?? audioPath;
+  const replaySha = activeNote.audioSha256 ?? audioSha256;
+  const toggleReplay = async () => {
+    if (!replayPath) {
+      return;
+    }
+    try {
+      if (playingAudio) {
+        await Sound.stopPlayer();
+        Sound.removePlaybackEndListener();
+        setPlayingAudio(false);
+        return;
+      }
+      Sound.addPlaybackEndListener(() => setPlayingAudio(false));
+      await Sound.startPlayer(replayPath);
+      setPlayingAudio(true);
+    } catch (e) {
+      setPlayingAudio(false);
+      Alert.alert('Playback unavailable', String(e));
+    }
+  };
   const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
   const isTampered = currentVerificationValid === false;
   const isVerifiedSeal = hasSeal && currentVerificationValid === true;
@@ -325,6 +374,18 @@ export default function NoteScreen({ navigation, route }: Props) {
             </TouchableOpacity>
           ) : null}
         </View>
+        {replayPath ? (
+          <Card>
+            <Button
+              title={playingAudio ? 'STOP AUDIO REPLAY' : 'PLAY SAVED AUDIO'}
+              variant="secondary"
+              onPress={toggleReplay}
+            />
+            {replaySha ? (
+              <Text style={styles.identityLabel}>AUDIO SHA-256: {replaySha.slice(0, 16)}…</Text>
+            ) : null}
+          </Card>
+        ) : null}
 
         <Card style={styles.identityCard}>
           <View style={styles.identityRow}>

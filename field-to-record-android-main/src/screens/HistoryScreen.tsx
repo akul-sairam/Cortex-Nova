@@ -263,8 +263,14 @@ export default function HistoryScreen({
           time: extracted.timestamp || new Date().toISOString(),
           status: 'verified',
           transcript: item.transcript,
+          audioPath: item.audioPath,
+          audioSha256: item.audioSha256,
           hasNote: true,
-          note: extracted,
+          note: {
+            ...extracted,
+            audioPath: extracted.audioPath ?? item.audioPath,
+            audioSha256: extracted.audioSha256 ?? item.audioSha256,
+          },
         };
         await replaceLocalDraftWithSynced(item.id, syncedItem);
         onRecordsChanged();

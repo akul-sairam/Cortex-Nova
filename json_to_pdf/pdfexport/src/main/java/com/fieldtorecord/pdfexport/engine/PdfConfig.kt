@@ -15,4 +15,6 @@ data class PdfConfig(
     val borderColor: Int = 0xFFD1D5DB.toInt(),
     val warningColor: Int = 0xFF92400E.toInt(),
     val criticalColor: Int = 0xFF991B1B.toInt(),
+    val watermark: String? = null,
+    val zebraStriping: Boolean = true,
 )

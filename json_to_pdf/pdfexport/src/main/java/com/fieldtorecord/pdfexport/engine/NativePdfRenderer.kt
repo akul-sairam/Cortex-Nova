@@ -121,6 +121,7 @@ object NativePdfRenderer {
                 val page = document.startPage(info)
                 opened = page
                 val canvas = page.canvas
+                drawWatermark(canvas, config)
                 drawRunningHeader(canvas, blocks, config, headerDocumentId, headerStatus, paints)
                 ops.forEach { op -> op.draw(canvas, op.y) }
                 drawRunningFooter(
@@ -275,7 +276,17 @@ object NativePdfRenderer {
                 }
             }
             builder.emit(measuredRow.height) { canvas, top ->
-                drawMeasuredRow(canvas, measuredRow, top, width, gap, config, columnWidths, paints)
+                drawMeasuredRow(
+                    canvas,
+                    measuredRow,
+                    top,
+                    width,
+                    gap,
+                    config,
+                    columnWidths,
+                    paints,
+                    isShaded = config.zebraStriping && index % 2 == 1,
+                )
             }
         }
         builder.advance(10f)
@@ -376,6 +387,26 @@ object NativePdfRenderer {
                 canvas.restore()
             }
         }
+    }
+
+    private fun drawWatermark(canvas: Canvas, config: PdfConfig) {
+        val text = config.watermark?.trim() ?: return
+        if (text.isEmpty()) return
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x1A6B7280
+            textSize = 54f
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.save()
+        canvas.rotate(-35f, config.pageSize.pointsWidth / 2f, config.pageSize.pointsHeight / 2f)
+        canvas.drawText(
+            text.take(28).uppercase(),
+            config.pageSize.pointsWidth / 2f,
+            config.pageSize.pointsHeight / 2f,
+            paint,
+        )
+        canvas.restore()
     }
 
     private fun drawRunningHeader(
@@ -485,7 +516,21 @@ object NativePdfRenderer {
         config: PdfConfig,
         columnWidths: List<Float>,
         paints: RenderPaintCache,
+        isShaded: Boolean = false,
     ) {
+        if (isShaded) {
+            val bgPaint = Paint().apply {
+                color = 0xFFF3F4F6.toInt()
+                style = Paint.Style.FILL
+            }
+            canvas.drawRect(
+                config.marginPt,
+                y,
+                config.marginPt + width,
+                y + measuredRow.height - 2f,
+                bgPaint,
+            )
+        }
         var x = config.marginPt
         measuredRow.layouts.forEachIndexed { index, layout ->
             val columnWidth = columnWidths.getOrElse(index) { columnWidths.lastOrNull() ?: width }

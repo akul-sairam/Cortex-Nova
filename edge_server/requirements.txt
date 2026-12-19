@@ -8,7 +8,5 @@ onnxruntime>=1.18,<2.0
 faster-whisper>=1.1.0,<2.0
 sounddevice>=0.4.6,<1.0
 huggingface-hub>=0.24,<2.0
-torch>=2.2,<3.0
-transformers>=4.40,<5.0
-safetensors>=0.4,<1.0
 pytest>=8,<10
+# Optional backend biomedical NER extras live in edge_server/requirements-ner.txt

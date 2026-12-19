@@ -80,6 +80,8 @@ export type ClinicalNote = {
   auditHash: string;
   payloadHash?: string;
   previousHash?: string;
+  audioPath?: string;
+  audioSha256?: string;
   entry: NoteEntry[];
   observations?: ObservationEntry[];
   vitals?: VitalEntry[];
@@ -95,6 +97,8 @@ export type HistoryItem = {
   time: string;
   status: 'sample' | 'verified' | 'unverified' | 'pending';
   transcript?: string;
+  audioPath?: string;
+  audioSha256?: string;
   hasNote?: boolean;
   note?: ClinicalNote;
 };
@@ -135,6 +139,8 @@ export type RootStackParamList = {
     transcript: string;
     savedNote?: ClinicalNote;
     draftId?: string;
+    audioPath?: string;
+    audioSha256?: string;
     verificationValid?: boolean | null;
   };
   Pdf: {

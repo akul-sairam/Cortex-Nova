@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -11,8 +12,10 @@ import {
   View,
 } from 'react-native';
 import { checkBackend, extractNote, getBaseUrl, setBaseUrl, verifyAuditLedger } from '../api';
+import { PdfExport, type LocalStorageStats } from '../native/PdfExport';
 import {
   clearAllLocalRecords,
+  exportLocalBackupJson,
   loadApiKey,
   loadHistory,
   loadProfile,
@@ -50,6 +53,11 @@ export default function ProfileScreen({
   const [verifying, setVerifying] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [ledgerCheck, setLedgerCheck] = useState<LedgerVerifyResult | null>(null);
+  const [storageStats, setStorageStats] = useState<LocalStorageStats | null>(null);
+  const [licenseModalVisible, setLicenseModalVisible] = useState(false);
+  const [licenseFiles, setLicenseFiles] = useState<string[]>([]);
+  const [activeLicenseTitle, setActiveLicenseTitle] = useState('');
+  const [activeLicenseText, setActiveLicenseText] = useState('');
 
   useEffect(() => {
     if (initialHealth && !backendHealth && !connectionError) {
@@ -58,16 +66,52 @@ export default function ProfileScreen({
   }, [backendHealth, connectionError, initialHealth]);
 
   const loadSettings = useCallback(async () => {
-    const [profile, savedUrl, savedKey] = await Promise.all([
+    const [profile, savedUrl, savedKey, stats] = await Promise.all([
       loadProfile(),
       getBaseUrl(),
       loadApiKey(),
+      PdfExport.getLocalStorageStats().catch(() => null),
     ]);
     setClinicianName(profile.clinicianName);
     setUnitCallSign(profile.unitCallSign);
     setBackendUrl(savedUrl);
     setApiKey(savedKey);
+    setStorageStats(stats);
   }, []);
+
+  const handleOpenLicenses = async () => {
+    try {
+      const files = await PdfExport.listBundledLicenses();
+      if (files.length === 0) {
+        Alert.alert('Licenses', 'No bundled license files found on this platform.');
+        return;
+      }
+      setLicenseFiles(files);
+      setActiveLicenseTitle(files[0]);
+      setActiveLicenseText(await PdfExport.getBundledLicenseText(files[0]));
+      setLicenseModalVisible(true);
+    } catch (e) {
+      Alert.alert('Could not load licenses', String(e));
+    }
+  };
+
+  const handleSelectLicense = async (name: string) => {
+    try {
+      setActiveLicenseTitle(name);
+      setActiveLicenseText(await PdfExport.getBundledLicenseText(name));
+    } catch (e) {
+      setActiveLicenseText(`Failed to load ${name}: ${String(e)}`);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    try {
+      const json = await exportLocalBackupJson();
+      await PdfExport.shareTextContent(json, 'FieldToRecord_Backup.json', 'application/json');
+    } catch (e) {
+      Alert.alert('Backup export failed', String(e));
+    }
+  };
 
   useEffect(() => {
     loadSettings().catch(e => Alert.alert('Could not load settings', String(e)));
@@ -404,6 +448,23 @@ export default function ProfileScreen({
           <Text style={styles.bodyText}>
             Educational/demo app — verify every transcript, dose, route, and time before clinical handover.
           </Text>
+          {storageStats ? (
+            <Text style={styles.bodyText}>
+              Storage · MedASR {(storageStats.modelBytes / 1048576).toFixed(1)} MB · Audio {(storageStats.audioBytes / 1048576).toFixed(2)} MB · Cache {(storageStats.cacheBytes / 1048576).toFixed(2)} MB
+            </Text>
+          ) : null}
+          <View style={styles.gap} />
+          <Button
+            title="VIEW BUNDLED LICENSES"
+            variant="secondary"
+            onPress={handleOpenLicenses}
+          />
+          <View style={styles.gap} />
+          <Button
+            title="EXPORT LOCAL BACKUP JSON"
+            variant="outline"
+            onPress={handleExportBackup}
+          />
           <View style={styles.gap} />
           <Button
             title="RESET MEDASR TERMS PROMPT"
@@ -418,6 +479,31 @@ export default function ProfileScreen({
           />
         </Card>
       </ScrollView>
+      <Modal
+        visible={licenseModalVisible}
+        animationType="slide"
+        onRequestClose={() => setLicenseModalVisible(false)}>
+        <View style={styles.modalContainer}>
+          <Text style={styles.sectionTitle}>BUNDLED LICENSES</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.licenseTabs}>
+            {licenseFiles.map(name => (
+              <TouchableOpacity
+                key={name}
+                style={[styles.licenseTab, activeLicenseTitle === name && styles.licenseTabActive]}
+                onPress={() => handleSelectLicense(name)}
+                accessibilityRole="button">
+                <Text style={[styles.licenseTabText, activeLicenseTitle === name && styles.licenseTabTextActive]}>
+                  {name}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+          <ScrollView style={styles.licenseScroll}>
+            <Text selectable style={styles.licenseBody}>{activeLicenseText}</Text>
+          </ScrollView>
+          <Button title="CLOSE" onPress={() => setLicenseModalVisible(false)} />
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -459,4 +545,12 @@ const styles = StyleSheet.create({
   auditCard: { borderColor: colors.border },
   gap: { height: spacing.sm },
   syncButton: { marginTop: spacing.sm },
+  modalContainer: { flex: 1, backgroundColor: colors.background, padding: spacing.md, gap: spacing.sm },
+  licenseTabs: { flexGrow: 0, maxHeight: 44 },
+  licenseTab: { paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, marginRight: spacing.xs, backgroundColor: colors.surfaceRaised },
+  licenseTabActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  licenseTabText: { color: colors.textMuted, fontSize: 11, fontWeight: '800' },
+  licenseTabTextActive: { color: '#FFFFFF' },
+  licenseScroll: { flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, padding: spacing.sm, backgroundColor: colors.surface },
+  licenseBody: { color: colors.text, fontSize: 12, fontFamily: 'monospace', lineHeight: 18 },
 });

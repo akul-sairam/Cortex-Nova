@@ -159,3 +159,28 @@ def test_output_matches_clinical_event_schema():
         else:
             assert ev["status"] in med_enum
     assert res["processing_status"] in schema["properties"]["processing_status"]["enum"]
+
+
+def test_incident_allergy_conflict_procedure_details_and_handover_summary():
+    text = (
+        "CAD #INC-902, scene location: 42 Oak St, ETA 8 min, code 3. "
+        "Patient DOB 1981-04-12, speaks Spanish, not pregnant. "
+        "Allergy to morphine (hives). Administered morphine 4 mg IV. "
+        "Established IV access 18G left AC, 1 attempt. Defibrillation 200 J, ROSC achieved. "
+        "Last oral intake 08:00 AM. Events leading up: witnessed collapse."
+    )
+    res = process_transcript(text, use_ner=False)
+    assert res["patient"]["dob"] == "1981-04-12"
+    assert res["patient"]["language"] == "Spanish"
+    assert res["patient"]["pregnancy_status"] == "not_pregnant"
+    assert res["incident"]["incident_id"] == "INC-902"
+    assert res["incident"]["eta"] == "8 min"
+    assert res["incident"]["transport_priority"] == "EMERGENT"
+    assert any(a["allergen"].lower() == "morphine" and a["reaction"] == "hives" for a in res["allergies_structured"])
+    assert any(c["medication"] == "morphine" for c in res["allergy_medication_conflicts"])
+    assert any("allergy conflict" in a.lower() for a in res["alerts"])
+    proc_details = [e["procedure"].get("details") for e in res["events"] if e["event_type"] == "procedure" and e["procedure"].get("details")]
+    assert any(d.get("gauge") == "18G" and "left AC" in d.get("site", "") for d in proc_details)
+    assert any(d.get("shock_energy_j") == 200 and d.get("rosc") is True for d in proc_details)
+    assert res["handover_summary"]["SAMPLE"]["last_oral_intake"] == "08:00 AM"
+    assert "witnessed collapse" in (res["handover_summary"]["MIST"]["mechanism"] or "")

@@ -265,14 +265,130 @@ def _extract_patient(text: str, ner_entities: list[Entity], alerts: list[str]) -
     else:
         allergy_status = "UNKNOWN"
 
+    dob_match = re.search(r"\b(?:DOB|date\s+of\s+birth)\s*[:=]?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b", text, re.IGNORECASE)
+    lang_match = re.search(r"\b(?:language\s*[:=]\s*|speaks\s+)([A-Za-z]{3,20})\b", text, re.IGNORECASE)
+    pregnancy_status: str | None = None
+    if re.search(r"\b(?:not\s+pregnant|negative\s+pregnancy|non[-\s]?pregnant)\b", text, re.IGNORECASE):
+        pregnancy_status = "not_pregnant"
+    elif re.search(r"\b(?:pregnant|gravida|\bG\d+P\d+\b|\d+\s+weeks?\s+gestation)\b", text, re.IGNORECASE):
+        pregnancy_status = "pregnant"
+
     return {
         "name": name,
         "patient_id": patient_id,
+        "dob": dob_match.group(1) if dob_match else None,
         "age": age,
         "age_unit": age_unit,
         "sex": sex,
         "weight": weight,
+        "pregnancy_status": pregnancy_status,
+        "language": lang_match.group(1) if lang_match else None,
         "allergy_status": allergy_status,
+    }
+
+
+def _extract_incident(text: str) -> dict[str, Any]:
+    inc_match = re.search(r"\b(?:CAD|incident|dispatch|run)\s*(?:#|number|id|no\.?)?\s*[:=]?\s*([A-Z0-9-]{3,24})\b", text, re.IGNORECASE)
+    loc_match = re.search(r"\b(?:scene(?:\s+location)?|location)\s*[:=]\s*([^.;!?\n]+)", text, re.IGNORECASE)
+    eta_match = re.search(r"\bETA\s*(?:is|of|:)?\s*(\d{1,3}\s*(?:min(?:ute)?s?|hrs?|hours?)|[01]?\d:[0-5]\d(?:\s*(?:AM|PM))?)\b", text, re.IGNORECASE)
+    priority: str | None = None
+    if re.search(r"\b(?:lights\s+and\s+sirens|code\s*3|priority\s*1|emergent\s+transport)\b", text, re.IGNORECASE):
+        priority = "EMERGENT"
+    elif re.search(r"\b(?:code\s*2|priority\s*[23]|non[-\s]?emergent|routine\s+transport)\b", text, re.IGNORECASE):
+        priority = "NON_EMERGENT"
+    return {
+        "incident_id": inc_match.group(1).strip() if inc_match else None,
+        "location": loc_match.group(1).strip(" ,") if loc_match else None,
+        "eta": eta_match.group(1).strip() if eta_match else None,
+        "transport_priority": priority,
+    }
+
+
+def _extract_structured_allergies(alerts: list[str], events: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    structured: list[dict[str, Any]] = []
+    for alert in alerts:
+        if not alert.lower().startswith("allergy:"):
+            continue
+        raw = alert.split(":", 1)[1].strip()
+        reaction_match = re.search(r"\(([^)]+)\)|\b(?:causes?|reaction[:\s]+)\s*([^,;]+)", raw, re.IGNORECASE)
+        reaction = (reaction_match.group(1) or reaction_match.group(2)).strip() if reaction_match else None
+        allergen = re.split(r"\(|\b(?:causes?|reaction)\b", raw, maxsplit=1, flags=re.IGNORECASE)[0].strip(" ,")
+        severity = "SEVERE" if re.search(r"\b(?:anaphyla|severe|airway|angioedema)\b", raw, re.IGNORECASE) else ("MODERATE" if re.search(r"\b(?:hives|rash|urticaria|moderate)\b", raw, re.IGNORECASE) else "UNKNOWN")
+        if allergen:
+            structured.append({"allergen": allergen, "reaction": reaction, "severity": severity})
+
+    conflicts: list[dict[str, Any]] = []
+    for evt in events:
+        if evt.get("event_type") != "medication_administration":
+            continue
+        if evt.get("status") in {"NOT_ADMINISTERED", "WITHHELD"}:
+            continue
+        med_name = str(evt.get("medication", {}).get("name") or "").lower()
+        if not med_name:
+            continue
+        for item in structured:
+            alg = item["allergen"].lower()
+            if alg and (alg == med_name or alg in med_name or med_name in alg):
+                conflicts.append({
+                    "medication": med_name,
+                    "allergen": item["allergen"],
+                    "severity": item["severity"],
+                    "event_id": evt.get("event_id"),
+                })
+    return structured, conflicts
+
+
+def _extract_procedure_details(segment_text: str) -> dict[str, Any] | None:
+    details: dict[str, Any] = {}
+    gauge = re.search(r"\b(\d{2}\s*(?:G|gauge))\b", segment_text, re.IGNORECASE)
+    if gauge:
+        details["gauge"] = re.sub(r"\s+", "", gauge.group(1)).upper().replace("GAUGE", "G")
+    site = re.search(r"\b((?:left|right|bilateral)\s+(?:AC|antecubital|EJ|external\s+jugular|hand|forearm|wrist|tibia|humerus|chest|arm|leg))\b", segment_text, re.IGNORECASE)
+    if site:
+        details["site"] = site.group(1)
+    attempts = re.search(r"\b(\d+)\s+attempts?\b", segment_text, re.IGNORECASE)
+    if attempts:
+        details["attempts"] = int(attempts.group(1))
+    shock = re.search(r"\b(\d{2,3})\s*(?:J|joules?)\b", segment_text, re.IGNORECASE)
+    if shock:
+        details["shock_energy_j"] = int(shock.group(1))
+    if re.search(r"\bROSC\b", segment_text, re.IGNORECASE):
+        details["rosc"] = not bool(re.search(r"\bno\s+ROSC\b", segment_text, re.IGNORECASE))
+    tq_time = re.search(r"\btourniquet\s+(?:time\s*[:=]?\s*|applied\s+(?:at\s+)?)([01]?\d:[0-5]\d(?:\s*(?:AM|PM))?|\d{4}\s*hrs?)\b", segment_text, re.IGNORECASE)
+    if tq_time:
+        details["tourniquet_time"] = tq_time.group(1)
+    return details or None
+
+
+def _build_handover_summary(
+    text: str,
+    events: list[dict[str, Any]],
+    observations: list[dict[str, Any]],
+    vitals: list[dict[str, Any]],
+    alerts: list[str],
+    historical_context: list[str],
+) -> dict[str, Any]:
+    lpo = re.search(r"\b(?:last\s+(?:oral\s+intake|meal|ate|drank)|LPO)\s*(?:is|was|at|:)?\s*([^.;!?\n]+)", text, re.IGNORECASE)
+    events_lead = re.search(r"\b(?:events?\s+leading(?:\s+up)?|mechanism(?:\s+of\s+injury)?|MOI)\s*(?:is|was|:)?\s*([^.;!?\n]+)", text, re.IGNORECASE)
+    meds = [e["medication"]["name"] for e in events if e.get("event_type") == "medication_administration"]
+    procs = [e["procedure"]["name"] for e in events if e.get("event_type") == "procedure"]
+    present_obs = [o["observation"] for o in observations if o.get("status") == "PRESENT"]
+    vital_strs = [f"{v['label']} {v['value']} {v['unit']}".strip() for v in vitals]
+    return {
+        "SAMPLE": {
+            "symptoms": present_obs,
+            "allergies": alerts,
+            "medications": meds,
+            "past_history": historical_context,
+            "last_oral_intake": lpo.group(1).strip(" ,") if lpo else None,
+            "events_leading_up": events_lead.group(1).strip(" ,") if events_lead else None,
+        },
+        "MIST": {
+            "mechanism": events_lead.group(1).strip(" ,") if events_lead else None,
+            "injuries_or_illness": present_obs,
+            "signs_vitals": vital_strs,
+            "treatments": meds + procs,
+        },
     }
 
 
@@ -623,6 +739,9 @@ def _procedure_events(
             }
         elif "oxygen" in name.lower():
             procedure_warnings.append("MISSING_OXYGEN_FLOW_RATE")
+        proc_details = _extract_procedure_details(segment.text)
+        if proc_details:
+            procedure["details"] = proc_details
         events.append({
             "event_id": "",
             "event_type": "procedure",
@@ -848,6 +967,13 @@ def process_transcript(
 
     alerts = _extract_alerts(text)
     patient = _extract_patient(text, ner_entities, alerts)
+    incident = _extract_incident(text)
+    allergies_structured, allergy_conflicts = _extract_structured_allergies(alerts, events)
+    if allergy_conflicts:
+        for conflict in allergy_conflicts:
+            alerts.append(
+                f"CRITICAL: Possible allergy conflict — {conflict['medication']} vs {conflict['allergen']}"
+            )
     historical_context = _extract_historical_context(text)
 
     # Route NER Disease_disorder entities preceded by history cues into historical_context.
@@ -859,17 +985,24 @@ def process_transcript(
                 if val and not any(val.lower() in h.lower() for h in historical_context):
                     historical_context.append(val)
 
+    vitals = _extract_vitals(text, segments)
+    handover_summary = _build_handover_summary(text, events, observations, vitals, alerts, historical_context)
+
     return {
         "record_metadata": _record_metadata(segments),
         "patient": patient,
+        "incident": incident,
         "chief_complaint": _extract_chief_complaint(text),
         "disposition": _extract_disposition(text),
         "source_text": text,
         "events": events,
         "observations": observations,
-        "vitals": _extract_vitals(text, segments),
+        "vitals": vitals,
         "alerts": alerts,
+        "allergies_structured": allergies_structured,
+        "allergy_medication_conflicts": allergy_conflicts,
         "historical_context": historical_context,
+        "handover_summary": handover_summary,
         "processing_metadata": {
             "ner_requested": bool(use_ner),
             "ner_used": ner_used,
