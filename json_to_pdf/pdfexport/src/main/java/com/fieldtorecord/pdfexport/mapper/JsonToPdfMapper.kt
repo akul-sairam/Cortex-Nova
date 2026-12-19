@@ -4,13 +4,18 @@ import com.fieldtorecord.pdfexport.model.*
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import java.time.Instant
-import java.time.ZoneId
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import java.time.format.DateTimeParseException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
-class JsonToPdfMapper(private val targetZone: ZoneId = ZoneId.systemDefault()) {
+/**
+ * Uses java.util.TimeZone + SimpleDateFormat (API 1+) so minSdk 24-25 never hits
+ * java.time NoClassDefFoundError without requiring core library desugaring.
+ */
+class JsonToPdfMapper(private val targetTimeZone: TimeZone = TimeZone.getDefault()) {
+
+    constructor(zoneId: java.time.ZoneId) : this(TimeZone.getTimeZone(zoneId.id))
 
     fun parse(rawJson: String): PdfDocumentInput {
         if (rawJson.isBlank()) throw IllegalArgumentException("JSON input is empty")
@@ -28,8 +33,13 @@ class JsonToPdfMapper(private val targetZone: ZoneId = ZoneId.systemDefault()) {
         if (input.alerts.isNotEmpty()) add(CalloutBlock(input.alerts))
         if (input.metadataPairs.isNotEmpty()) add(KeyValueGridBlock(input.metadataPairs))
         input.tables.forEach { table ->
-            add(TableBlock(table.title, table.columnHeaders, table.columnWeights,
-                table.rows.ifEmpty { listOf(listOf("None recorded")) }, true))
+            val colCount = table.columnHeaders.size.coerceAtLeast(1)
+            val rows = if (table.rows.isEmpty()) {
+                listOf(List(colCount) { idx -> if (idx == 0) "None recorded" else "" })
+            } else {
+                table.rows.map { fitRowToColumns(it, colCount) }
+            }
+            add(TableBlock(table.title, table.columnHeaders, table.columnWeights, rows, true))
         }
         input.textSections.forEach { section ->
             add(TextSectionBlock(section.heading, section.body, section.monospace))
@@ -40,7 +50,7 @@ class JsonToPdfMapper(private val targetZone: ZoneId = ZoneId.systemDefault()) {
     fun normalize(root: JSONObject): PdfDocumentInput {
         val title = cleanText(firstString(root, "documentTitle", "title"), "Untitled Report")
         val documentId = cleanText(firstString(root, "documentId", "id", "encounterId"), "UNASSIGNED")
-        val subtitle = cleanText(firstString(root, "subtitle", "description"), "No subtitle")
+        val subtitle = cleanText(firstString(root, "subtitle", "description"), "")
         val generatedAt = formatTimestamp(firstString(root, "generatedAt", "timestamp", "createdAt"))
         val statusTag = cleanText(firstString(root, "statusTag", "status", "transferStatus"), "UNSPECIFIED")
         val severity = severityFrom(firstString(root, "statusSeverity", "severity"))
@@ -98,31 +108,41 @@ class JsonToPdfMapper(private val targetZone: ZoneId = ZoneId.systemDefault()) {
     }
 
     fun formatTimestamp(raw: String?): String {
-        val value = cleanTextOrNull(raw)
-        if (value == null) return "Unspecified time"
+        val value = cleanTextOrNull(raw) ?: return "Unspecified time"
         val normalized = value.trim()
-        return try {
-            val zoned = if (normalized.endsWith("Z", ignoreCase = true)) {
-                Instant.parse(normalized).atZone(targetZone)
-            } else if (Regex("[+-]\\d{2}:?\\d{2}$").containsMatchIn(normalized)) {
-                java.time.ZonedDateTime.parse(normalized).withZoneSameInstant(targetZone)
-            } else {
-                Instant.parse(normalized).atZone(targetZone)
-            }
-            val label = targetZone.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH)
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").format(zoned) + " $label"
-        } catch (_: DateTimeParseException) {
-            try {
-                val local = java.time.LocalDateTime.parse(normalized)
-                val zoned = local.atZone(targetZone)
-                val label = targetZone.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH)
-                DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").format(zoned) + " $label"
-            } catch (_: Exception) {
-                sanitize(normalized)
-            }
-        } catch (_: Exception) {
-            sanitize(normalized)
+        val parsed = parseIsoDate(normalized) ?: return sanitize(normalized)
+        val outFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ENGLISH).apply {
+            timeZone = targetTimeZone
         }
+        val label = targetTimeZone.getDisplayName(targetTimeZone.inDaylightTime(parsed), TimeZone.SHORT, Locale.ENGLISH)
+        return "${outFmt.format(parsed)} $label"
+    }
+
+    private fun parseIsoDate(raw: String): Date? {
+        val candidates = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss",
+        )
+        val normalized = raw
+            .replace(Regex("Z$", RegexOption.IGNORE_CASE), "+00:00")
+            .replace(Regex("([+-]\\d{2})(\\d{2})$"), "$1:$2")
+        for (pattern in candidates) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.ENGLISH).apply {
+                    isLenient = false
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val dt = fmt.parse(normalized)
+                if (dt != null) return dt
+            } catch (_: Exception) {
+                // Try next ISO pattern.
+            }
+        }
+        return null
     }
 
     private fun parseTable(root: JSONObject): PdfTableSection {
@@ -142,20 +162,31 @@ class JsonToPdfMapper(private val targetZone: ZoneId = ZoneId.systemDefault()) {
         root.optJSONArray("rows")?.let { array ->
             for (i in 0 until array.length()) {
                 val row = array.opt(i)
-                rows += when (row) {
+                val cells = when (row) {
                     is JSONArray -> (0 until row.length()).map { sanitize(row.opt(it).toDisplayString()) }
                     is JSONObject -> headers.map { sanitize(row.opt(it).toDisplayString()) }
                     else -> listOf(sanitize(row.toDisplayString()))
                 }
+                rows += fitRowToColumns(cells, headers.size)
             }
         }
-        return PdfTableSection(title, headers, weights.take(headers.size),
-            rows.ifEmpty { listOf(listOf("None recorded")) })
+        return PdfTableSection(
+            title,
+            headers,
+            weights.take(headers.size),
+            rows.ifEmpty { listOf(List(headers.size) { idx -> if (idx == 0) "None recorded" else "" }) },
+        )
     }
 
-    private fun severityFrom(raw: String?): PdfStatusSeverity = when (raw?.uppercase()) {
-        "WARNING", "WARN", "ADVISORY" -> PdfStatusSeverity.WARNING
-        "CRITICAL", "URGENT", "HIGH" -> PdfStatusSeverity.CRITICAL
+    private fun fitRowToColumns(row: List<String>, columns: Int): List<String> {
+        if (row.size == columns) return row
+        if (row.size > columns) return row.take(columns)
+        return row + List(columns - row.size) { "" }
+    }
+
+    private fun severityFrom(raw: String?): PdfStatusSeverity = when (raw?.uppercase(Locale.ENGLISH)) {
+        "WARNING", "WARN", "ADVISORY", "MEDIUM", "CAUTION", "PROVISIONAL" -> PdfStatusSeverity.WARNING
+        "CRITICAL", "URGENT", "HIGH", "ERROR", "ALERT" -> PdfStatusSeverity.CRITICAL
         else -> PdfStatusSeverity.NORMAL
     }
 
@@ -171,7 +202,7 @@ class JsonToPdfMapper(private val targetZone: ZoneId = ZoneId.systemDefault()) {
         if (array == null) return emptyList()
         return buildList {
             for (i in 0 until array.length()) add(sanitize(array.opt(i).toDisplayString()))
-        }.filter { it.isNotBlank() && it != "null" }
+        }.filter { it.isNotBlank() }
     }
 
     private fun jsonObjectPairs(value: JSONObject?): List<Pair<String, String>> {
@@ -203,14 +234,13 @@ class JsonToPdfMapper(private val targetZone: ZoneId = ZoneId.systemDefault()) {
     companion object {
         fun sanitize(value: String): String = value
             .replace(Regex("[\\p{Cntrl}&&[^\\t\\n\\r]]"), "")
-            .replace('\u0000', '\uFFFD')
             .trim()
 
         private fun cleanTextOrNull(value: String?): String? =
-            if (value.isNullOrBlank() || value == "null") null else sanitize(value)
+            if (value.isNullOrBlank()) null else sanitize(value)
 
         private fun cleanText(value: String?, fallback: String): String =
-            if (value.isNullOrBlank() || value == "null") fallback else sanitize(value)
+            if (value.isNullOrBlank()) fallback else sanitize(value)
 
         private fun Any?.toDisplayString(): String = when (this) {
             null, JSONObject.NULL -> ""

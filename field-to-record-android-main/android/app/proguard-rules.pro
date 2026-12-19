@@ -10,3 +10,5 @@
 # Add any project specific keep options here:
 -keep class com.fieldtorecord.pdf.** { *; }
 -keep class com.fieldtorecord.pdfexport.** { *; }
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

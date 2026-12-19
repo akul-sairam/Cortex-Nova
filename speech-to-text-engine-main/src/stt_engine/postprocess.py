@@ -48,9 +48,57 @@ _COMPOUND_NUM_RE = re.compile(
     re.IGNORECASE,
 )
 
+# "<digit> hundred (and) <1..99>" (e.g., "three hundred twenty-five" -> "325")
+_HUNDRED_PLUS_RE = re.compile(
+    rf"\b({_DIGIT_WORDS})\s+hundred(?:\s+and)?\s+([1-9][0-9]?)\b",
+    re.IGNORECASE,
+)
+
 # "<num> hundred" (e.g., "three hundred")
 _HUNDRED_RE = re.compile(
     rf"\b({_DIGIT_WORDS})\s+hundred\b",
+    re.IGNORECASE,
+)
+
+# Decimal numbers spoken aloud: "two point five", "point five"
+_WORD_OR_DIGIT_PAT = rf"(?:\d+|{'|'.join(_ONES)})"
+_DECIMAL_WORDS_RE = re.compile(
+    rf"\b({_WORD_OR_DIGIT_PAT})\s+point\s+({_WORD_OR_DIGIT_PAT})\b",
+    re.IGNORECASE,
+)
+_LEADING_POINT_RE = re.compile(
+    rf"(?<!\w)point\s+({_WORD_OR_DIGIT_PAT})\b",
+    re.IGNORECASE,
+)
+
+# Common Whisper non-speech artifacts
+_ARTIFACT_RE = re.compile(
+    r"\[(?:music|applause|laughter|blank[_\s]audio|inaudible|silence)\]"
+    r"|\((?:music|applause|laughter|silence)\)",
+    re.IGNORECASE,
+)
+
+# Medical units, blood pressure, and ages
+_MED_UNIT_RE = (
+    (re.compile(r"\b(?:milligrams?|mgs?)\b", re.IGNORECASE), "mg"),
+    (re.compile(r"\b(?:micrograms?|mcgs?)\b", re.IGNORECASE), "mcg"),
+    (re.compile(r"\b(?:millilit(?:er|re)s?|mils?)\b", re.IGNORECASE), "mL"),
+    (re.compile(r"\blit(?:er|re)s?\s+(?:per\s+|/\s*)minute\b", re.IGNORECASE), "L/min"),
+)
+_SPOKEN_BP_RE = re.compile(
+    r"\b(B/?P|blood\s+pressure)\s+(?:is\s+|of\s+)?(\d{2,3})\s+over\s+(\d{2,3})\b",
+    re.IGNORECASE,
+)
+_SPOKEN_AGE_RE = re.compile(
+    r"\b(\d{1,3})\s+years?\s+old\b",
+    re.IGNORECASE,
+)
+_SPOKEN_SPO2_RE = re.compile(
+    r"\b(SpO2|oxygen\s+saturation|O2\s+sats?|sats?)\s+(?:is\s+|of\s+)?(\d{2,3})(?!\s*%)\b",
+    re.IGNORECASE,
+)
+_UNIT_NUMBER_WORD_RE = re.compile(
+    rf"\b({'|'.join(_ONES)})\s+(mg|mcg|mL|L/min|LPM|units?)\b",
     re.IGNORECASE,
 )
 
@@ -121,15 +169,27 @@ def normalize_transcript(text: str) -> str:
     if not text:
         return ""
 
-    out = text.strip()
+    out = _ARTIFACT_RE.sub("", text).strip()
 
-    # 1. Compound spoken numbers (21-99) and simple hundreds
+    # 1. Compound spoken numbers (21-99) and hundreds ("three hundred twenty-five" -> "325")
     out = _COMPOUND_NUM_RE.sub(
         lambda m: str(_TENS[m.group(1).lower()] + _ONES[m.group(2).lower()]),
         out,
     )
+    out = _HUNDRED_PLUS_RE.sub(
+        lambda m: str(_ONES[m.group(1).lower()] * 100 + int(m.group(2))),
+        out,
+    )
     out = _HUNDRED_RE.sub(
         lambda m: str(_ONES[m.group(1).lower()] * 100),
+        out,
+    )
+    out = _DECIMAL_WORDS_RE.sub(
+        lambda m: f"{_to_int(m.group(1))}.{_to_int(m.group(2))}",
+        out,
+    )
+    out = _LEADING_POINT_RE.sub(
+        lambda m: f"0.{_to_int(m.group(1))}",
         out,
     )
 
@@ -186,6 +246,14 @@ def normalize_transcript(text: str) -> str:
         return f"{hr}:{mins} {_daypart_to_ampm(m.group(3))}"
 
     out = _DAYPART_TIME_RE.sub(_daypart_sub, out)
+
+    # 9b. Clinical ITN: spoken units, BP "140 over 90", SpO2, and ages
+    for unit_re, replacement in _MED_UNIT_RE:
+        out = unit_re.sub(replacement, out)
+    out = _UNIT_NUMBER_WORD_RE.sub(lambda m: f"{_to_int(m.group(1))} {m.group(2)}", out)
+    out = _SPOKEN_BP_RE.sub(lambda m: f"{m.group(1)} {m.group(2)}/{m.group(3)}", out)
+    out = _SPOKEN_SPO2_RE.sub(lambda m: f"{m.group(1)} {m.group(2)}%", out)
+    out = _SPOKEN_AGE_RE.sub(lambda m: f"{m.group(1)}-year-old", out)
 
     # 10. Clean up spacing around punctuation
     out = re.sub(r"\s+([,.!?;:])", r"\1", out)

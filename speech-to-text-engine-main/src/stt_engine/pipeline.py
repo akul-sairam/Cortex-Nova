@@ -75,8 +75,16 @@ class STTPipeline:
         self._utterance_id = 0
         self._last_partial_time = 0.0
         self._last_partial_text = ""
+        self._partial_lock = threading.Lock()
         self._stream_worker: threading.Thread | None = None
         self._worker_errors: list[Exception] = []
+
+    def _get_partial_lock(self) -> threading.Lock:
+        lock = getattr(self, "_partial_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._partial_lock = lock
+        return lock
 
     def _enqueue_job(self, job: _ASRJob) -> None:
         """Enqueue an ASR job, dropping stale partial jobs if CPU is behind."""
@@ -127,9 +135,10 @@ class STTPipeline:
                     continue
 
                 if not job.is_final:
-                    if result.text == self._last_partial_text:
-                        continue
-                    self._last_partial_text = result.text
+                    with self._get_partial_lock():
+                        if result.text == self._last_partial_text:
+                            continue
+                        self._last_partial_text = result.text
 
                 event = TranscriptionEvent(
                     type="final" if job.is_final else "partial",
@@ -175,7 +184,8 @@ class STTPipeline:
         if seg_event.kind == "speech_start":
             self._utterance_id += 1
             self._last_partial_time = time.monotonic()
-            self._last_partial_text = ""
+            with self._get_partial_lock():
+                self._last_partial_text = ""
             return
 
         if seg_event.kind == "speech_active":
@@ -198,7 +208,8 @@ class STTPipeline:
             return
 
         if seg_event.kind == "speech_end":
-            self._last_partial_text = ""
+            with self._get_partial_lock():
+                self._last_partial_text = ""
             self._enqueue_job(
                 _ASRJob(
                     utterance_id=self._utterance_id,
@@ -275,6 +286,11 @@ class STTPipeline:
         if samples.size == 0:
             return []
 
+        # Remove DC bias before computing silence thresholds / gain.
+        mean_val = float(np.mean(samples))
+        if abs(mean_val) > 1e-6:
+            samples = (samples - mean_val).astype(np.float32, copy=False)
+
         rms = float(np.sqrt(np.mean(np.square(samples))))
         peak = float(np.max(np.abs(samples)))
         # Reject dead silence / mic floor static before Silero VAD or Whisper can hallucinate.
@@ -337,16 +353,17 @@ class STTPipeline:
             utterance_id += 1
             res = self.asr.transcribe(samples, sample_rate=self.config.sample_rate)
             if res.text:
-                events.append(
-                    TranscriptionEvent(
-                        type="final",
-                        text=res.text,
-                        utterance_id=utterance_id,
-                        latency_ms=res.latency_ms,
-                        audio_duration_s=res.audio_duration_s,
-                        rtf=res.rtf,
-                    )
+                ev = TranscriptionEvent(
+                    type="final",
+                    text=res.text,
+                    utterance_id=utterance_id,
+                    latency_ms=res.latency_ms,
+                    audio_duration_s=res.audio_duration_s,
+                    rtf=res.rtf,
                 )
+                events.append(ev)
+                if self.on_event is not None:
+                    self.on_event(ev)
 
         return events
 
@@ -362,7 +379,8 @@ class STTPipeline:
                 break
         self._utterance_id = 0
         self._last_partial_time = 0.0
-        self._last_partial_text = ""
+        with self._get_partial_lock():
+            self._last_partial_text = ""
         self._worker_errors.clear()
         self.segmenter.reset()
         self._stream_worker = threading.Thread(target=self._asr_worker, daemon=True)

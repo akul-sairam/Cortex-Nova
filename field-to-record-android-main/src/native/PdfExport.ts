@@ -16,18 +16,11 @@ export type NativeUploadResponse = {
 
 export type LiveAudioRecording = {
   audioPath: string;
-  transcript: string;
 };
 
 export type LiveAudioEvent = {
   level?: number;
   error?: string;
-};
-
-export type OnDeviceTranscriptEvent = {
-  text: string;
-  utteranceId: number;
-  isFinal: boolean;
 };
 
 type PdfExportNativeModule = {
@@ -111,28 +104,6 @@ export const PdfExport = {
         errors.remove();
       },
     };
-  },
-  addOnDeviceTranscriptListener(
-    callback: (event: OnDeviceTranscriptEvent) => void,
-  ): { remove: () => void } | null {
-    if (Platform.OS !== 'android') {
-      return null;
-    }
-    const mod = requireModule();
-    const emitter = new NativeEventEmitter(mod);
-    const subscription = emitter.addListener('OnDeviceTranscript', (event: unknown) => {
-      const transcript = event as {
-        text?: string;
-        utteranceId?: number;
-        isFinal?: boolean;
-      };
-      callback({
-        text: transcript.text ?? '',
-        utteranceId: transcript.utteranceId ?? 0,
-        isFinal: transcript.isFinal ?? false,
-      });
-    });
-    return { remove: () => subscription.remove() };
   },
   exportToDownloads(jsonString: string, fileNamePrefix: string): Promise<PdfExportOutput> {
     return requireModule().exportToDownloads(jsonString, fileNamePrefix);

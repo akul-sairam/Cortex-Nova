@@ -313,7 +313,11 @@ def decode_audio_bytes_to_mono_float32(
         raise ValueError("Audio payload is empty")
 
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE":
-        return _decode_wave_stream(io.BytesIO(data), target_sr)
+        try:
+            return _decode_wave_stream(io.BytesIO(data), target_sr)
+        except (wave.Error, ValueError):
+            # Fall through to PyAV for 24-bit PCM, IEEE float32, or extended WAV chunks.
+            pass
 
     try:
         import av

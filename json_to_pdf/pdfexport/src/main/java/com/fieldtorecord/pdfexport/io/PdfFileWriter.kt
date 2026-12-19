@@ -1,5 +1,6 @@
 package com.fieldtorecord.pdfexport.io
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -8,17 +9,19 @@ import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
-import java.util.UUID
 
 object PdfFileWriter {
     fun sanitizeFileName(fileName: String, defaultName: String = "report"): String {
-        val sanitized = fileName
+        val raw = fileName.trim()
+        val hadPdfExt = raw.lowercase().endsWith(".pdf")
+        val withoutExt = if (hadPdfExt) raw.dropLast(4) else raw
+        val sanitized = withoutExt
             .replace(Regex("[^A-Za-z0-9_.-]"), "_")
             .replace(Regex("_+"), "_")
             .trim('_', '.', ' ')
-            .take(120)
+            .take(116)
         val base = sanitized.ifBlank { defaultName }
-        return if (base.lowercase().endsWith(".pdf")) base else "$base.pdf"
+        return "$base.pdf"
     }
 
     fun writeToUri(context: Context, uri: Uri): OutputStream =
@@ -38,12 +41,14 @@ object PdfFileWriter {
         val uri: Uri?,
         val filePath: String?,
         val stream: OutputStream,
+        val onCommit: () -> String? = { null },
+        val onAbort: () -> Unit = {},
     )
 
     internal fun openDownloadDestination(context: Context, fileName: String): DownloadDestination {
         val safeName = sanitizeFileName(fileName)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = android.content.ContentValues().apply {
+            val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeName)
                 put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
@@ -52,15 +57,29 @@ object PdfFileWriter {
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Could not create MediaStore download")
-            val stream = resolver.openOutputStream(uri)
-                ?: throw IllegalStateException("Could not open MediaStore output stream")
+            val stream = try {
+                resolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Could not open MediaStore output stream")
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
             return DownloadDestination(
                 uri = uri,
                 filePath = null,
-                stream = PendingDownloadStream(stream) {
-                    values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
+                stream = stream,
+                onCommit = {
+                    val commitValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, commitValues, null, null)
+                    resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        }
+                },
+                onAbort = {
+                    runCatching { resolver.delete(uri, null, null) }
                 },
             )
         }
@@ -69,7 +88,13 @@ object PdfFileWriter {
             ?: throw IllegalStateException("External Downloads directory unavailable")
         if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Could not create Downloads directory")
         val file = File(dir, safeName)
-        return DownloadDestination(uri = null, filePath = file.absolutePath, stream = FileOutputStream(file))
+        return DownloadDestination(
+            uri = null,
+            filePath = file.absolutePath,
+            stream = FileOutputStream(file),
+            onCommit = { file.name },
+            onAbort = { runCatching { file.delete() } },
+        )
     }
 
     fun writeToDownloads(context: Context, fileName: String): Pair<Uri?, OutputStream> {
@@ -83,22 +108,5 @@ object PdfFileWriter {
         if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Could not create Downloads directory")
         val file = File(dir, sanitizeFileName(fileName))
         return file to FileOutputStream(file)
-    }
-
-    private class PendingDownloadStream(
-        private val delegate: OutputStream,
-        private val complete: () -> Unit,
-    ) : OutputStream() {
-        override fun write(b: Int) = delegate.write(b)
-        override fun write(b: ByteArray) = delegate.write(b)
-        override fun write(b: ByteArray, off: Int, len: Int) = delegate.write(b, off, len)
-        override fun flush() = delegate.flush()
-        override fun close() {
-            try {
-                delegate.close()
-            } finally {
-                complete()
-            }
-        }
     }
 }

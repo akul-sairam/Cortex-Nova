@@ -1,17 +1,24 @@
 import { PdfExport } from './native/PdfExport';
 import {
+  cacheRemoteHistory,
   DEFAULT_BASE_URL,
+  loadApiKey,
   loadBaseUrl,
   loadHistory,
   loadProfile,
   saveBaseUrl,
 } from './storage';
-import { extractOfflineEntries } from './offlineExtraction';
+import { extractOfflineNoteData } from './offlineExtraction';
 import type {
   ClinicalNote,
   HealthStatus,
   HistoryItem,
   LedgerVerifyResult,
+  NoteEntry,
+  ObservationEntry,
+  PatientInfo,
+  ReviewStatus,
+  VitalEntry,
 } from './types';
 
 export type {
@@ -23,7 +30,23 @@ export type {
   ObservationEntry,
 } from './types';
 
-export const USE_MOCK = false;
+const FALLBACK_URLS = ['http://10.0.2.2:8000', 'http://127.0.0.1:8000'];
+
+class HttpResponseError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function buildHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const apiKey = await loadApiKey();
+  return {
+    ...(extra ?? {}),
+    ...(apiKey ? { 'X-API-Key': apiKey } : {}),
+  };
+}
 
 async function fetchWithTimeout(
   url: string,
@@ -46,8 +69,6 @@ export async function getBaseUrl(): Promise<string> {
 export async function setBaseUrl(url: string): Promise<string> {
   return saveBaseUrl(url);
 }
-
-const FALLBACK_URLS = ['http://10.0.2.2:8000', 'http://127.0.0.1:8000'];
 
 type ProbeResult = { url: string; health: HealthStatus };
 
@@ -75,20 +96,25 @@ async function probeEndpoint(
 
 export async function checkBackend(overrideUrl?: string): Promise<HealthStatus | null> {
   const saved = (overrideUrl || (await loadBaseUrl()) || DEFAULT_BASE_URL).replace(/\/+$/, '');
-  const candidates = overrideUrl
-    ? [saved]
-    : [saved, ...FALLBACK_URLS.filter(candidate => candidate !== saved)];
+  // Never silently overwrite a user-configured custom LAN URL with emulator/adb fallbacks.
+  const canAutoFallback = !overrideUrl && FALLBACK_URLS.includes(saved);
+  const candidates = canAutoFallback
+    ? [saved, ...FALLBACK_URLS.filter(candidate => candidate !== saved)]
+    : [saved];
 
   const controllers = candidates.map(() => new AbortController());
   const probes = candidates.map((url, idx) => probeEndpoint(url, 2500, controllers[idx]));
 
-  // Always prefer the currently configured URL if it responds healthy; only switch if it fails.
   const primary = await probes[0];
   if (primary) {
     for (let i = 1; i < controllers.length; i++) {
       controllers[i].abort();
     }
     return primary.health;
+  }
+
+  if (!canAutoFallback) {
+    return null;
   }
 
   const remaining = await Promise.all(probes.slice(1));
@@ -102,12 +128,12 @@ export async function checkBackend(overrideUrl?: string): Promise<HealthStatus |
 
 async function fetchWithFailover(
   path: string,
-  buildInit: () => RequestInit,
+  buildInit: () => Promise<RequestInit>,
   timeoutMs: number,
 ): Promise<Response> {
   const current = (await loadBaseUrl()).replace(/\/+$/, '');
   try {
-    return await fetchWithTimeout(`${current}${path}`, buildInit(), timeoutMs);
+    return await fetchWithTimeout(`${current}${path}`, await buildInit(), timeoutMs);
   } catch (err) {
     const health = await checkBackend();
     if (!health) {
@@ -117,7 +143,7 @@ async function fetchWithFailover(
     if (nextUrl === current) {
       throw err;
     }
-    return fetchWithTimeout(`${nextUrl}${path}`, buildInit(), timeoutMs);
+    return fetchWithTimeout(`${nextUrl}${path}`, await buildInit(), timeoutMs);
   }
 }
 
@@ -126,6 +152,8 @@ export type TranscribeResult = {
   silent: boolean;
   rms: number;
   peak: number;
+  audioDurationS?: number;
+  latencyMs?: number;
 };
 
 async function postMultipartAudio(
@@ -233,44 +261,67 @@ export async function transcribeAudio(audioPath: string): Promise<TranscribeResu
     silent: Boolean(data.silent),
     rms: Number(data.rms ?? 0),
     peak: Number(data.peak ?? 0),
+    audioDurationS: typeof data.audio_duration_s === 'number' ? data.audio_duration_s : undefined,
+    latencyMs: typeof data.latency_ms === 'number' ? data.latency_ms : undefined,
   };
 }
 
-export async function extractNote(transcript: string): Promise<ClinicalNote> {
-  const profile = await loadProfile();
-  const offlineEntries = extractOfflineEntries(transcript);
-  const offlineNote: ClinicalNote = {
+function buildOfflineNote(
+  transcript: string,
+  unit: string,
+  clinician: string,
+  encounterId?: string,
+): ClinicalNote {
+  const data = extractOfflineNoteData(transcript);
+  const titleParts = data.entry.map(e =>
+    e.resource === 'MedicationAdministration'
+      ? `${e.drug} ${e.dosage.value ?? ''} ${e.dosage.unit}`.trim()
+      : e.name,
+  );
+  return {
     resourceType: 'Bundle',
-    encounterId: `DRAFT-${Date.now()}`,
+    encounterId: encounterId || `DRAFT-${Date.now()}`,
     timestamp: new Date().toISOString(),
-    unit: profile.unitCallSign,
-    clinician: profile.clinicianName,
-    title: 'Offline extraction — review required',
+    unit,
+    clinician,
+    title: titleParts.length > 0 ? titleParts.join(' + ') : 'Offline extraction — review required',
     transcript,
+    reviewStatus: 'PENDING',
+    patient: data.patient,
+    chiefComplaint: data.chiefComplaint,
+    disposition: data.disposition,
+    recordMetadata: data.recordMetadata,
     auditHash: 'UNSEALED-OFFLINE',
-    entry: offlineEntries,
-    observations: [],
-    vitals: [],
-    alerts: [],
-    historicalContext: [],
-    warnings: [
-      'OFFLINE RULE-BASED EXTRACTION: Matched medications and oxygen therapy are provisional. Confirm each event, dose, route, and flow rate; other clinical details may not be extracted.',
-      ...(offlineEntries.length === 0
-        ? ['No supported medication or oxygen events matched; review the transcript and add any missing events.']
-        : []),
-    ],
+    entry: data.entry,
+    observations: data.observations,
+    vitals: data.vitals,
+    alerts: data.alerts,
+    historicalContext: data.historicalContext,
+    warnings: data.warnings,
   };
-  if (!(await checkBackend())) {
-    return offlineNote;
-  }
+}
+
+export async function extractNote(
+  transcript: string,
+  encounterId?: string,
+): Promise<ClinicalNote> {
+  const profile = await loadProfile();
+  const offlineNote = buildOfflineNote(
+    transcript,
+    profile.unitCallSign,
+    profile.clinicianName,
+    encounterId,
+  );
+
   try {
     const res = await fetchWithFailover(
       '/api/extract',
-      () => ({
+      async () => ({
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await buildHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           transcript,
+          ...(encounterId ? { encounter_id: encounterId } : {}),
           unit: profile.unitCallSign,
           clinician: profile.clinicianName,
         }),
@@ -287,27 +338,110 @@ export async function extractNote(transcript: string): Promise<ClinicalNote> {
       } catch {
         // Keep status message
       }
-      throw new Error(detail);
+      throw new HttpResponseError(res.status, detail);
     }
     return (await res.json()) as ClinicalNote;
-  } catch {
+  } catch (err) {
+    // Surface real server-side HTTP errors (400/401/409/500/503) instead of masking them as offline.
+    if (err instanceof HttpResponseError) {
+      throw err;
+    }
     return offlineNote;
   }
 }
 
-export async function getHistory(): Promise<{
+export async function amendNote(
+  encounterId: string,
+  update: {
+    reviewStatus: ReviewStatus;
+    amendmentNote?: string;
+    transcript?: string;
+    title?: string;
+    entry?: NoteEntry[];
+    observations?: ObservationEntry[];
+    vitals?: VitalEntry[];
+    alerts?: string[];
+    historicalContext?: string[];
+    patient?: PatientInfo | null;
+    chiefComplaint?: string | null;
+    disposition?: string | null;
+  },
+): Promise<ClinicalNote> {
+  const profile = await loadProfile();
+  const res = await fetchWithFailover(
+    `/api/records/${encodeURIComponent(encounterId)}/amend`,
+    async () => ({
+      method: 'POST',
+      headers: await buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        unit: profile.unitCallSign,
+        clinician: profile.clinicianName,
+        review_status: update.reviewStatus,
+        amendment_note: update.amendmentNote,
+        transcript: update.transcript,
+        title: update.title,
+        entry: update.entry,
+        observations: update.observations,
+        vitals: update.vitals,
+        alerts: update.alerts,
+        historical_context: update.historicalContext,
+        patient: update.patient,
+        chief_complaint: update.chiefComplaint,
+        disposition: update.disposition,
+      }),
+    }),
+    30000,
+  );
+  if (!res.ok) {
+    let detail = `Amendment failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.detail) {
+        detail = String(body.detail);
+      }
+    } catch {
+      // Keep status message
+    }
+    throw new HttpResponseError(res.status, detail);
+  }
+  return (await res.json()) as ClinicalNote;
+}
+
+export async function getHistory(options?: {
+  limit?: number;
+  offset?: number;
+  search?: string;
+}): Promise<{
   items: HistoryItem[];
   online: boolean;
   verification: LedgerVerifyResult | null;
+  totalCount?: number;
 }> {
   const localItems = await loadHistory();
+  const params = new URLSearchParams();
+  if (options?.limit) {
+    params.set('limit', String(options.limit));
+  }
+  if (options?.offset) {
+    params.set('offset', String(options.offset));
+  }
+  if (options?.search?.trim()) {
+    params.set('search', options.search.trim());
+  }
+  const qs = params.toString();
+  const path = qs ? `/api/history?${qs}` : '/api/history';
   try {
-    const res = await fetchWithFailover('/api/history', () => ({ method: 'GET' }), 4000);
+    const res = await fetchWithFailover(
+      path,
+      async () => ({ method: 'GET', headers: await buildHeaders() }),
+      4000,
+    );
     if (!res.ok) {
       return { items: localItems, online: false, verification: null };
     }
     const data = await res.json();
     const remoteItems: HistoryItem[] = Array.isArray(data?.items) ? data.items : [];
+    await cacheRemoteHistory(remoteItems);
     const seenIds = new Set(remoteItems.map(item => item.id));
     const localUnsyncedOrExtra = localItems.filter(item => !seenIds.has(item.id));
     const verification = (data?.verification ?? null) as LedgerVerifyResult | null;
@@ -315,6 +449,7 @@ export async function getHistory(): Promise<{
       items: [...localUnsyncedOrExtra, ...remoteItems],
       online: true,
       verification,
+      totalCount: typeof data?.total_count === 'number' ? data.total_count : undefined,
     };
   } catch {
     return { items: localItems, online: false, verification: null };
@@ -322,7 +457,11 @@ export async function getHistory(): Promise<{
 }
 
 export async function verifyAuditLedger(): Promise<LedgerVerifyResult> {
-  const res = await fetchWithFailover('/api/ledger/verify', () => ({ method: 'GET' }), 5000);
+  const res = await fetchWithFailover(
+    '/api/ledger/verify',
+    async () => ({ method: 'GET', headers: await buildHeaders() }),
+    5000,
+  );
   if (!res.ok) {
     throw new Error(`Ledger check failed (${res.status})`);
   }

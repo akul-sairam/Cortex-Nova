@@ -3,25 +3,99 @@ from __future__ import annotations
 ROUTE_MAP = {
     "iv": "intravenous",
     "ivpb": "intravenous",
+    "ivp": "intravenous",
+    "iv push": "intravenous",
+    "i.v.": "intravenous",
+    "i.v": "intravenous",
     "intravenous": "intravenous",
+    "intravenously": "intravenous",
     "io": "intraosseous",
+    "i.o.": "intraosseous",
+    "i.o": "intraosseous",
     "intraosseous": "intraosseous",
+    "intraosseously": "intraosseous",
     "im": "intramuscular",
+    "i.m.": "intramuscular",
+    "i.m": "intramuscular",
     "intramuscular": "intramuscular",
+    "intramuscularly": "intramuscular",
     "sc": "subcutaneous",
+    "sq": "subcutaneous",
+    "subq": "subcutaneous",
+    "s.c.": "subcutaneous",
+    "s.c": "subcutaneous",
     "subcutaneous": "subcutaneous",
+    "subcutaneously": "subcutaneous",
+    "id": "intradermal",
     "intradermal": "intradermal",
+    "intradermally": "intradermal",
     "oral": "oral",
     "orally": "oral",
     "po": "oral",
+    "p.o.": "oral",
+    "p.o": "oral",
     "sublingual": "sublingual",
+    "sublingually": "sublingual",
     "sl": "sublingual",
+    "s.l.": "sublingual",
+    "s.l": "sublingual",
     "inhaled": "inhaled",
     "nebulized": "inhaled",
+    "nebulised": "inhaled",
+    "neb": "inhaled",
+    "mdi": "inhaled",
     "in": "intranasal",
+    "i.n.": "intranasal",
+    "i.n": "intranasal",
     "intranasal": "intranasal",
+    "intranasally": "intranasal",
     "topical": "topical",
+    "transdermal": "transdermal",
     "rectal": "rectal",
+    "pr": "rectal",
+    "ng": "nasogastric",
+    "og": "orogastric",
+    "et": "endotracheal",
+    "ett": "endotracheal",
+    "buccal": "buccal",
+}
+
+UNIT_MAP = {
+    "µg": "mcg",
+    "ug": "mcg",
+    "mcg": "mcg",
+    "mg": "mg",
+    "g": "g",
+    "ml": "mL",
+    "cc": "mL",
+    "l": "L",
+    "unit": "units",
+    "units": "units",
+    "iu": "IU",
+    "meq": "mEq",
+    "mmol": "mmol",
+    "tab": "tablets",
+    "tabs": "tablets",
+    "tablet": "tablets",
+    "tablets": "tablets",
+    "puff": "puffs",
+    "puffs": "puffs",
+    "spray": "sprays",
+    "sprays": "sprays",
+    "drop": "drops",
+    "drops": "drops",
+    "patch": "patch",
+    "patches": "patches",
+    "mg/kg": "mg/kg",
+    "mcg/kg": "mcg/kg",
+    "mcg/kg/min": "mcg/kg/min",
+    "mcg/min": "mcg/min",
+    "mg/hr": "mg/hr",
+    "ml/hr": "mL/hr",
+    "ml/kg": "mL/kg",
+    "units/hr": "units/hr",
+    "units/kg": "units/kg",
+    "gtt/min": "gtt/min",
 }
 
 BRAND_TO_GENERIC = {
@@ -32,25 +106,35 @@ BRAND_TO_GENERIC = {
     "panadol": "paracetamol",
     "paracetomal": "paracetamol",
     "paracetomol": "paracetamol",
+    "parasetamol": "paracetamol",
     "advil": "ibuprofen",
     "motrin": "ibuprofen",
     "brufen": "ibuprofen",
+    "ibuprofin": "ibuprofen",
     "epipen": "epinephrine",
     "narcan": "naloxone",
     "zofran": "ondansetron",
+    "ondansatron": "ondansetron",
     "ventolin": "albuterol",
     "lasix": "furosemide",
     "ativan": "lorazepam",
     "valium": "diazepam",
     "txa": "tranexamic acid",
+    "lignocaine": "lidocaine",
+    "noradrenaline": "norepinephrine",
 }
 
 
 def normalize_route(value: str) -> str:
-    return ROUTE_MAP.get(value.strip().lower(), value.strip().lower())
+    key = value.strip().lower()
+    return ROUTE_MAP.get(key, key)
+
+
+def normalize_unit(value: str) -> str:
+    key = value.strip().lower().replace(" ", "")
+    return UNIT_MAP.get(key, value.strip())
 
 
 def normalize_medication_name(value: str) -> str:
     cleaned = value.strip()
     return BRAND_TO_GENERIC.get(cleaned.lower(), cleaned)
-

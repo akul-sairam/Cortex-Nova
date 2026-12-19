@@ -10,10 +10,10 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
-from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import AliasChoices, BaseModel, Field
 
@@ -41,16 +41,49 @@ from edge_server.pdf_mapper import (  # noqa: E402
     summarize_entries,
 )
 
+MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_TRANSCRIPT_CHARS = 100_000
+MAX_WS_BINARY_BYTES = 4 * 1024 * 1024
+
 
 class ExtractRequest(BaseModel):
-    transcript: str = Field(..., description="Clinical speech transcript or typed note")
+    transcript: str = Field(..., max_length=MAX_TRANSCRIPT_CHARS, description="Clinical speech transcript or typed note")
     encounter_id: str | None = Field(
         default=None,
         validation_alias=AliasChoices("encounter_id", "encounterId"),
-        description="Optional encounter identifier",
+        description="Optional encounter identifier for idempotent sync",
     )
     unit: str = Field(default="Medic 1", description="Responding ambulance/unit call sign")
     clinician: str = Field(default="Field Paramedic", description="Authoring clinician")
+
+
+class AmendRequest(BaseModel):
+    unit: str = Field(default="Medic 1")
+    clinician: str = Field(default="Field Paramedic")
+    review_status: Literal["PENDING", "APPROVED", "EDITED", "REJECTED"] = Field(
+        default="EDITED",
+        validation_alias=AliasChoices("review_status", "reviewStatus"),
+    )
+    amendment_note: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("amendment_note", "amendmentNote"),
+    )
+    transcript: str | None = Field(default=None, max_length=MAX_TRANSCRIPT_CHARS)
+    title: str | None = None
+    entry: list[dict[str, Any]] | None = None
+    observations: list[dict[str, Any]] | None = None
+    vitals: list[dict[str, Any]] | None = None
+    alerts: list[str] | None = None
+    historical_context: list[str] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("historical_context", "historicalContext"),
+    )
+    patient: dict[str, Any] | None = None
+    chief_complaint: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("chief_complaint", "chiefComplaint"),
+    )
+    disposition: str | None = None
 
 
 def _new_encounter_id() -> str:
@@ -76,21 +109,25 @@ def create_app(
 
     asr_model_name = os.getenv("STT_MODEL", "base.en")
     try:
-        beam_size = max(1, int(os.getenv("STT_BEAM_SIZE", "1")))
+        beam_size = max(1, int(os.getenv("STT_BEAM_SIZE", "3")))
     except ValueError:
-        beam_size = 1
+        beam_size = 3
     env_ner = os.getenv("MEDICSCRIBE_USE_NER")
     resolved_use_ner = (
         use_ner
         if use_ner is not None
         else (env_ner == "1" if env_ner is not None else _is_ner_model_cached())
     )
+    api_key = os.getenv("EDGE_API_KEY", "").strip()
+    cors_env = os.getenv("EDGE_CORS_ORIGINS", "http://localhost,http://127.0.0.1")
+    allowed_origins = [o.strip() for o in cors_env.split(",") if o.strip()]
 
+    # Single shared lock prevents concurrent REST /api/transcribe and WS /ws/transcribe
+    # from resetting shared VAD state or leaking transcripts across sessions.
     state: dict[str, Any] = {
         "stt": stt_pipeline,
         "stt_error": None,
-        "asr_lock": asyncio.Semaphore(1),
-        "ws_lock": asyncio.Lock(),
+        "stt_lock": asyncio.Lock(),
     }
 
     def _ensure_stt() -> Any | None:
@@ -99,7 +136,6 @@ def create_app(
         try:
             cfg = EngineConfig(asr_model_name=asr_model_name, beam_size=beam_size)
             pipeline = STTPipeline(config=cfg)
-            # Warm up CTranslate2 & Silero ONNX execution paths offline during startup.
             pipeline.asr.transcribe(np.zeros(4000, dtype=np.float32), sample_rate=cfg.sample_rate)
             state["stt"] = pipeline
             state["stt_error"] = None
@@ -108,6 +144,17 @@ def create_app(
             state["stt"] = None
         return state["stt"]
 
+    def _verify_auth(
+        authorization: str | None = Header(default=None),
+        x_api_key: str | None = Header(default=None),
+    ) -> None:
+        if not api_key:
+            return
+        bearer = authorization[7:].strip() if authorization and authorization.lower().startswith("bearer ") else ""
+        if x_api_key == api_key or bearer == api_key:
+            return
+        raise HTTPException(status_code=401, detail="Invalid or missing edge API key")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if load_stt and state["stt"] is None:
@@ -115,41 +162,53 @@ def create_app(
         yield
 
     app = FastAPI(
-        title="MedicScribe EMS Edge Gateway",
-        version="1.0.0",
+        title="Field to Record EMS Edge Gateway",
+        version="1.1.0",
         lifespan=lifespan,
     )
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=allowed_origins,
         allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-API-Key"],
     )
+
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        return response
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
         stt = state["stt"]
+        block_count = await asyncio.to_thread(ledger.count_blocks)
         return {
             "status": "ok",
-            "offline": True,
+            "offline": os.environ.get("HF_HUB_OFFLINE") == "1",
             "asr_model": asr_model_name,
             "stt_ready": stt is not None,
             "stt_error": state["stt_error"],
-            "nlp_ready": True,
+            "nlp_ready": callable(process_transcript),
             "ner_enabled": resolved_use_ner,
-            "ledger_blocks": ledger.count_blocks(),
+            "auth_required": bool(api_key),
+            "ledger_blocks": block_count,
         }
 
-    @app.post("/api/transcribe")
+    @app.post("/api/transcribe", dependencies=[Depends(_verify_auth)])
     async def transcribe_audio(file: UploadFile = File(...)) -> dict[str, Any]:
-        stt = _ensure_stt()
+        stt = await asyncio.to_thread(_ensure_stt)
         if stt is None:
             detail = state["stt_error"] or "Speech-to-text models are not loaded offline."
             raise HTTPException(status_code=503, detail=detail)
 
-        raw_bytes = await file.read()
+        raw_bytes = await file.read(MAX_AUDIO_UPLOAD_BYTES + 1)
+        if len(raw_bytes) > MAX_AUDIO_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Uploaded audio exceeds maximum allowed size (50 MB)")
         if not raw_bytes:
             raise HTTPException(status_code=400, detail="Uploaded audio file is empty")
 
@@ -178,7 +237,7 @@ def create_app(
         peak = float(np.max(np.abs(samples)))
         is_silent = rms < 0.002 or peak < 0.015
 
-        async with state["asr_lock"]:
+        async with state["stt_lock"]:
             events: list[TranscriptionEvent] = await asyncio.to_thread(
                 stt.run_audio_samples,
                 samples,
@@ -209,7 +268,7 @@ def create_app(
             "silent": is_silent,
         }
 
-    @app.post("/api/extract")
+    @app.post("/api/extract", dependencies=[Depends(_verify_auth)])
     async def extract_clinical_note(req: ExtractRequest) -> dict[str, Any]:
         transcript = req.transcript.strip()
         if not transcript:
@@ -236,6 +295,12 @@ def create_app(
             "clinician": clinician,
             "title": title,
             "transcript": transcript,
+            "reviewStatus": "PENDING",
+            "patient": raw.get("patient"),
+            "chiefComplaint": raw.get("chief_complaint"),
+            "disposition": raw.get("disposition"),
+            "recordMetadata": raw.get("record_metadata"),
+            "processingMetadata": raw.get("processing_metadata"),
             "entry": entries,
             "observations": observations,
             "vitals": raw.get("vitals") or [],
@@ -246,32 +311,37 @@ def create_app(
         }
 
         try:
-            block = ledger.append_record(
-                encounter_id=encounter_id,
-                unit=unit,
-                clinician=clinician,
-                title=title,
-                transcript=transcript,
-                payload=core_payload,
-                timestamp=timestamp,
+            block = await asyncio.to_thread(
+                ledger.append_record,
+                encounter_id,
+                unit,
+                clinician,
+                title,
+                transcript,
+                core_payload,
+                timestamp,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+        # On idempotent replay, return the exact sealed payload so hashes always match.
+        sealed_payload = block.get("payload") or core_payload
+        sealed_raw = sealed_payload.get("raw_extraction") or raw
         pdf_document = build_pdf_document(
-            raw=raw,
+            raw=sealed_raw,
             encounter_id=encounter_id,
             timestamp=block["timestamp"],
-            unit=unit,
-            clinician=clinician,
+            unit=block["unit"],
+            clinician=block["clinician"],
             audit_hash=block["block_hash"],
             payload_hash=block["payload_hash"],
             previous_hash=block["previous_hash"],
             verification_valid=True,
+            review_status=str(sealed_payload.get("reviewStatus") or "PENDING"),
         )
 
         return {
-            **core_payload,
+            **sealed_payload,
             "timestamp": block["timestamp"],
             "auditHash": block["block_hash"],
             "payloadHash": block["payload_hash"],
@@ -279,9 +349,145 @@ def create_app(
             "pdfDocument": pdf_document,
         }
 
-    @app.get("/api/history")
-    async def history(limit: int = 100, include_pdf: bool = False) -> dict[str, Any]:
-        records, verification = ledger.list_records_with_verification(limit=limit)
+    @app.get("/api/records/{encounter_id}", dependencies=[Depends(_verify_auth)])
+    async def get_record(encounter_id: str, include_pdf: bool = False) -> dict[str, Any]:
+        rec = await asyncio.to_thread(ledger.get_record, encounter_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Encounter '{encounter_id}' not found")
+        payload = rec["payload"]
+        note_obj: dict[str, Any] = {
+            **payload,
+            "auditHash": rec["block_hash"],
+            "payloadHash": rec["payload_hash"],
+            "previousHash": rec["previous_hash"],
+        }
+        if include_pdf:
+            note_obj["pdfDocument"] = build_pdf_document(
+                raw=payload.get("raw_extraction") or {"source_text": rec["transcript"]},
+                encounter_id=rec["encounter_id"],
+                timestamp=rec["timestamp"],
+                unit=rec["unit"],
+                clinician=rec["clinician"],
+                audit_hash=rec["block_hash"],
+                payload_hash=rec["payload_hash"],
+                previous_hash=rec["previous_hash"],
+                verification_valid=bool(rec["verification"]["valid"]),
+                review_status=str(payload.get("reviewStatus") or "PENDING"),
+            )
+        return {
+            "id": rec["encounter_id"],
+            "title": rec["title"],
+            "time": rec["timestamp"],
+            "status": rec["status"],
+            "transcript": rec["transcript"],
+            "note": note_obj,
+            "verification": rec["verification"],
+        }
+
+    @app.post("/api/records/{encounter_id}/amend", dependencies=[Depends(_verify_auth)])
+    async def amend_record(encounter_id: str, req: AmendRequest) -> dict[str, Any]:
+        """Append an immutable amended/reviewed version of a sealed encounter."""
+        existing = await asyncio.to_thread(ledger.get_record, encounter_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"Encounter '{encounter_id}' not found")
+
+        base_payload = dict(existing["payload"])
+        new_id = await asyncio.to_thread(ledger.next_amendment_id, encounter_id)
+        unit = req.unit.strip() or existing["unit"]
+        clinician = req.clinician.strip() or existing["clinician"]
+        transcript = req.transcript.strip() if req.transcript is not None else existing["transcript"]
+        if not transcript:
+            raise HTTPException(status_code=400, detail="Amended transcript cannot be empty")
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        entries = req.entry if req.entry is not None else base_payload.get("entry") or []
+        observations = req.observations if req.observations is not None else base_payload.get("observations") or []
+        vitals = req.vitals if req.vitals is not None else base_payload.get("vitals") or []
+        alerts = req.alerts if req.alerts is not None else base_payload.get("alerts") or []
+        hist = req.historical_context if req.historical_context is not None else base_payload.get("historicalContext") or []
+        patient = req.patient if req.patient is not None else base_payload.get("patient")
+        chief_complaint = req.chief_complaint if req.chief_complaint is not None else base_payload.get("chiefComplaint")
+        disposition = req.disposition if req.disposition is not None else base_payload.get("disposition")
+        title = (req.title or "").strip() or summarize_entries(entries, observations)
+
+        raw_extraction = dict(base_payload.get("raw_extraction") or {})
+        raw_extraction.update(
+            {
+                "source_text": transcript,
+                "patient": patient,
+                "chief_complaint": chief_complaint,
+                "disposition": disposition,
+                "vitals": vitals,
+                "alerts": alerts,
+                "historical_context": hist,
+            }
+        )
+
+        amended_payload: dict[str, Any] = {
+            **base_payload,
+            "encounterId": new_id,
+            "supersedes": encounter_id,
+            "timestamp": timestamp,
+            "unit": unit,
+            "clinician": clinician,
+            "title": title,
+            "transcript": transcript,
+            "reviewStatus": req.review_status,
+            "amendmentNote": (req.amendment_note or "").strip() or None,
+            "patient": patient,
+            "chiefComplaint": chief_complaint,
+            "disposition": disposition,
+            "entry": entries,
+            "observations": observations,
+            "vitals": vitals,
+            "alerts": alerts,
+            "historicalContext": hist,
+            "raw_extraction": raw_extraction,
+        }
+
+        block = await asyncio.to_thread(
+            ledger.append_record,
+            new_id,
+            unit,
+            clinician,
+            title,
+            transcript,
+            amended_payload,
+            timestamp,
+        )
+        pdf_document = build_pdf_document(
+            raw=raw_extraction,
+            encounter_id=new_id,
+            timestamp=block["timestamp"],
+            unit=unit,
+            clinician=clinician,
+            audit_hash=block["block_hash"],
+            payload_hash=block["payload_hash"],
+            previous_hash=block["previous_hash"],
+            verification_valid=True,
+            review_status=req.review_status,
+        )
+        return {
+            **amended_payload,
+            "auditHash": block["block_hash"],
+            "payloadHash": block["payload_hash"],
+            "previousHash": block["previous_hash"],
+            "pdfDocument": pdf_document,
+        }
+
+    @app.get("/api/history", dependencies=[Depends(_verify_auth)])
+    async def history(
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+        search: str | None = Query(default=None),
+        include_pdf: bool = False,
+    ) -> dict[str, Any]:
+        records, verification, total_count = await asyncio.to_thread(
+            ledger.list_records_with_verification,
+            limit,
+            offset,
+            search,
+        )
         items = []
         for rec in records:
             payload = rec["payload"]
@@ -302,6 +508,7 @@ def create_app(
                     payload_hash=rec["payload_hash"],
                     previous_hash=rec["previous_hash"],
                     verification_valid=bool(verification["valid"]),
+                    review_status=str(payload.get("reviewStatus") or "PENDING"),
                 )
             items.append(
                 {
@@ -313,28 +520,47 @@ def create_app(
                     "note": note_obj,
                 }
             )
-        return {"items": items, "verification": verification}
+        return {
+            "items": items,
+            "total_count": total_count,
+            "limit": limit,
+            "offset": offset,
+            "verification": verification,
+        }
 
-    @app.get("/api/ledger/verify")
+    @app.get("/api/ledger/verify", dependencies=[Depends(_verify_auth)])
     async def verify_ledger() -> dict[str, Any]:
-        return ledger.verify_chain()
+        return await asyncio.to_thread(ledger.verify_chain)
 
     @app.websocket("/ws/transcribe")
     async def ws_transcribe(websocket: WebSocket) -> None:
+        if api_key:
+            token = websocket.query_params.get("api_key") or websocket.headers.get("x-api-key") or ""
+            auth = websocket.headers.get("authorization") or ""
+            bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            if token != api_key and bearer != api_key:
+                await websocket.close(code=1008)
+                return
+
         await websocket.accept()
-        stt = _ensure_stt()
+        stt = await asyncio.to_thread(_ensure_stt)
         if stt is None:
             await websocket.send_json({"type": "error", "message": "Offline STT model not loaded"})
             await websocket.close(code=1011)
             return
 
+        if state["stt_lock"].locked():
+            await websocket.send_json({"type": "error", "message": "STT engine is busy with another request"})
+            await websocket.close(code=1013)
+            return
+
         loop = asyncio.get_running_loop()
-        event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
+        event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=128)
         pcm_buf = bytearray()
         final_parts: list[str] = []
         active = False
 
-        async with state["ws_lock"]:
+        async with state["stt_lock"]:
             prev_cb = stt.on_event
 
             def _on_event(ev: TranscriptionEvent) -> None:
@@ -364,7 +590,6 @@ def create_app(
             try:
                 await websocket.send_json({"type": "ready"})
                 frame_bytes = stt.config.frame_samples * 2
-                import numpy as np
 
                 while True:
                     packet = await websocket.receive()
@@ -383,7 +608,12 @@ def create_app(
                             active = True
                         elif kind in ("stop", "stop_browser_mic"):
                             if active:
-                                pcm_buf.clear()
+                                # Zero-pad and flush any trailing partial PCM frame instead of dropping it.
+                                if pcm_buf:
+                                    padded = bytes(pcm_buf) + bytes(frame_bytes - (len(pcm_buf) % frame_bytes or frame_bytes))
+                                    samples = np.frombuffer(padded[:frame_bytes], dtype=np.int16).astype(np.float32) / 32768.0
+                                    pcm_buf.clear()
+                                    await asyncio.to_thread(stt.push_audio_frame, samples)
                                 await asyncio.to_thread(stt.stop_stream_session)
                                 active = False
                             await websocket.send_json(
@@ -400,7 +630,12 @@ def create_app(
                                 active = False
                             break
                     elif packet.get("bytes") is not None and active:
-                        pcm_buf.extend(packet["bytes"])
+                        chunk = packet["bytes"]
+                        if len(chunk) > MAX_WS_BINARY_BYTES:
+                            await websocket.send_json({"type": "error", "message": "Audio chunk too large"})
+                            await websocket.close(code=1009)
+                            break
+                        pcm_buf.extend(chunk)
                         while len(pcm_buf) >= frame_bytes:
                             raw_chunk = bytes(pcm_buf[:frame_bytes])
                             del pcm_buf[:frame_bytes]

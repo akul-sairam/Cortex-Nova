@@ -7,6 +7,9 @@
     "source_text",
     "events",
     "observations",
+    "vitals",
+    "alerts",
+    "historical_context",
     "processing_status"
   ],
   "properties": {
@@ -20,41 +23,35 @@
         "warnings"
       ],
       "properties": {
-        "record_start_time": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "source_text": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "source_start": {
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "source_end": {
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "warnings": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
+        "record_start_time": { "type": ["string", "null"] },
+        "source_text": { "type": ["string", "null"] },
+        "source_start": { "type": ["integer", "null"], "minimum": 0 },
+        "source_end": { "type": ["integer", "null"], "minimum": 0 },
+        "warnings": { "type": "array", "items": { "type": "string" } }
       }
     },
-    "source_text": {
-      "type": "string"
+    "patient": {
+      "type": "object",
+      "properties": {
+        "name": { "type": ["string", "null"] },
+        "patient_id": { "type": ["string", "null"] },
+        "age": { "type": ["integer", "null"], "minimum": 0, "maximum": 125 },
+        "age_unit": { "enum": ["years", "months", "weeks", "days", null] },
+        "sex": { "type": ["string", "null"] },
+        "weight": {
+          "type": ["object", "null"],
+          "properties": {
+            "value": { "type": "number", "exclusiveMinimum": 0 },
+            "unit": { "enum": ["kg", "lbs"] }
+          },
+          "required": ["value", "unit"]
+        },
+        "allergy_status": { "enum": ["NKDA", "REPORTED", "UNKNOWN"] }
+      }
     },
+    "chief_complaint": { "type": ["string", "null"] },
+    "disposition": { "type": ["string", "null"] },
+    "source_text": { "type": "string" },
     "events": {
       "type": "array",
       "items": {
@@ -62,203 +59,100 @@
           {
             "type": "object",
             "required": [
-              "event_id",
-              "event_type",
-              "event_time",
-              "medication",
-              "dose",
-              "route",
-              "reason",
-              "status",
-              "source_text",
-              "source_start",
-              "source_end",
-              "warnings",
-              "review_status"
+              "event_id", "event_type", "event_time", "medication",
+              "dose", "route", "reason", "status",
+              "source_text", "source_start", "source_end", "warnings", "review_status"
             ],
             "properties": {
-              "event_id": {
-                "type": "string"
-              },
-              "event_type": {
-                "const": "medication_administration"
-              },
-              "event_time": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
+              "event_id": { "type": "string" },
+              "event_type": { "const": "medication_administration" },
+              "event_time": { "type": ["string", "null"] },
               "medication": {
                 "type": "object",
-                "required": [
-                  "name",
-                  "source_text",
-                  "source_start",
-                  "source_end"
-                ],
+                "required": ["name", "source_text", "source_start", "source_end"],
                 "properties": {
-                  "name": {
-                    "type": "string"
-                  },
-                  "source_text": {
-                    "type": "string"
-                  },
-                  "source_start": {
-                    "type": "integer"
-                  },
-                  "source_end": {
-                    "type": "integer"
-                  }
+                  "name": { "type": "string" },
+                  "source_text": { "type": "string" },
+                  "source_start": { "type": "integer", "minimum": 0 },
+                  "source_end": { "type": "integer", "minimum": 0 }
                 }
               },
               "dose": {
-                "type": [
-                  "object",
-                  "null"
-                ]
+                "type": ["object", "null"],
+                "properties": {
+                  "value": { "type": "number" },
+                  "unit": { "type": "string" },
+                  "source_text": { "type": "string" },
+                  "source_start": { "type": "integer", "minimum": 0 },
+                  "source_end": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["value", "unit"]
               },
               "route": {
-                "type": [
-                  "object",
-                  "null"
-                ]
+                "type": ["object", "null"],
+                "properties": {
+                  "value": { "type": "string" },
+                  "source_text": { "type": "string" },
+                  "source_start": { "type": "integer", "minimum": 0 },
+                  "source_end": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["value"]
               },
-              "reason": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
+              "reason": { "type": ["string", "null"] },
               "status": {
-                "enum": [
-                  "ADMINISTERED",
-                  "NOT_ADMINISTERED",
-                  "PLANNED",
-                  "WITHHELD",
-                  "UNCERTAIN",
-                  "NEEDS_REVIEW"
-                ]
+                "enum": ["ADMINISTERED", "NOT_ADMINISTERED", "PLANNED", "WITHHELD", "UNCERTAIN", "NEEDS_REVIEW"]
               },
-              "source_text": {
-                "type": "string"
-              },
-              "source_start": {
-                "type": "integer"
-              },
-              "source_end": {
-                "type": "integer"
-              },
-              "warnings": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "review_status": {
-                "const": "PENDING"
-              }
+              "source_text": { "type": "string" },
+              "source_start": { "type": "integer", "minimum": 0 },
+              "source_end": { "type": "integer", "minimum": 0 },
+              "warnings": { "type": "array", "items": { "type": "string" } },
+              "review_status": { "enum": ["PENDING", "APPROVED", "EDITED", "REJECTED"] }
             }
           },
           {
             "type": "object",
             "required": [
-              "event_id",
-              "event_type",
-              "event_time",
-              "procedure",
-              "status",
-              "confirmation_time",
-              "source_text",
-              "source_start",
-              "source_end",
-              "warnings",
-              "review_status"
+              "event_id", "event_type", "event_time", "procedure", "status",
+              "confirmation_time", "source_text", "source_start", "source_end",
+              "warnings", "review_status"
             ],
             "properties": {
-              "event_id": {
-                "type": "string"
-              },
-              "event_type": {
-                "const": "procedure"
-              },
-              "event_time": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
+              "event_id": { "type": "string" },
+              "event_type": { "const": "procedure" },
+              "event_time": { "type": ["string", "null"] },
               "procedure": {
                 "type": "object",
-                "required": [
-                  "name",
-                  "source_text",
-                  "source_start",
-                  "source_end"
-                ],
+                "required": ["name", "source_text", "source_start", "source_end"],
                 "properties": {
-                  "name": {
-                    "type": "string"
-                  },
-                  "source_text": {
-                    "type": "string"
-                  },
-                  "source_start": {
-                    "type": "integer"
-                  },
-                  "source_end": {
-                    "type": "integer"
+                  "name": { "type": "string" },
+                  "source_text": { "type": "string" },
+                  "source_start": { "type": "integer", "minimum": 0 },
+                  "source_end": { "type": "integer", "minimum": 0 },
+                  "flow_rate": {
+                    "type": "object",
+                    "required": ["value", "unit"],
+                    "properties": {
+                      "value": { "type": "number" },
+                      "unit": { "type": "string" },
+                      "source_text": { "type": "string" },
+                      "source_start": { "type": "integer", "minimum": 0 },
+                      "source_end": { "type": "integer", "minimum": 0 }
+                    }
                   }
                 }
               },
               "status": {
-                "enum": [
-                  "PERFORMED",
-                  "NEEDS_REVIEW"
-                ]
+                "enum": ["PERFORMED", "NOT_ADMINISTERED", "WITHHELD", "PLANNED", "UNCERTAIN", "NEEDS_REVIEW"]
               },
-              "confirmation_time": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "confirmation_source_text": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "confirmation_source_start": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "confirmation_source_end": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "source_text": {
-                "type": "string"
-              },
-              "source_start": {
-                "type": "integer"
-              },
-              "source_end": {
-                "type": "integer"
-              },
-              "warnings": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "review_status": {
-                "const": "PENDING"
-              }
+              "confirmation_time": { "type": ["string", "null"] },
+              "confirmation_source_text": { "type": ["string", "null"] },
+              "confirmation_source_start": { "type": ["integer", "null"], "minimum": 0 },
+              "confirmation_source_end": { "type": ["integer", "null"], "minimum": 0 },
+              "source_text": { "type": "string" },
+              "source_start": { "type": "integer", "minimum": 0 },
+              "source_end": { "type": "integer", "minimum": 0 },
+              "warnings": { "type": "array", "items": { "type": "string" } },
+              "review_status": { "enum": ["PENDING", "APPROVED", "EDITED", "REJECTED"] }
             }
           }
         ]
@@ -269,71 +163,50 @@
       "items": {
         "type": "object",
         "required": [
-          "observation_id",
-          "event_type",
-          "observation",
-          "status",
-          "event_time",
-          "source_text",
-          "source_start",
-          "source_end",
-          "review_status"
+          "observation_id", "event_type", "observation", "status", "event_time",
+          "source_text", "source_start", "source_end", "review_status"
         ],
         "properties": {
-          "observation_id": {
-            "type": "string"
-          },
-          "event_type": {
-            "const": "clinical_observation"
-          },
-          "observation": {
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "PRESENT",
-              "NEGATED",
-              "UNCERTAIN"
-            ]
-          },
-          "event_time": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "source_text": {
-            "type": "string"
-          },
-          "source_start": {
-            "type": "integer"
-          },
-          "source_end": {
-            "type": "integer"
-          },
-          "observation_source_start": {
-            "type": "integer"
-          },
-          "observation_source_end": {
-            "type": "integer"
-          },
-          "warnings": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "review_status": {
-            "const": "PENDING"
-          }
+          "observation_id": { "type": "string" },
+          "event_type": { "const": "clinical_observation" },
+          "observation": { "type": "string" },
+          "status": { "enum": ["PRESENT", "NEGATED", "UNCERTAIN"] },
+          "event_time": { "type": ["string", "null"] },
+          "source_text": { "type": "string" },
+          "source_start": { "type": "integer", "minimum": 0 },
+          "source_end": { "type": "integer", "minimum": 0 },
+          "observation_source_start": { "type": "integer", "minimum": 0 },
+          "observation_source_end": { "type": "integer", "minimum": 0 },
+          "warnings": { "type": "array", "items": { "type": "string" } },
+          "review_status": { "enum": ["PENDING", "APPROVED", "EDITED", "REJECTED"] }
         }
       }
     },
-    "processing_status": {
-      "enum": [
-        "COMPLETED",
-        "NO_SOURCE_TEXT"
-      ]
-    }
+    "vitals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["label", "value", "unit", "abnormal"],
+        "properties": {
+          "label": { "type": "string" },
+          "value": { "type": "string" },
+          "unit": { "type": "string" },
+          "abnormal": { "type": "boolean" },
+          "time": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "alerts": { "type": "array", "items": { "type": "string" } },
+    "historical_context": { "type": "array", "items": { "type": "string" } },
+    "processing_metadata": {
+      "type": "object",
+      "properties": {
+        "ner_requested": { "type": "boolean" },
+        "ner_used": { "type": "boolean" },
+        "ner_fallback": { "type": "boolean" },
+        "model_name": { "type": ["string", "null"] }
+      }
+    },
+    "processing_status": { "enum": ["COMPLETED", "NO_SOURCE_TEXT", "PARTIAL", "FAILED"] }
   }
 }

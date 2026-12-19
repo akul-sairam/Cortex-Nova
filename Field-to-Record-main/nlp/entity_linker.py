@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .event_segmenter import ClinicalSegment
@@ -19,10 +20,21 @@ class MedicationEvent:
     segment_end: int
 
 
-def _nearest(items: list, anchor: int) -> object | None:
+_MED_BOUNDARY_RE = re.compile(r";|,(?!\d)|\b(?:and|but|then)\b", re.IGNORECASE)
+
+
+def _span_distance(item_start: int, item_end: int, anchor_start: int, anchor_end: int) -> int:
+    if item_end <= anchor_start:
+        return anchor_start - item_end
+    if item_start >= anchor_end:
+        return item_start - anchor_end
+    return 0
+
+
+def _nearest(items: list, anchor_start: int, anchor_end: int) -> object | None:
     if not items:
         return None
-    return min(items, key=lambda item: abs((item.start - anchor)))
+    return min(items, key=lambda item: _span_distance(item.start, item.end, anchor_start, anchor_end))
 
 
 def link_medication_events(
@@ -67,24 +79,54 @@ def link_medication_events(
             if context.start <= item[1] and item[2] <= context.end
         ]
 
+        # Detect pre-nominal dose pattern ("Gave 4 mg morphine and 500 mg paracetamol")
+        # where each dose sits immediately before its own drug name.
+        dose_owner: dict[int, int] = {}
+        assigned_doses: set[int] = set()
+        for med_idx, (_, med_start, _) in enumerate(segment_medications):
+            prev_med_end = segment_medications[med_idx - 1][2] if med_idx > 0 else context.start
+            preceding = [
+                d for d in segment_doses
+                if id(d) not in assigned_doses and prev_med_end <= d.start and d.end <= med_start
+            ]
+            if preceding:
+                candidate = preceding[-1]
+                gap = text[candidate.end:med_start]
+                if re.fullmatch(r"\s*(?:of\s+)?", gap, re.IGNORECASE):
+                    dose_owner[med_idx] = id(candidate)
+                    assigned_doses.add(id(candidate))
+
         for index, (name, start, end) in enumerate(segment_medications):
-            zone_start = (
-                context.start
-                if index == 0
-                else (segment_medications[index - 1][2] + start + 1) // 2
-            )
-            zone_end = (
-                context.end
-                if index + 1 == len(segment_medications)
-                else (end + segment_medications[index + 1][1] + 1) // 2
-            )
-            dose = _nearest(
-                [item for item in segment_doses if zone_start <= item.start < zone_end],
-                start,
-            )
+            if index == 0:
+                zone_start = context.start
+            else:
+                prev_end = segment_medications[index - 1][2]
+                delims = list(_MED_BOUNDARY_RE.finditer(text, prev_end, start))
+                zone_start = delims[-1].end() if delims else (prev_end + start + 1) // 2
+
+            if index + 1 == len(segment_medications):
+                zone_end = context.end
+            else:
+                next_start = segment_medications[index + 1][1]
+                delims = list(_MED_BOUNDARY_RE.finditer(text, end, next_start))
+                zone_end = delims[0].start() if delims else (end + next_start + 1) // 2
+
+            if index in dose_owner:
+                dose: object | None = next(d for d in segment_doses if id(d) == dose_owner[index])
+            else:
+                dose = _nearest(
+                    [
+                        item for item in segment_doses
+                        if id(item) not in assigned_doses and zone_start <= item.start < zone_end
+                    ],
+                    start,
+                    end,
+                )
+
             route = _nearest(
                 [item for item in segment_routes if zone_start <= item.start < zone_end],
                 start,
+                end,
             )
             if len(segment_times) == 1:
                 event_time = segment_times[0][0]
@@ -108,4 +150,3 @@ def link_medication_events(
                 segment_end=context.end,
             ))
     return events
-

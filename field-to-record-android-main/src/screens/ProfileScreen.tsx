@@ -4,45 +4,69 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
-  TouchableOpacity,
-  View,
+  StyleSheet,
   Text,
   TextInput,
-  StyleSheet,
+  TouchableOpacity,
+  View,
 } from 'react-native';
 import { checkBackend, extractNote, getBaseUrl, setBaseUrl, verifyAuditLedger } from '../api';
 import {
+  clearAllLocalRecords,
+  loadApiKey,
   loadHistory,
   loadProfile,
   replaceLocalDraftWithSynced,
+  saveApiKey,
+  saveMedAsrTermsAccepted,
   saveProfile,
 } from '../storage';
 import type { HealthStatus, LedgerVerifyResult } from '../types';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import StatusBadge from '../components/StatusBadge';
-import { colors, spacing, font, radius } from '../theme';
+import { colors, font, radius, spacing } from '../theme';
 
 type Props = {
   pendingCount: number;
+  initialHealth?: HealthStatus | null;
   onStatusRefresh: () => Promise<void>;
 };
 
-export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) {
+const VALID_URL_RE = /^https?:\/\/[^/\s]+(:\d+)?(\/.*)?$/i;
+
+export default function ProfileScreen({
+  pendingCount,
+  initialHealth = null,
+  onStatusRefresh,
+}: Props) {
   const [clinicianName, setClinicianName] = useState('Field Paramedic');
   const [unitCallSign, setUnitCallSign] = useState('Medic 1');
   const [backendUrl, setBackendUrl] = useState('');
-  const [backendHealth, setBackendHealth] = useState<HealthStatus | null>(null);
+  const [apiKey, setApiKey] = useState('');
+  const [backendHealth, setBackendHealth] = useState<HealthStatus | null>(initialHealth);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [testingConnection, setTestingConnection] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [ledgerCheck, setLedgerCheck] = useState<LedgerVerifyResult | null>(null);
+
+  useEffect(() => {
+    if (initialHealth && !backendHealth && !connectionError) {
+      setBackendHealth(initialHealth);
+    }
+  }, [backendHealth, connectionError, initialHealth]);
+
   const loadSettings = useCallback(async () => {
-    const [profile, savedUrl] = await Promise.all([loadProfile(), getBaseUrl()]);
+    const [profile, savedUrl, savedKey] = await Promise.all([
+      loadProfile(),
+      getBaseUrl(),
+      loadApiKey(),
+    ]);
     setClinicianName(profile.clinicianName);
     setUnitCallSign(profile.unitCallSign);
     setBackendUrl(savedUrl);
+    setApiKey(savedKey);
   }, []);
 
   useEffect(() => {
@@ -52,6 +76,7 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
   const handleSaveProfile = async () => {
     try {
       const saved = await saveProfile({ clinicianName, unitCallSign });
+      await saveApiKey(apiKey);
       setClinicianName(saved.clinicianName);
       setUnitCallSign(saved.unitCallSign);
       Alert.alert('Saved', `Updated ${saved.clinicianName} (${saved.unitCallSign}).`);
@@ -61,22 +86,24 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
   };
 
   const handleTestConnection = async () => {
-    const trimmedUrl = backendUrl.trim();
-    if (!trimmedUrl) {
-      setConnectionError('Enter the backend address, including http:// and the port.');
+    const trimmedUrl = backendUrl.trim().replace(/\/+$/, '');
+    if (!trimmedUrl || !VALID_URL_RE.test(trimmedUrl)) {
+      setBackendHealth(null);
+      setConnectionError('Enter a valid address including http:// or https:// and host/port.');
       return;
     }
     setTestingConnection(true);
     setConnectionError(null);
     setBackendHealth(null);
     try {
-      const savedUrl = await setBaseUrl(trimmedUrl);
-      setBackendUrl(savedUrl);
-      const health = await checkBackend(savedUrl);
-      setBackendHealth(health);
+      const health = await checkBackend(trimmedUrl);
       if (!health) {
         setConnectionError('No response from this address. Check the server and network.');
+        return;
       }
+      const savedUrl = await setBaseUrl(trimmedUrl);
+      setBackendUrl(savedUrl);
+      setBackendHealth(health);
       await onStatusRefresh();
     } catch (e) {
       setConnectionError(e instanceof Error ? e.message : String(e));
@@ -116,20 +143,33 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
         return;
       }
       let synced = 0;
+      let offline = 0;
+      let failed = 0;
       for (const draft of drafts) {
-        const extracted = await extractNote(draft.transcript!);
-        await replaceLocalDraftWithSynced(draft.id, {
-          id: extracted.encounterId || `ENC-${Date.now()}`,
-          title: extracted.title || draft.title,
-          time: extracted.timestamp || new Date().toISOString(),
-          status: 'verified',
-          transcript: draft.transcript,
-          note: extracted,
-        });
-        synced++;
+        try {
+          const extracted = await extractNote(draft.transcript!, draft.id);
+          if (!extracted.auditHash || extracted.auditHash === 'UNSEALED-OFFLINE') {
+            offline++;
+            continue;
+          }
+          await replaceLocalDraftWithSynced(draft.id, {
+            id: extracted.encounterId || draft.id,
+            title: extracted.title || draft.title,
+            time: extracted.timestamp || new Date().toISOString(),
+            status: 'verified',
+            transcript: draft.transcript,
+            note: extracted,
+          });
+          synced++;
+        } catch {
+          failed++;
+        }
       }
       await onStatusRefresh();
-      Alert.alert('Sync complete', `Synced ${synced} offline draft(s) cleanly.`);
+      Alert.alert(
+        synced > 0 ? 'Sync summary' : 'Sync incomplete',
+        `Sealed: ${synced}\nStill offline: ${offline}\nErrors: ${failed}`,
+      );
     } catch (e: unknown) {
       Alert.alert('Sync failed', e instanceof Error ? e.message : 'Edge backend unreachable.');
     } finally {
@@ -137,21 +177,51 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
     }
   };
 
+  const handleResetTerms = async () => {
+    await saveMedAsrTermsAccepted(false);
+    Alert.alert('Reset', 'MedASR model terms will be shown before your next transcription.');
+  };
+
+  const handleClearLocal = () => {
+    Alert.alert(
+      'Delete all local records?',
+      'This deletes all cached history and unsynced offline drafts from this device. Sealed records on the edge server are unaffected.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear all',
+          style: 'destructive',
+          onPress: async () => {
+            await clearAllLocalRecords();
+            await onStatusRefresh();
+            Alert.alert('Cleared', 'All local records removed from this device.');
+          },
+        },
+      ],
+    );
+  };
+
   const connectionTone = backendHealth
-    ? backendHealth.stt_ready && backendHealth.nlp_ready
+    ? backendHealth.nlp_ready && (backendHealth.stt_ready || Platform.OS === 'android')
       ? 'success'
       : 'warning'
-    : 'danger';
+    : connectionError
+    ? 'danger'
+    : 'warning';
   const connectionLabel = backendHealth
     ? backendHealth.stt_ready && backendHealth.nlp_ready
       ? 'CONNECTED · READY'
+      : backendHealth.nlp_ready
+      ? 'CONNECTED · LOCAL STT'
       : 'CONNECTED · CHECK MODELS'
+    : connectionError
+    ? 'UNREACHABLE'
     : 'NOT TESTED';
 
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.kicker}>FIELD SETTINGS</Text>
         <Text style={styles.title}>Profile & connectivity</Text>
@@ -176,6 +246,18 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
             placeholderTextColor={colors.textMuted}
             accessibilityLabel="Unit call sign"
           />
+          <Text style={styles.fieldLabel}>OPTIONAL EDGE API KEY</Text>
+          <TextInput
+            style={styles.input}
+            value={apiKey}
+            onChangeText={setApiKey}
+            placeholder="Leave blank if server auth is off"
+            placeholderTextColor={colors.textMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+            accessibilityLabel="Optional edge API key"
+          />
           <View style={styles.gap} />
           <Button title="SAVE PROFILE" onPress={handleSaveProfile} />
         </Card>
@@ -192,6 +274,7 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
             onChangeText={value => {
               setBackendUrl(value);
               setBackendHealth(null);
+              setConnectionError(null);
             }}
             placeholder="http://192.168.1.20:8000"
             placeholderTextColor={colors.textMuted}
@@ -204,13 +287,15 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
             <TouchableOpacity
               style={styles.preset}
               onPress={() => handlePresetUrl('http://10.0.2.2:8000')}
-              accessibilityRole="button">
+              accessibilityRole="button"
+              accessibilityHint="Use Android emulator loopback address">
               <Text style={styles.presetText}>ANDROID EMULATOR</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.preset}
               onPress={() => handlePresetUrl('http://127.0.0.1:8000')}
-              accessibilityRole="button">
+              accessibilityRole="button"
+              accessibilityHint="Use USB adb reverse localhost address">
               <Text style={styles.presetText}>ADB REVERSE</Text>
             </TouchableOpacity>
           </View>
@@ -219,11 +304,20 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
               <Text style={styles.bodyText}>Address  ·  {backendUrl}</Text>
               <Text style={styles.bodyText}>Speech model  ·  {backendHealth.asr_model}</Text>
               <Text style={styles.bodyText}>
-                Speech recognition  ·  {backendHealth.stt_ready ? 'READY' : 'NOT READY'}
+                Server STT  ·  {backendHealth.stt_ready ? 'READY' : 'NOT READY'}
               </Text>
               <Text style={styles.bodyText}>
                 Note extraction  ·  {backendHealth.nlp_ready ? 'READY' : 'NOT READY'}
               </Text>
+              <Text style={styles.bodyText}>
+                Biomedical NER  ·  {backendHealth.ner_enabled ? 'ENABLED' : 'RULES ONLY'}
+              </Text>
+              <Text style={styles.bodyText}>
+                Ledger blocks  ·  {backendHealth.ledger_blocks}
+              </Text>
+              {backendHealth.stt_error ? (
+                <Text style={styles.errorText}>STT error: {backendHealth.stt_error}</Text>
+              ) : null}
             </View>
           ) : null}
           {connectionError ? <Text style={styles.errorText}>{connectionError}</Text> : null}
@@ -245,7 +339,13 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
             />
           </View>
           <View style={styles.chainStatus}>
-            <View style={[styles.chainMark, ledgerCheck?.valid === false && styles.chainMarkError]} />
+            <View
+              style={[
+                styles.chainMark,
+                !ledgerCheck && styles.chainMarkNeutral,
+                ledgerCheck?.valid === false && styles.chainMarkError,
+              ]}
+            />
             <View style={styles.chainCopy}>
               <Text style={styles.chainTitle}>
                 {ledgerCheck
@@ -257,7 +357,7 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
               <Text style={styles.chainBody}>
                 {ledgerCheck
                   ? `${ledgerCheck.block_count} blocks checked`
-                  : 'Verify the signed record sequence.'}
+                  : 'Tap Verify to check the sealed record sequence.'}
               </Text>
             </View>
           </View>
@@ -267,7 +367,12 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
                 label={ledgerCheck.valid ? 'CHAIN INTACT' : 'TAMPER DETECTED'}
                 tone={ledgerCheck.valid ? 'success' : 'danger'}
               />
-              <Text style={styles.hash}>HEAD  ·  {ledgerCheck.head_hash}</Text>
+              <Text selectable style={styles.hash}>HEAD  ·  {ledgerCheck.head_hash}</Text>
+              {ledgerCheck.invalid_block_id ? (
+                <Text style={styles.errorText}>
+                  Invalid block #{ledgerCheck.invalid_block_id}
+                </Text>
+              ) : null}
               {ledgerCheck.reason ? <Text style={styles.errorText}>{ledgerCheck.reason}</Text> : null}
             </View>
           ) : null}
@@ -289,6 +394,28 @@ export default function ProfileScreen({ pendingCount, onStatusRefresh }: Props) 
               />
             </View>
           ) : null}
+        </Card>
+
+        <Card>
+          <Text style={styles.sectionTitle}>APP DATA & NOTICES</Text>
+          <Text style={styles.bodyText}>
+            On-device ASR: Quantized MedASR Conformer CTC (subject to Google HAI-DEF Terms & Prohibited Use Policy). Full notices are bundled under app assets/licenses/.
+          </Text>
+          <Text style={styles.bodyText}>
+            Educational/demo app — verify every transcript, dose, route, and time before clinical handover.
+          </Text>
+          <View style={styles.gap} />
+          <Button
+            title="RESET MEDASR TERMS PROMPT"
+            variant="outline"
+            onPress={handleResetTerms}
+          />
+          <View style={styles.gap} />
+          <Button
+            title="CLEAR LOCAL CACHE & DRAFTS"
+            variant="outline"
+            onPress={handleClearLocal}
+          />
         </Card>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -318,10 +445,11 @@ const styles = StyleSheet.create({
   preset: { flex: 1, minHeight: 46, borderWidth: 1.5, borderColor: colors.border, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xs },
   presetText: { color: colors.primary, fontSize: 11, fontWeight: '900', textAlign: 'center' },
   connectionDetails: { marginTop: spacing.md, gap: spacing.xs },
-  bodyText: { color: colors.text, fontSize: font.small, lineHeight: 20 },
+  bodyText: { color: colors.text, fontSize: font.small, lineHeight: 20, marginTop: spacing.xs },
   errorText: { color: colors.danger, fontSize: font.small, lineHeight: 20, marginTop: spacing.sm },
   chainStatus: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, marginTop: spacing.sm, borderRadius: radius.sm, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border },
   chainMark: { width: 18, height: 18, borderRadius: 9, backgroundColor: colors.success, borderWidth: 4, borderColor: colors.successBg },
+  chainMarkNeutral: { backgroundColor: colors.textMuted, borderColor: colors.border },
   chainMarkError: { backgroundColor: colors.danger, borderColor: colors.dangerBg },
   chainCopy: { flex: 1 },
   chainTitle: { color: colors.text, fontSize: font.body, fontWeight: '800' },

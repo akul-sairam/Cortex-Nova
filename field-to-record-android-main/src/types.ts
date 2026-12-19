@@ -4,6 +4,18 @@ export type Dosage = {
   route: string;
 };
 
+export type PatientInfo = {
+  name?: string | null;
+  patient_id?: string | null;
+  age?: number | null;
+  age_unit?: 'years' | 'months' | 'weeks' | 'days' | null;
+  sex?: string | null;
+  weight?: { value: number; unit: 'kg' | 'lbs' } | null;
+  allergy_status?: 'NKDA' | 'REPORTED' | 'UNKNOWN';
+};
+
+export type ReviewStatus = 'PENDING' | 'APPROVED' | 'EDITED' | 'REJECTED';
+
 export type NoteEntry =
   | {
       resource: 'MedicationAdministration';
@@ -12,6 +24,7 @@ export type NoteEntry =
       status?: string;
       reason?: string | null;
       effectiveTime: string;
+      reviewStatus?: ReviewStatus;
       warnings?: string[];
     }
   | {
@@ -20,7 +33,8 @@ export type NoteEntry =
       status?: string;
       performedTime: string;
       confirmationTime?: string | null;
-      details?: string;
+      details?: string | null;
+      reviewStatus?: ReviewStatus;
       warnings?: string[];
     };
 
@@ -29,6 +43,7 @@ export type ObservationEntry = {
   status: string;
   time: string;
   sourceText: string;
+  reviewStatus?: ReviewStatus;
   warnings?: string[];
 };
 
@@ -37,18 +52,31 @@ export type VitalEntry = {
   value: string;
   unit: string;
   abnormal: boolean;
+  time?: string | null;
 };
 
 export type PdfDocumentJson = Record<string, unknown>;
 
+export type RecordMetadata = {
+  record_start_time?: string | null;
+  warnings?: string[];
+};
+
 export type ClinicalNote = {
   resourceType: string;
   encounterId?: string;
+  supersedes?: string;
   timestamp?: string;
   unit?: string;
   clinician?: string;
   title?: string;
   transcript?: string;
+  reviewStatus?: ReviewStatus;
+  amendmentNote?: string | null;
+  patient?: PatientInfo | null;
+  chiefComplaint?: string | null;
+  disposition?: string | null;
+  recordMetadata?: RecordMetadata | null;
   auditHash: string;
   payloadHash?: string;
   previousHash?: string;
@@ -84,6 +112,7 @@ export type HealthStatus = {
   stt_error?: string | null;
   nlp_ready: boolean;
   ner_enabled: boolean;
+  auth_required?: boolean;
   ledger_blocks: number;
 };
 
@@ -92,14 +121,25 @@ export type LedgerVerifyResult = {
   block_count: number;
   head_hash: string;
   invalid_block_id?: number | null;
+  invalid_blocks?: number[];
   reason?: string | null;
+  reasons?: string[];
 };
 
 export type BottomTabKey = 'Record' | 'ViewRecords' | 'Profile';
 
 export type RootStackParamList = {
   MainTabs: { initialTab?: BottomTabKey } | undefined;
-  Transcript: { audioPath: string; streamedTranscript?: string };
-  Note: { transcript: string; savedNote?: ClinicalNote };
-  Pdf: { note: ClinicalNote; transcript?: string };
+  Transcript: { audioPath: string };
+  Note: {
+    transcript: string;
+    savedNote?: ClinicalNote;
+    draftId?: string;
+    verificationValid?: boolean | null;
+  };
+  Pdf: {
+    note: ClinicalNote;
+    transcript?: string;
+    verificationValid?: boolean | null;
+  };
 };

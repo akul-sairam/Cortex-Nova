@@ -44,13 +44,14 @@ object PdfMeasurePass {
     private fun estimateBlockHeight(block: PdfBlock, width: Float): Float = when (block) {
         is HeaderBannerBlock -> 88f
         is CalloutBlock -> 34f + block.alerts.size * 22f
-        is KeyValueGridBlock -> 28f + ceil(block.pairs.size / block.columns.toFloat()).toInt() * 34f
+        is KeyValueGridBlock -> 28f + ceil(block.pairs.size / block.columns.coerceAtLeast(1).toFloat()).toInt() * 34f
         is TableBlock -> estimateTableHeader(block, width) +
-            (block.rows.maxOfOrNull { row ->
-                row.mapIndexed { i, cell ->
+            block.rows.sumOf { row ->
+                val rowHeight = row.mapIndexed { i, cell ->
                     estimateWrappedLines(cell, max(24f, width * block.columnFraction(i))) * 16f
                 }.maxOrNull() ?: 24f
-            }?.times(block.rows.size.coerceAtLeast(1))?.plus(18f) ?: 48f)
+                rowHeight.toDouble()
+            }.toFloat() + 18f
         is TextSectionBlock -> 30f +
             estimateWrappedLines(block.body, width) * 15f
         is SealBlock -> 30f + block.entries.size * 26f

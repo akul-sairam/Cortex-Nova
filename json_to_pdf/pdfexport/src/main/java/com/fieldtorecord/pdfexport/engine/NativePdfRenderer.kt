@@ -136,11 +136,24 @@ object NativePdfRenderer {
                 opened = null
             }
 
-            document.writeTo(outputStream)
-            return PdfRenderStats(totalPages, 0L)
+            var bytesWritten = 0L
+            val counting = object : OutputStream() {
+                override fun write(b: Int) {
+                    outputStream.write(b)
+                    bytesWritten++
+                }
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    outputStream.write(b, off, len)
+                    bytesWritten += len
+                }
+                override fun flush() = outputStream.flush()
+            }
+            document.writeTo(counting)
+            counting.flush()
+            return PdfRenderStats(totalPages, bytesWritten)
         } finally {
-            opened?.let { document.finishPage(it) }
-            document.close()
+            opened?.let { runCatching { document.finishPage(it) } }
+            runCatching { document.close() }
         }
     }
 
@@ -154,7 +167,8 @@ object NativePdfRenderer {
         blocks.forEach { block ->
             when (block) {
                 is HeaderBannerBlock -> {
-                    builder.emit(72f) { canvas, top ->
+                    val bannerHeight = if (block.subtitle.isNotBlank()) 84f else 72f
+                    builder.emit(bannerHeight) { canvas, top ->
                         drawHeaderBanner(canvas, block, top, config, paints)
                     }
                 }
@@ -376,7 +390,12 @@ object NativePdfRenderer {
         val title = header?.title ?: "Document"
         val titlePaint = paints.textPaint(8f, true, config.textColor)
         canvas.drawText(title.take(70), config.marginPt, config.marginPt + 8f, titlePaint)
-        val subPaint = paints.textPaint(7f, false, config.textColor)
+        val statusAccent = when (header?.statusSeverity) {
+            PdfStatusSeverity.CRITICAL -> config.criticalColor
+            PdfStatusSeverity.WARNING -> config.warningColor
+            else -> config.textColor
+        }
+        val subPaint = paints.textPaint(7f, header?.statusSeverity != PdfStatusSeverity.NORMAL, statusAccent)
         canvas.drawText(
             "$documentId  |  $status",
             config.marginPt,
@@ -425,10 +444,16 @@ object NativePdfRenderer {
         }
         val paint = paints.textPaint(16f, true, config.textColor)
         canvas.drawText(block.title.take(90), config.marginPt, startY + 18f, paint)
+        var cursorY = startY + 34f
+        if (block.subtitle.isNotBlank()) {
+            val subtitlePaint = paints.textPaint(8f, false, config.mutedTextColor)
+            canvas.drawText(block.subtitle.take(110), config.marginPt, cursorY, subtitlePaint)
+            cursorY += 14f
+        }
         val meta = paints.textPaint(8f, false, config.mutedTextColor)
-        canvas.drawText("${block.documentId} | ${block.generatedAt}", config.marginPt, startY + 38f, meta)
+        canvas.drawText("${block.documentId} | ${block.generatedAt}", config.marginPt, cursorY, meta)
         val status = paints.textPaint(8f, true, accent)
-        canvas.drawText(block.statusTag.take(40), config.marginPt, startY + 56f, status)
+        canvas.drawText(block.statusTag.take(40), config.marginPt, cursorY + 18f, status)
     }
 
     private fun measureTableRow(

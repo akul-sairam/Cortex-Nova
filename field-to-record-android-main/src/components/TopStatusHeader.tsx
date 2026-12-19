@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { Platform, View, Text, StyleSheet } from 'react-native';
 import { colors, spacing, font, radius } from '../theme';
 import type { HealthStatus } from '../types';
 
@@ -38,13 +38,13 @@ export default function TopStatusHeader({
     syncLabel = 'CHECKING...';
     badgeBg = colors.warningBg;
     badgeFg = colors.warning;
-  } else if (health && health.stt_ready && health.nlp_ready) {
+  } else if (health && health.nlp_ready && (health.stt_ready || Platform.OS === 'android')) {
     if (pendingCount > 0) {
       syncLabel = `${pendingCount} PENDING`;
       badgeBg = colors.warningBg;
       badgeFg = colors.warning;
     } else {
-      syncLabel = 'ONLINE';
+      syncLabel = health.stt_ready ? 'ONLINE' : 'ONLINE · LOCAL STT';
       badgeBg = colors.successBg;
       badgeFg = colors.success;
     }

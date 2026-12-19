@@ -93,7 +93,32 @@ test('renders main 3-tab layout cleanly', async () => {
   await ReactTestRenderer.act(async () => {
     tree = ReactTestRenderer.create(<App />);
   });
-  const serialized = JSON.stringify(tree?.toJSON());
+  const collectText = (
+    node: ReactTestRenderer.ReactTestRendererJSON | ReactTestRenderer.ReactTestRendererJSON[] | string | null,
+    parts: string[],
+  ) => {
+    if (node == null) {
+      return;
+    }
+    if (typeof node === 'string') {
+      parts.push(node);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        collectText(item, parts);
+      }
+      return;
+    }
+    if (node.children) {
+      for (const child of node.children) {
+        collectText(child as ReactTestRenderer.ReactTestRendererJSON | string, parts);
+      }
+    }
+  };
+  const textParts: string[] = [];
+  collectText(tree?.toJSON() ?? null, textParts);
+  const serialized = textParts.join(' ');
   expect(serialized).toContain('RECORD');
   expect(serialized).toContain('HISTORY');
   expect(serialized).toContain('PROFILE');

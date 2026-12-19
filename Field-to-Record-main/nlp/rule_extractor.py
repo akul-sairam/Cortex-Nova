@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from .ner_extractor import Entity
+from .normalizer import normalize_route, normalize_unit
 
 
 @dataclass(frozen=True)
@@ -24,50 +25,68 @@ class Route:
 
 
 DOSE_PATTERN = re.compile(
-    r"(?<![\w])(\d+(?:\.\d+)?)\s*(mg|mcg|µg|ug|g|mL|ml|L|cc|units?|tablets?|tabs?)(?![\w])",
+    r"(?<![\w.])((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)\s*"
+    r"(mcg/kg/min|mg/kg|mcg/kg|mL/kg|ml/kg|units/kg|mcg/min|mg/hr|mL/hr|ml/hr|units/hr|gtt/min|"
+    r"mg|mcg|µg|ug|g|mL|ml|L|cc|IU|mEq|mmol|units?|tablets?|tabs?|puffs?|sprays?|drops?|patch(?:es)?)(?![\w])",
     re.IGNORECASE,
 )
 
 BRAND_STRENGTH_PATTERN = re.compile(
-    r"\b(?:calpol|dolo|tylenol|crocin|panadol|aspirin|paracetamol|paracetomal|paracetomol|ibuprofen)\s+(\d{2,4})"
-    r"(?!\s*(?:%|/|mmHg|bpm|:))(?=\s|$|[,.;!?])",
+    r"\b(?:calpol|dolo|tylenol|crocin|panadol|aspirin|paracetamol|paracetomal|paracetomol|parasetamol|ibuprofen)[-\s]+(\d{2,4})"
+    r"(?!\s*(?:%|/|mmHg|bpm|:|min(?:ute)?s?|hrs?|hours?|sec(?:ond)?s?|days?|wk|weeks?|mo|months?|y/?o|years?))(?=\s|$|[,.;!?])",
     re.IGNORECASE,
 )
-
 
 TIME_PATTERN = re.compile(
     r"(?<!\d)(?:(?:approximately|approx\.?)\s+)?"
-    r"(?:\d{1,2}:\d{2}(?:\s*(?:AM|PM))?(?!\d)|\b(?:midnight|noon)\b)",
+    r"(?:"
+    r"(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*(?:a\.m\.|p\.m\.|AM|PM)(?!\w))?(?!\d)"
+    r"|(?:1[0-2]|0?[1-9])\s*(?:a\.m\.|p\.m\.|AM|PM)\b"
+    r"|(?:[01]\d|2[0-3])[0-5]\d\s*(?:hrs?|hours?)\b"
+    r"|\b(?:midnight|noon)\b"
+    r")",
     re.IGNORECASE,
 )
 
-
 ROUTE_PATTERN = re.compile(
     r"\b("
-    r"IVPB|IV|IO|IM|SC|IN|"
+    r"IVPB|IVP|IV\s+push|IV|IO|IM|SC|SQ|subQ|ID|PO|SL|NG|OG|PR|ETT|ET|MDI|neb|"
+    r"p\.o\.?|i\.v\.?|i\.m\.?|s\.c\.?|s\.l\.?|i\.o\.?|i\.n\.?|"
     r"intravenously|intravenous|"
     r"intraosseously|intraosseous|"
     r"intramuscularly|intramuscular|"
     r"subcutaneously|subcutaneous|"
     r"intradermally|intradermal|"
     r"intranasally|intranasal|"
-    r"orally|oral|PO|"
-    r"sublingually|sublingual|SL|"
-    r"nebulized|inhaled|topical|rectal"
+    r"orally|oral|"
+    r"sublingually|sublingual|"
+    r"nebulized|nebulised|inhaled|topical|transdermal|rectal|buccal"
     r")\b",
     re.IGNORECASE,
 )
 
+# Case-sensitive uppercase "IN" route only when not acting as the English preposition "in".
+_UPPERCASE_IN_ROUTE = re.compile(r"(?<![A-Za-z])IN(?![A-Za-z])")
+_IN_PREPOSITION_FOLLOW = re.compile(
+    r"^\s+(?:the|a|an|this|that|left|right|both|chest|abdomen|back|arm|leg|head|neck|ambulance|scene|field|room)\b",
+    re.IGNORECASE,
+)
 
 COMMON_MEDICATIONS = (
-    "morphine", "paracetamol", "acetaminophen", "aspirin", "ibuprofen",
-    "adrenaline", "epinephrine", "naloxone", "nitroglycerin", "fentanyl",
+    "morphine", "hydromorphone", "paracetamol", "acetaminophen", "aspirin", "ibuprofen",
+    "adrenaline", "epinephrine", "ephedrine", "noradrenaline", "norepinephrine",
+    "naloxone", "nitroglycerin", "fentanyl", "sufentanil", "alfentanil",
     "ketamine", "midazolam", "ondansetron", "metoprolol", "amiodarone",
     "albuterol", "salbutamol", "insulin", "heparin", "furosemide",
-    "dextrose", "lorazepam", "diazepam", "tranexamic acid", "ketorolac",
-    "ceftriaxone", "diphenhydramine", "normal saline", "adenosine",
-    "paracetomal", "paracetomol",
-    "atropine", "lidocaine", "dopamine", "norepinephrine",
+    "dextrose", "oral glucose", "lorazepam", "diazepam", "tranexamic acid",
+    "ketorolac", "ceftriaxone", "cefepime", "diphenhydramine", "normal saline",
+    "lactated ringer's", "lactated ringers", "adenosine", "atropine",
+    "lidocaine", "lignocaine", "bupivacaine", "dopamine", "dobutamine",
+    "glucagon", "magnesium sulfate", "magnesium", "calcium", "sodium bicarbonate",
+    "dexamethasone", "etomidate", "propofol", "rocuronium", "succinylcholine",
+    "haloperidol", "ipratropium", "clopidogrel", "warfarin", "hydralazine",
+    "hydroxyzine", "pantoprazole", "omeprazole",
+    "paracetomal", "paracetomol", "parasetamol", "ondansatron", "fentanil", "ibuprofin",
     "calpol", "dolo", "tylenol", "crocin", "panadol", "advil", "motrin",
     "brufen", "epipen", "narcan", "zofran", "ventolin", "lasix", "ativan",
     "valium", "txa",
@@ -75,13 +94,26 @@ COMMON_MEDICATIONS = (
 
 MED_ACTION_PATTERN = re.compile(
     r"\b(?:administer(?:ed|ing)?|gave|give|given|plan(?:ned)?\s+to\s+administer|"
-    r"withhold(?:ed)?|held)\b",
+    r"withh(?:e|o)ld(?:ing)?|held|received|ordered|started|pushed|bolused|infusing|applied|took|taken)\b",
     re.IGNORECASE,
 )
 
+_FALLBACK_STOPLIST = {
+    "a", "an", "the", "dose", "no", "not", "patient", "him", "her", "them",
+    "to", "oxygen", "supplemental", "at", "on", "in", "of", "for", "with",
+    "by", "via", "after", "before", "iv", "io", "im", "sc", "po", "sl",
+    "fluid", "fluids", "pressure", "cpr", "care", "support", "therapy",
+    "supply", "dressing", "monitoring", "ecg", "ekg", "intubation", "splint",
+    "tourniquet", "suctioning", "collar", "catheter", "cardiac", "continuous",
+    "direct", "wound", "spinal", "cervical", "oral", "nasal", "non",
+    "bag", "bvm", "aed", "needle", "chest", "pelvic", "blood", "pulse",
+    "active", "high", "low", "slow", "rapid", "normal", "severe", "mild",
+    "moderate", "another", "additional", "repeat", "same", "first", "second",
+}
+
 
 def _number(value: str) -> float | int:
-    number = float(value)
+    number = float(value.replace(",", ""))
     return int(number) if number.is_integer() else number
 
 
@@ -91,7 +123,7 @@ def extract_doses(text: str) -> list[Dose]:
     for match in DOSE_PATTERN.finditer(text):
         doses.append(Dose(
             value=_number(match.group(1)),
-            unit=match.group(2),
+            unit=normalize_unit(match.group(2)),
             text=match.group(0),
             start=match.start(),
             end=match.end(),
@@ -115,14 +147,34 @@ def extract_doses(text: str) -> list[Dose]:
 
 
 def extract_routes(text: str) -> list[Route]:
-    routes = []
+    routes: list[Route] = []
+    occupied: list[tuple[int, int]] = []
     for match in ROUTE_PATTERN.finditer(text):
+        val = match.group(1)
         routes.append(Route(
-            value=match.group(1),
-            normalized="",  # populated by normalizer
+            value=val,
+            normalized=normalize_route(val),
             start=match.start(),
             end=match.end(),
         ))
+        occupied.append((match.start(), match.end()))
+
+    for match in _UPPERCASE_IN_ROUTE.finditer(text):
+        s, e = match.start(), match.end()
+        if any(not (e <= os or s >= oe) for os, oe in occupied):
+            continue
+        if _IN_PREPOSITION_FOLLOW.search(text[e:e + 24]):
+            continue
+        prefix = text[max(0, s - 24):s]
+        if re.search(r"\b(?:mg|mcg|mL|ml|units?|g|dose|naloxone|narcan|midazolam|fentanyl|ketamine)\s+$", prefix, re.IGNORECASE):
+            routes.append(Route(
+                value="IN",
+                normalized="intranasal",
+                start=s,
+                end=e,
+            ))
+
+    routes.sort(key=lambda r: r.start)
     return routes
 
 
@@ -137,6 +189,7 @@ _ALLERGY_OR_HISTORY_CONTEXT = re.compile(
     r"\b(?:allergic\s+to|allergy\s*(?:to|:)|history\s+of|pmh\b|home\s+med(?:ication)?s?[:\s]|takes)\s*[^,.;!?]*$",
     re.IGNORECASE,
 )
+_SUFFIX_ALLERGY = re.compile(r"^\s+allergy\b", re.IGNORECASE)
 _OXYGEN_THERAPY_CONTEXT = re.compile(
     r"\b(?:supplemental\s+oxygen|oxygen\s+(?:therapy|supply|support|administration)|"
     r"(?:administer(?:ed|ing)?|gave|give|given|start(?:ed|ing)?|provided|supplied)"
@@ -145,30 +198,59 @@ _OXYGEN_THERAPY_CONTEXT = re.compile(
 )
 
 
-def extract_medications(text: str, ner_entities: list[Entity]) -> list[tuple[str, int, int]]:
+def _dedupe_longest_spans(spans: dict[tuple[int, int], str]) -> list[tuple[str, int, int]]:
+    """Keep longest non-overlapping span when multiple matchers hit the same phrase."""
+    ordered = sorted(spans.items(), key=lambda kv: (-(kv[0][1] - kv[0][0]), kv[0][0]))
+    kept: list[tuple[tuple[int, int], str]] = []
+    for (s, e), label in ordered:
+        if any(not (e <= ks or s >= ke) for (ks, ke), _ in kept):
+            continue
+        kept.append(((s, e), label))
+    kept.sort(key=lambda item: item[0][0])
+    return [(label, s, e) for (s, e), label in kept]
+
+
+def extract_medications(
+    text: str,
+    ner_entities: list[Entity],
+    procedure_spans: list[tuple[int, int]] | None = None,
+) -> list[tuple[str, int, int]]:
     candidates: dict[tuple[int, int], str] = {}
+    proc_spans = procedure_spans or []
 
     for entity in ner_entities:
         label = entity.label.lower()
         if any(token in label for token in ("med", "drug", "medicine", "chemical")):
+            ent_text = entity.text.strip().lower()
             prefix = text[max(0, entity.start - 64):entity.start]
+            suffix = text[entity.end:min(len(text), entity.end + 16)]
             context = text[max(0, entity.start - 32):min(len(text), entity.end + 48)]
             is_oxygen_therapy = (
-                entity.text.strip().lower() == "oxygen"
+                ent_text == "oxygen"
                 and _OXYGEN_THERAPY_CONTEXT.search(context) is not None
             )
-            if not _ALLERGY_OR_HISTORY_CONTEXT.search(prefix) and not is_oxygen_therapy:
+            is_blood_glucose = (
+                ent_text == "glucose"
+                and re.search(r"\bblood\s+$", prefix, re.IGNORECASE) is not None
+            )
+            if (
+                not _ALLERGY_OR_HISTORY_CONTEXT.search(prefix)
+                and not _SUFFIX_ALLERGY.search(suffix)
+                and not is_oxygen_therapy
+                and not is_blood_glucose
+            ):
                 candidates[(entity.start, entity.end)] = entity.text
 
     for medication in COMMON_MEDICATIONS:
         pattern = re.compile(rf"\b{re.escape(medication)}\b", re.IGNORECASE)
         for match in pattern.finditer(text):
             prefix = text[max(0, match.start() - 64):match.start()]
-            if _ALLERGY_OR_HISTORY_CONTEXT.search(prefix):
+            suffix = text[match.end():min(len(text), match.end() + 16)]
+            if _ALLERGY_OR_HISTORY_CONTEXT.search(prefix) or _SUFFIX_ALLERGY.search(suffix):
                 continue
             candidates[(match.start(), match.end())] = match.group(0)
 
-    # Fall back to the first meaningful noun after an administration action.
+    # Fall back to the first meaningful drug-like word after an administration action.
     for action in MED_ACTION_PATTERN.finditer(text):
         tail = text[action.end():]
         match = re.match(r"^\s*(?:the\s+)?([A-Za-z][A-Za-z-]*)", tail)
@@ -176,11 +258,16 @@ def extract_medications(text: str, ner_entities: list[Entity]) -> list[tuple[str
             word = match.group(1)
             start = action.end() + match.start(1)
             end = action.end() + match.end(1)
-            if word.lower() not in {
-                "a", "an", "the", "dose", "no", "not", "patient", "to", "oxygen",
-                "at", "on", "in", "of", "for", "with", "by", "via", "after", "before",
-            }:
-                candidates.setdefault((start, end), word)
+            if word.lower() in _FALLBACK_STOPLIST:
+                continue
+            prefix = text[max(0, start - 64):start]
+            suffix = text[end:min(len(text), end + 16)]
+            if _ALLERGY_OR_HISTORY_CONTEXT.search(prefix) or _SUFFIX_ALLERGY.search(suffix):
+                continue
+            if any(not (end <= ps or start >= pe) for ps, pe in proc_spans):
+                continue
+            if any(not (end <= cs or start >= ce) for cs, ce in candidates):
+                continue
+            candidates[(start, end)] = word
 
-    return [(text[start:end], start, end) for start, end in sorted(candidates)]
-
+    return _dedupe_longest_spans(candidates)

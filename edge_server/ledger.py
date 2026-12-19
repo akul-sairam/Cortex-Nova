@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 GENESIS_HASH = "0" * 64
+SCHEMA_VERSION = 1
 
 
 def canonical_json(obj: Any) -> str:
@@ -27,11 +28,26 @@ def compute_block_hash(
     timestamp: str,
     unit: str,
     clinician: str,
+    title: str,
+    transcript: str,
     payload_hash: str,
     previous_hash: str,
 ) -> str:
-    raw = f"{encounter_id}|{timestamp}|{unit}|{clinician}|{payload_hash}|{previous_hash}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    """Hash all immutable block fields using canonical JSON array (no delimiter ambiguity)."""
+    encoded = canonical_json(
+        [
+            "v2",
+            encounter_id,
+            timestamp,
+            unit,
+            clinician,
+            title,
+            transcript,
+            payload_hash,
+            previous_hash,
+        ]
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 class AuditLedger:
@@ -69,6 +85,7 @@ class AuditLedger:
                 )
                 """
             )
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             conn.commit()
 
     def append_record(
@@ -89,7 +106,7 @@ class AuditLedger:
             existing = conn.execute(
                 """
                 SELECT id, encounter_id, timestamp, unit, clinician, title,
-                       transcript, payload_hash, previous_hash, block_hash
+                       transcript, payload_json, payload_hash, previous_hash, block_hash
                 FROM ledger_blocks
                 WHERE encounter_id = ?
                 LIMIT 1
@@ -109,9 +126,12 @@ class AuditLedger:
                         "unit": existing["unit"],
                         "clinician": existing["clinician"],
                         "title": existing["title"],
+                        "transcript": existing["transcript"],
+                        "payload": json.loads(existing["payload_json"]),
                         "payload_hash": existing["payload_hash"],
                         "previous_hash": existing["previous_hash"],
                         "block_hash": existing["block_hash"],
+                        "idempotent_replay": True,
                     }
                 raise ValueError(
                     f"Encounter '{encounter_id}' is already sealed in the audit ledger with different clinical content."
@@ -126,6 +146,8 @@ class AuditLedger:
                 timestamp=ts,
                 unit=unit,
                 clinician=clinician,
+                title=title,
+                transcript=transcript,
                 payload_hash=payload_hash,
                 previous_hash=previous_hash,
             )
@@ -160,35 +182,107 @@ class AuditLedger:
             "unit": unit,
             "clinician": clinician,
             "title": title,
+            "transcript": transcript,
+            "payload": payload,
             "payload_hash": payload_hash,
             "previous_hash": previous_hash,
             "block_hash": block_hash,
+            "idempotent_replay": False,
         }
 
-    def list_records_with_verification(
-        self,
-        limit: int = 100,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        verification = self.verify_chain()
-        chain_valid = bool(verification["valid"])
+    def get_record(self, encounter_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
-            rows = conn.execute(
+            row = conn.execute(
                 """
                 SELECT id, encounter_id, timestamp, unit, clinician, title,
                        transcript, payload_json, payload_hash, previous_hash, block_hash
                 FROM ledger_blocks
-                ORDER BY id DESC
-                LIMIT ?
+                WHERE encounter_id = ?
+                LIMIT 1
                 """,
-                (limit,),
+                (encounter_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        verification = self.verify_chain()
+        return {
+            "id": str(row["id"]),
+            "encounter_id": row["encounter_id"],
+            "timestamp": row["timestamp"],
+            "unit": row["unit"],
+            "clinician": row["clinician"],
+            "title": row["title"],
+            "transcript": row["transcript"],
+            "payload": json.loads(row["payload_json"]),
+            "payload_hash": row["payload_hash"],
+            "previous_hash": row["previous_hash"],
+            "block_hash": row["block_hash"],
+            "status": "verified" if verification["valid"] else "unverified",
+            "verification": verification,
+        }
+
+    def next_amendment_id(self, base_encounter_id: str) -> str:
+        """Compute next append-only versioned ID (e.g., ENC-1#v2, ENC-1#v3)."""
+        root_id = base_encounter_id.split("#v", 1)[0]
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT encounter_id FROM ledger_blocks WHERE encounter_id = ? OR encounter_id LIKE ?",
+                (root_id, f"{root_id}#v%"),
+            ).fetchall()
+        max_ver = 1
+        for row in rows:
+            eid = str(row["encounter_id"])
+            if "#v" in eid:
+                try:
+                    max_ver = max(max_ver, int(eid.split("#v", 1)[1]))
+                except ValueError:
+                    continue
+        return f"{root_id}#v{max_ver + 1}"
+
+    def list_records_with_verification(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        search: str | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], int]:
+        safe_limit = max(1, min(500, int(limit)))
+        safe_offset = max(0, int(offset))
+        verification = self.verify_chain()
+        chain_valid = bool(verification["valid"])
+
+        where_sql = ""
+        params: list[Any] = []
+        if search and search.strip():
+            needle = f"%{search.strip()}%"
+            where_sql = "WHERE encounter_id LIKE ? OR title LIKE ? OR transcript LIKE ? OR clinician LIKE ? OR unit LIKE ?"
+            params.extend([needle, needle, needle, needle, needle])
+
+        with self._lock, self._connect() as conn:
+            total_row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM ledger_blocks {where_sql}",
+                tuple(params),
+            ).fetchone()
+            total_count = int(total_row["cnt"]) if total_row else 0
+            rows = conn.execute(
+                f"""
+                SELECT id, encounter_id, timestamp, unit, clinician, title,
+                       transcript, payload_json, payload_hash, previous_hash, block_hash
+                FROM ledger_blocks
+                {where_sql}
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                tuple([*params, safe_limit, safe_offset]),
             ).fetchall()
 
-        status = "verified" if chain_valid else "unverified"
+        invalid_ids = set(verification.get("invalid_blocks") or [])
         out: list[dict[str, Any]] = []
         for row in rows:
+            block_id = int(row["id"])
+            block_ok = chain_valid and block_id not in invalid_ids
             out.append(
                 {
-                    "id": str(row["id"]),
+                    "id": str(block_id),
                     "encounter_id": row["encounter_id"],
                     "timestamp": row["timestamp"],
                     "unit": row["unit"],
@@ -199,13 +293,13 @@ class AuditLedger:
                     "payload_hash": row["payload_hash"],
                     "previous_hash": row["previous_hash"],
                     "block_hash": row["block_hash"],
-                    "status": status,
+                    "status": "verified" if block_ok else "unverified",
                 }
             )
-        return out, verification
+        return out, verification, total_count
 
     def list_records(self, limit: int = 100) -> list[dict[str, Any]]:
-        records, _ = self.list_records_with_verification(limit=limit)
+        records, _, _ = self.list_records_with_verification(limit=limit)
         return records
 
     def count_blocks(self) -> int:
@@ -217,8 +311,8 @@ class AuditLedger:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, encounter_id, timestamp, unit, clinician,
-                       payload_json, payload_hash, previous_hash, block_hash
+                SELECT id, encounter_id, timestamp, unit, clinician, title,
+                       transcript, payload_json, payload_hash, previous_hash, block_hash
                 FROM ledger_blocks
                 ORDER BY id ASC
                 """
@@ -226,56 +320,71 @@ class AuditLedger:
 
         expected_prev = GENESIS_HASH
         head_hash = GENESIS_HASH
+        invalid_blocks: list[int] = []
+        reasons: list[str] = []
+
         for row in rows:
+            block_id = int(row["id"])
             try:
-                recomputed_payload = compute_sha256_json(json.loads(row["payload_json"]))
+                parsed_payload = json.loads(row["payload_json"])
+                recomputed_payload = compute_sha256_json(parsed_payload)
             except Exception:
+                parsed_payload = None
                 recomputed_payload = hashlib.sha256(
                     row["payload_json"].encode("utf-8")
                 ).hexdigest()
 
+            block_failed = False
             if row["payload_hash"] != recomputed_payload:
-                return {
-                    "valid": False,
-                    "block_count": len(rows),
-                    "head_hash": head_hash,
-                    "invalid_block_id": int(row["id"]),
-                    "reason": f"Payload hash mismatch on block {row['id']}",
-                }
+                invalid_blocks.append(block_id)
+                reasons.append(f"Payload hash mismatch on block {block_id}")
+                block_failed = True
+            elif isinstance(parsed_payload, dict) and "transcript" in parsed_payload:
+                if parsed_payload.get("transcript") != row["transcript"]:
+                    invalid_blocks.append(block_id)
+                    reasons.append(f"Transcript column mismatch on block {block_id}")
+                    block_failed = True
 
-            if row["previous_hash"] != expected_prev:
-                return {
-                    "valid": False,
-                    "block_count": len(rows),
-                    "head_hash": head_hash,
-                    "invalid_block_id": int(row["id"]),
-                    "reason": f"Previous hash broken on block {row['id']}",
-                }
+            if not block_failed and row["previous_hash"] != expected_prev:
+                invalid_blocks.append(block_id)
+                reasons.append(f"Previous hash broken on block {block_id}")
+                block_failed = True
 
-            expected_block = compute_block_hash(
-                encounter_id=row["encounter_id"],
-                timestamp=row["timestamp"],
-                unit=row["unit"],
-                clinician=row["clinician"],
-                payload_hash=row["payload_hash"],
-                previous_hash=row["previous_hash"],
-            )
-            if row["block_hash"] != expected_block:
-                return {
-                    "valid": False,
-                    "block_count": len(rows),
-                    "head_hash": head_hash,
-                    "invalid_block_id": int(row["id"]),
-                    "reason": f"Block hash mismatch on block {row['id']}",
-                }
+            if not block_failed:
+                expected_block = compute_block_hash(
+                    encounter_id=row["encounter_id"],
+                    timestamp=row["timestamp"],
+                    unit=row["unit"],
+                    clinician=row["clinician"],
+                    title=row["title"],
+                    transcript=row["transcript"],
+                    payload_hash=row["payload_hash"],
+                    previous_hash=row["previous_hash"],
+                )
+                if row["block_hash"] != expected_block:
+                    invalid_blocks.append(block_id)
+                    reasons.append(f"Block hash mismatch on block {block_id}")
 
             expected_prev = row["block_hash"]
             head_hash = row["block_hash"]
+
+        if invalid_blocks:
+            return {
+                "valid": False,
+                "block_count": len(rows),
+                "head_hash": head_hash,
+                "invalid_block_id": invalid_blocks[0],
+                "invalid_blocks": invalid_blocks,
+                "reason": reasons[0],
+                "reasons": reasons,
+            }
 
         return {
             "valid": True,
             "block_count": len(rows),
             "head_hash": head_hash if rows else GENESIS_HASH,
             "invalid_block_id": None,
+            "invalid_blocks": [],
             "reason": None,
+            "reasons": [],
         }

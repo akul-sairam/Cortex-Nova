@@ -1,12 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
+  KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  TouchableOpacity,
   View,
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -15,7 +18,17 @@ import Sound from 'react-native-nitro-sound';
 import type { RootStackParamList } from '../types';
 import { transcribeAudio } from '../api';
 import { PdfExport } from '../native/PdfExport';
-import { saveHistoryItem } from '../storage';
+import {
+  applyAllSafeSuggestions,
+  applyMedicalTermSuggestion,
+  findMedicalTermSuggestions,
+  type MedicalTermSuggestion,
+} from '../medicalTermCorrector';
+import {
+  loadMedAsrTermsAccepted,
+  saveHistoryItem,
+  saveMedAsrTermsAccepted,
+} from '../storage';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import ErrorState from '../components/ErrorState';
@@ -25,52 +38,98 @@ import { colors, spacing, font, radius } from '../theme';
 type Props = NativeStackScreenProps<RootStackParamList, 'Transcript'>;
 
 export default function TranscriptScreen({ navigation, route }: Props) {
-  const { audioPath, streamedTranscript } = route.params;
+  const { audioPath } = route.params;
   const insets = useSafeAreaInsets();
   const [text, setText] = useState('');
   const [silentAudio, setSilentAudio] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const mountedRef = useRef(true);
+  const transcribingRef = useRef(false);
 
-  const load = useCallback(() => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const suggestions = useMemo(() => {
+    if (loading || !text.trim()) {
+      return [];
+    }
+    const dismissed = new Set(dismissedIds);
+    return findMedicalTermSuggestions(text).filter(s => !dismissed.has(s.id));
+  }, [dismissedIds, loading, text]);
+
+  const safeSuggestionCount = useMemo(
+    () => suggestions.filter(s => !s.ambiguous).length,
+    [suggestions],
+  );
+
+  const handleApplySuggestion = (
+    suggestion: MedicalTermSuggestion,
+    replacement = suggestion.replacement,
+  ) => {
+    setText(current => applyMedicalTermSuggestion(current, suggestion, replacement));
+  };
+
+  const handleApplyAllSafe = () => {
+    setText(current => applyAllSafeSuggestions(current, suggestions));
+  };
+
+  const handleDismissSuggestion = (id: string) => {
+    setDismissedIds(prev => (prev.includes(id) ? prev : [...prev, id]));
+  };
+
+  const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     setSilentAudio(false);
+    setDismissedIds([]);
     if (Platform.OS === 'android') {
-      if (streamedTranscript !== undefined) {
-        setText(streamedTranscript);
-        setSilentAudio(!streamedTranscript.trim());
-      }
       const runMedAsr = () => {
         const transcription = PdfExport.transcribeMedicalAudio(audioPath);
         if (!transcription) {
-          setError('The on-device MedASR engine is unavailable in this app build.');
-          setLoading(false);
+          if (mountedRef.current) {
+            setError('The on-device MedASR engine is unavailable in this app build.');
+            setLoading(false);
+          }
           return;
         }
+        transcribingRef.current = true;
         transcription
           .then(result => {
-            if (!result.trim() && streamedTranscript?.trim()) {
-              setText(streamedTranscript);
-              setSilentAudio(false);
-              setError('MedASR returned no text. Showing the live preview; review it carefully.');
+            if (!mountedRef.current) {
               return;
             }
             setText(result);
             setSilentAudio(!result.trim());
           })
-          .catch(e =>
-            setError(
-              `${e?.message ?? 'On-device MedASR transcription failed.'}${
-                streamedTranscript?.trim()
-                  ? ' The live preview is still available for correction.'
-                  : ''
-              }`,
-            ),
-          )
-          .finally(() => setLoading(false));
+          .catch(e => {
+            if (!mountedRef.current) {
+              return;
+            }
+            setError(e?.message ?? 'On-device MedASR transcription failed.');
+          })
+          .finally(() => {
+            transcribingRef.current = false;
+            if (mountedRef.current) {
+              setLoading(false);
+            }
+          });
       };
+
+      const alreadyAccepted = await loadMedAsrTermsAccepted();
+      if (!mountedRef.current) {
+        return;
+      }
+      if (alreadyAccepted) {
+        runMedAsr();
+        return;
+      }
       Alert.alert(
         'MedASR model terms',
         'By continuing, you agree to comply with Google’s HAI-DEF Terms and Prohibited Use Policy. Do not use this demo for clinical decisions or unlicensed medical practice, in a way that could make Google a medical-device manufacturer, or in violation of applicable law. Obtain any required health regulatory authorization. Verify every transcript; the model can make serious errors. The full terms and policy are included with the app.',
@@ -78,30 +137,44 @@ export default function TranscriptScreen({ navigation, route }: Props) {
           {
             text: 'Cancel',
             style: 'cancel',
-            onPress: () => setLoading(false),
+            onPress: () => {
+              if (mountedRef.current) {
+                setLoading(false);
+                setError('MedASR transcription was skipped because model terms were not accepted. Tap Retry to review terms or type manually.');
+              }
+            },
           },
           {
             text: 'Agree & transcribe',
-            onPress: runMedAsr,
+            onPress: () => {
+              saveMedAsrTermsAccepted(true).catch(() => {});
+              runMedAsr();
+            },
           },
         ],
       );
       return;
     }
-    if (streamedTranscript !== undefined) {
-      setText(streamedTranscript);
-      setSilentAudio(!streamedTranscript.trim());
-      setLoading(false);
-      return;
-    }
     transcribeAudio(audioPath)
       .then(res => {
+        if (!mountedRef.current) {
+          return;
+        }
         setText(res.text);
         setSilentAudio(res.silent || !res.text);
       })
-      .catch(e => setError(e?.message ?? 'Could not reach the edge server.'))
-      .finally(() => setLoading(false));
-  }, [audioPath, streamedTranscript]);
+      .catch(e => {
+        if (!mountedRef.current) {
+          return;
+        }
+        setError(e?.message ?? 'Could not reach the edge server.');
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setLoading(false);
+        }
+      });
+  }, [audioPath]);
 
   useEffect(() => {
     load();
@@ -112,9 +185,48 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       Sound.stopPlayer().catch(() => {});
       Sound.removePlayBackListener();
       Sound.removePlaybackEndListener();
-      PdfExport.deleteLocalFile(audioPath).catch(() => {});
+      // Only delete temp WAV once native inference isn't reading it.
+      if (!transcribingRef.current) {
+        PdfExport.deleteLocalFile(audioPath).catch(() => {});
+      }
     };
   }, [audioPath]);
+
+  const stopPlaybackIfNeeded = async () => {
+    if (!playing) {
+      return;
+    }
+    await Sound.stopPlayer().catch(() => {});
+    Sound.removePlayBackListener();
+    Sound.removePlaybackEndListener();
+    setPlaying(false);
+  };
+
+  const confirmDiscard = useCallback(() => {
+    if (!text.trim() && !loading) {
+      navigation.goBack();
+      return;
+    }
+    Alert.alert(
+      'Discard transcript?',
+      'Leaving now will discard this transcript and delete the temporary audio recording.',
+      [
+        { text: 'Keep editing', style: 'cancel' },
+        { text: 'Discard', style: 'destructive', onPress: () => navigation.goBack() },
+      ],
+    );
+  }, [loading, navigation, text]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      confirmDiscard();
+      return true;
+    });
+    return () => sub.remove();
+  }, [confirmDiscard]);
 
   const togglePlay = async () => {
     try {
@@ -157,7 +269,9 @@ export default function TranscriptScreen({ navigation, route }: Props) {
   const fileName = audioPath.split('/').pop() || 'recording';
 
   return (
-    <View style={styles.container}>
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.kicker}>REVIEW DICTATION</Text>
         <Text style={styles.title}>Transcript</Text>
@@ -190,7 +304,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             <Card>
               <Text style={styles.body}>
                 {Platform.OS === 'android'
-                  ? 'MedASR could not finish. Check the live preview, correct it, or type the dictation manually.'
+                  ? 'MedASR could not finish. Retry transcription or type the dictation manually.'
                   : 'Backend unreachable? Type the dictation here to extract later or save as an offline draft.'}
               </Text>
               <TextInput
@@ -212,7 +326,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
                 <ActivityIndicator color={colors.primary} size="small" />
                 <Text style={styles.body}>
                   {Platform.OS === 'android'
-                    ? 'Refining the live preview with offline MedASR…'
+                    ? 'Transcribing recording with offline MedASR…'
                     : 'Transcribing recording…'}
                 </Text>
               </View>
@@ -230,13 +344,68 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             )}
           </Card>
         )}
-        {Platform.OS === 'android' &&
-        streamedTranscript?.trim() &&
-        !loading &&
-        !error ? (
-          <Card>
-            <StatusBadge label="VOSK LIVE PREVIEW — COMPARE" tone="warning" />
-            <Text style={styles.body}>{streamedTranscript}</Text>
+        {suggestions.length > 0 && !loading ? (
+          <Card style={styles.suggestionCard}>
+            <View style={styles.suggestionHeader}>
+              <StatusBadge label="POSSIBLE MEDICAL TERMS — VERIFY" tone="warning" />
+              {safeSuggestionCount > 1 ? (
+                <TouchableOpacity
+                  onPress={handleApplyAllSafe}
+                  accessibilityRole="button"
+                  accessibilityLabel="Apply all unambiguous medical term suggestions"
+                  style={styles.applyAllButton}>
+                  <Text style={styles.applyAllText}>APPLY ALL ({safeSuggestionCount})</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <Text style={styles.suggestionHint}>
+              Review before applying. Sound-alike/look-alike drugs are never auto-applied.
+            </Text>
+            {suggestions.map(item => (
+              <View key={item.id} style={styles.suggestionRow}>
+                <View style={styles.suggestionCopy}>
+                  <Text style={styles.suggestionText}>
+                    <Text style={styles.suggestionOriginal}>"{item.original}"</Text>
+                    {' → '}
+                    <Text style={styles.suggestionReplacement}>"{item.replacement}"</Text>
+                  </Text>
+                  {item.ambiguous && item.alternatives?.length ? (
+                    <Text style={styles.suggestionWarning}>
+                      Verify against: {item.alternatives.join(', ')}
+                    </Text>
+                  ) : null}
+                </View>
+                <View style={styles.suggestionActions}>
+                  <TouchableOpacity
+                    onPress={() => handleApplySuggestion(item)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Replace ${item.original} with ${item.replacement}`}
+                    style={styles.suggestionChipPrimary}>
+                    <Text style={styles.suggestionChipPrimaryText}>
+                      {item.ambiguous ? 'USE' : 'APPLY'}
+                    </Text>
+                  </TouchableOpacity>
+                  {item.ambiguous && item.alternatives?.[0] ? (
+                    <TouchableOpacity
+                      onPress={() => handleApplySuggestion(item, item.alternatives![0])}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Replace ${item.original} with ${item.alternatives![0]}`}
+                      style={styles.suggestionChipSecondary}>
+                      <Text style={styles.suggestionChipSecondaryText}>
+                        {item.alternatives[0]}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  <TouchableOpacity
+                    onPress={() => handleDismissSuggestion(item.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Dismiss suggestion for ${item.original}`}
+                    style={styles.suggestionChipSecondary}>
+                    <Text style={styles.suggestionChipSecondaryText}>DISMISS</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ))}
           </Card>
         ) : null}
         <Text style={styles.note}>
@@ -255,7 +424,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             />
           </View>
           <View style={styles.halfButton}>
-            <Button title="RE-RECORD" variant="outline" onPress={() => navigation.goBack()} />
+            <Button title="RE-RECORD" variant="outline" onPress={confirmDiscard} />
           </View>
         </View>
         {text.trim() ? (
@@ -266,14 +435,17 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             <View style={styles.halfButton}>
               <Button
                 title="EXTRACT HANDOVER"
-                onPress={() => navigation.navigate('Note', { transcript: text.trim() })}
+                onPress={async () => {
+                  await stopPlaybackIfNeeded();
+                  navigation.navigate('Note', { transcript: text.trim() });
+                }}
                 disabled={loading}
               />
             </View>
           </View>
         ) : null}
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -302,6 +474,22 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   note: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.sm, lineHeight: 19 },
+  suggestionCard: { borderColor: colors.warning },
+  suggestionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs },
+  applyAllButton: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.sm, backgroundColor: colors.primary },
+  applyAllText: { color: '#FFFFFF', fontSize: font.small, fontWeight: '800' },
+  suggestionHint: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs, marginBottom: spacing.sm, lineHeight: 18 },
+  suggestionRow: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm, marginTop: spacing.sm, gap: spacing.xs },
+  suggestionCopy: { gap: 2 },
+  suggestionText: { color: colors.text, fontSize: font.body, lineHeight: 22 },
+  suggestionOriginal: { color: colors.textMuted },
+  suggestionReplacement: { color: colors.text, fontWeight: '800' },
+  suggestionWarning: { color: colors.warning, fontSize: font.small, fontWeight: '700' },
+  suggestionActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  suggestionChipPrimary: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.sm, backgroundColor: colors.primary },
+  suggestionChipPrimaryText: { color: '#FFFFFF', fontSize: font.small, fontWeight: '800' },
+  suggestionChipSecondary: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border },
+  suggestionChipSecondaryText: { color: colors.textMuted, fontSize: font.small, fontWeight: '700' },
   footer: { padding: spacing.md, backgroundColor: colors.surface, borderTopWidth: 1.5, borderTopColor: colors.border, gap: spacing.sm },
   footerRow: { flexDirection: 'row', gap: spacing.sm },
   halfButton: { flex: 1 },

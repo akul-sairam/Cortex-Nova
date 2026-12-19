@@ -27,10 +27,7 @@ import com.fieldtorecord.pdfexport.io.PdfExportResult
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
-import org.json.JSONObject
 import org.json.JSONArray
-import org.vosk.Model
-import org.vosk.Recognizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,12 +36,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
-import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.zip.ZipInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -60,25 +55,31 @@ class PdfExportModule(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val liveCaptureLock = Any()
     @Volatile private var liveCapture: LiveAudioCapture? = null
-    @Volatile private var speechModel: Model? = null
     @Volatile private var melFilters: Array<SparseMelFilter>? = null
+    @Volatile private var medAsrVocabulary: List<String>? = null
+    @Volatile private var medAsrDecoder: MedAsrCtcBeamDecoder? = null
+    @Volatile private var fftTables: FftTables? = null
 
     private data class SparseMelFilter(val indices: IntArray, val weights: DoubleArray)
 
+    private class FftTables(
+        val hann: DoubleArray,
+        val bitReversal: IntArray,
+        val twiddleCos: Array<DoubleArray>,
+        val twiddleSin: Array<DoubleArray>,
+    )
+
     private class LiveAudioCapture(
         val recorder: AudioRecord,
-        val recognizer: Recognizer,
         val output: RandomAccessFile,
         val file: File,
     ) {
         @Volatile var running = true
         @Volatile var bytesWritten = 0L
         var thread: Thread? = null
-        var utteranceId = 0
-        val finalSegments = mutableListOf<String>()
     }
 
-    private data class LiveAudioResult(val audioPath: String, val transcript: String)
+    private data class LiveAudioResult(val audioPath: String)
 
     override fun getName(): String = "PdfExportModule"
 
@@ -95,16 +96,23 @@ class PdfExportModule(
             liveCapture.also { it?.running = false }
         }
         capture?.let {
-            if (it.recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                it.recorder.stop()
+            runCatching {
+                if (it.recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    it.recorder.stop()
+                }
             }
-            it.thread?.join(1000)
-            it.recorder.release()
-            it.output.close()
+            it.thread?.join(2000)
+            runCatching {
+                if (it.bytesWritten > 0L) {
+                    writeWavHeader(it.output, it.bytesWritten)
+                }
+            }
+            runCatching { it.recorder.release() }
+            if (it.thread?.isAlive != true) {
+                runCatching { it.output.close() }
+            }
         }
         synchronized(liveCaptureLock) { liveCapture = null }
-        speechModel?.close()
-        speechModel = null
         scope.cancel()
         super.invalidate()
     }
@@ -131,7 +139,6 @@ class PdfExportModule(
                 withContext(Dispatchers.Main) {
                     promise.resolve(Arguments.createMap().apply {
                         putString("audioPath", result.audioPath)
-                        putString("transcript", result.transcript)
                     })
                 }
             } catch (t: Throwable) {
@@ -166,33 +173,25 @@ class PdfExportModule(
         synchronized(liveCaptureLock) {
             check(liveCapture == null) { "A microphone recording is already active" }
 
-            val recognizer = Recognizer(loadSpeechModel(), 16000.0f)
-            val sampleRate = 16000
+            val sampleRate = SAMPLE_RATE
             val minBufferSize = AudioRecord.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
             if (minBufferSize <= 0) {
-                recognizer.close()
                 throw IllegalStateException("Android could not configure 16 kHz microphone capture")
             }
-            val recorder = try {
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minBufferSize * 2, 8192),
-                )
-            } catch (t: Throwable) {
-                recognizer.close()
-                throw t
-            }
+            val recorder = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBufferSize * 2, 8192),
+            )
             val file = File(reactContext.cacheDir, "live-${UUID.randomUUID()}.wav")
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 recorder.release()
-                recognizer.close()
                 throw IllegalStateException("Android microphone recorder failed to initialize")
             }
 
@@ -202,7 +201,7 @@ class PdfExportModule(
                 output = audioOutput
                 audioOutput.setLength(0)
                 writeWavHeader(audioOutput, 0)
-                val capture = LiveAudioCapture(recorder, recognizer, audioOutput, file)
+                val capture = LiveAudioCapture(recorder, audioOutput, file)
                 recorder.startRecording()
                 liveCapture = capture
                 capture.thread = Thread({ readLiveAudio(capture) }, "FieldToRecordAudio").apply {
@@ -213,7 +212,6 @@ class PdfExportModule(
             } catch (t: Throwable) {
                 liveCapture = null
                 recorder.release()
-                recognizer.close()
                 output?.close()
                 file.delete()
                 throw t
@@ -223,41 +221,30 @@ class PdfExportModule(
 
     private fun readLiveAudio(capture: LiveAudioCapture) {
         val buffer = ByteArray(4096)
-        val pending = ByteArrayOutputStream()
         try {
             while (capture.running) {
                 val count = capture.recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
                 if (count > 0) {
                     capture.output.write(buffer, 0, count)
                     capture.bytesWritten += count
-                    pending.write(buffer, 0, count)
-                    if (pending.size() >= 2048) {
-                        processSpeechAudio(capture, pending.toByteArray())
-                        pending.reset()
-                    }
+                    emitAudioLevel(buffer, count)
                 } else if (capture.running) {
                     throw IllegalStateException("Android microphone read failed ($count)")
                 }
             }
-            if (pending.size() > 0) {
-                processSpeechAudio(capture, pending.toByteArray())
-            }
-            emitTranscript(capture, capture.recognizer.finalResult, true)
         } catch (t: Throwable) {
             if (capture.running) {
                 capture.running = false
                 emitLiveAudioError(t.message ?: "Microphone capture failed")
             }
-        } finally {
-            capture.recognizer.close()
         }
     }
 
-    private fun processSpeechAudio(capture: LiveAudioCapture, pcm: ByteArray) {
+    private fun emitAudioLevel(pcm: ByteArray, length: Int) {
         var sumSquares = 0.0
         var sampleCount = 0
         var index = 0
-        while (index + 1 < pcm.size) {
+        while (index + 1 < length) {
             val unsignedSample = (pcm[index].toInt() and 0xFF) or
                 ((pcm[index + 1].toInt() and 0xFF) shl 8)
             val sample = if (unsignedSample >= 0x8000) unsignedSample - 0x10000 else unsignedSample
@@ -270,82 +257,6 @@ class PdfExportModule(
         emitDeviceEvent("LiveAudioLevel", Arguments.createMap().apply {
             putDouble("level", level.coerceIn(0.0, 1.0))
         })
-        val completed = capture.recognizer.acceptWaveForm(pcm, pcm.size)
-        emitTranscript(
-            capture,
-            if (completed) capture.recognizer.result else capture.recognizer.partialResult,
-            completed,
-        )
-    }
-
-    private fun emitTranscript(capture: LiveAudioCapture, resultJson: String, isFinal: Boolean) {
-        val key = if (isFinal) "text" else "partial"
-        val text = JSONObject(resultJson).optString(key).trim()
-        if (text.isEmpty()) {
-            return
-        }
-        emitDeviceEvent("OnDeviceTranscript", Arguments.createMap().apply {
-            putString("text", text)
-            putInt("utteranceId", capture.utteranceId)
-            putBoolean("isFinal", isFinal)
-        })
-        if (isFinal) {
-            capture.finalSegments.add(text)
-            capture.utteranceId += 1
-        }
-    }
-
-    private fun loadSpeechModel(): Model {
-        speechModel?.let { return it }
-        synchronized(this) {
-            speechModel?.let { return it }
-            val modelName = "vosk-model-small-en-us-0.15"
-            val modelRoot = File(reactContext.filesDir, "offline-speech")
-            val modelDirectory = File(modelRoot, modelName)
-            val readyMarker = File(modelRoot, "$modelName.ready")
-            if (!readyMarker.isFile || !File(modelDirectory, "am/final.mdl").isFile) {
-                modelRoot.deleteRecursively()
-                check(modelRoot.mkdirs()) { "Could not prepare on-device speech model storage" }
-                val rootPath = modelRoot.canonicalPath + File.separator
-                ZipInputStream(reactContext.assets.open("$modelName.zip")).use { zip ->
-                    var entry = zip.nextEntry
-                    val buffer = ByteArray(16 * 1024)
-                    while (entry != null) {
-                        val outputFile = File(modelRoot, entry.name)
-                        check(outputFile.canonicalPath.startsWith(rootPath)) {
-                            "Invalid path in on-device speech model"
-                        }
-                        if (entry.isDirectory) {
-                            check(outputFile.isDirectory || outputFile.mkdirs()) {
-                                "Could not unpack on-device speech model"
-                            }
-                        } else {
-                            outputFile.parentFile?.let { parent ->
-                                check(parent.isDirectory || parent.mkdirs()) {
-                                    "Could not unpack on-device speech model"
-                                }
-                            }
-                            FileOutputStream(outputFile).use { output ->
-                                var count = zip.read(buffer)
-                                while (count >= 0) {
-                                    if (count > 0) {
-                                        output.write(buffer, 0, count)
-                                    }
-                                    count = zip.read(buffer)
-                                }
-                            }
-                        }
-                        zip.closeEntry()
-                        entry = zip.nextEntry
-                    }
-                }
-                check(File(modelDirectory, "am/final.mdl").isFile) {
-                    "The embedded on-device speech model is incomplete"
-                }
-                readyMarker.writeText("vosk-model-small-en-us-0.15")
-            }
-            return Model(modelDirectory.absolutePath).also { speechModel = it }
-        }
     }
 
     private fun transcribeMedicalAudioFile(audioPath: String): String {
@@ -359,10 +270,17 @@ class PdfExportModule(
         }
         check(recording.isFile) { "The recording file no longer exists" }
 
-        val audio = readPcm16Wav(recording)
+        val rawAudio = readPcm16Wav(recording)
+        val audio = MedAsrAudioPreprocessor.prepareAudio(rawAudio) ?: return ""
         val filters = loadMelFilters()
         val vocabulary = loadMedAsrVocabulary()
+        val decoder = loadMedAsrDecoder(vocabulary)
         val modelFile = copyMedAsrModel()
+        val chunks = MedAsrAudioPreprocessor.splitAudioOnPauses(
+            audio = audio,
+            maxChunkSamples = MEDASR_CHUNK_SAMPLES,
+            overlapSamples = MEDASR_CHUNK_OVERLAP_SAMPLES,
+        )
         val environment = OrtEnvironment.getEnvironment()
         val options = OrtSession.SessionOptions()
         options.setIntraOpNumThreads(
@@ -370,18 +288,14 @@ class PdfExportModule(
         )
         try {
             environment.createSession(modelFile.absolutePath, options).use { session ->
-                val segments = ArrayList<String>()
-                var start = 0
-                while (start < audio.size) {
-                    val end = minOf(audio.size, start + MEDASR_CHUNK_SAMPLES)
-                    val chunk = audio.copyOfRange(start, end)
-                    segments.add(runMedAsrChunk(chunk, filters, vocabulary, environment, session))
-                    if (end == audio.size) {
-                        break
+                val segments = ArrayList<String>(chunks.size)
+                for (chunk in chunks) {
+                    if (chunk.size < WINDOW_SIZE) {
+                        continue
                     }
-                    start += MEDASR_CHUNK_STEP_SAMPLES
+                    segments.add(runMedAsrChunk(chunk, filters, vocabulary, decoder, environment, session))
                 }
-                return mergeMedAsrSegments(segments)
+                return MedAsrAudioPreprocessor.mergeSegments(segments)
             }
         } finally {
             options.close()
@@ -392,6 +306,7 @@ class PdfExportModule(
         audio: FloatArray,
         filters: Array<SparseMelFilter>,
         vocabulary: List<String>,
+        decoder: MedAsrCtcBeamDecoder,
         environment: OrtEnvironment,
         session: OrtSession,
     ): String {
@@ -418,45 +333,11 @@ class PdfExportModule(
                 ).use { result ->
                     val logitsTensor = result[0] as? OnnxTensor
                         ?: throw IllegalStateException("MedASR returned an invalid output")
-                    return decodeMedAsr(logitsTensor, vocabulary)
+                    return decodeMedAsr(logitsTensor, vocabulary, decoder)
                 }
             }
         }
     }
-
-    private fun mergeMedAsrSegments(segments: List<String>): String {
-        val words = ArrayList<String>()
-        for (segment in segments) {
-            val nextWords = segment.split(Regex("\\s+")).filter { it.isNotBlank() }
-            val maxOverlap = minOf(32, words.size, nextWords.size)
-            var overlap = 0
-            var overlapStart = 0
-            for (count in maxOverlap downTo 2) {
-                val latestStart = minOf(16, nextWords.size - count)
-                for (start in 0..latestStart) {
-                    val matches = (0 until count).all { offset ->
-                        val previousWord = normalizeOverlapWord(words[words.size - count + offset])
-                        val nextWord = normalizeOverlapWord(nextWords[start + offset])
-                        previousWord.isNotEmpty() && previousWord == nextWord
-                    }
-                    if (matches) {
-                        overlap = count
-                        overlapStart = start
-                        break
-                    }
-                }
-                if (overlap > 0) {
-                    break
-                }
-            }
-            words.addAll(nextWords.drop(overlapStart + overlap))
-        }
-        return words.joinToString(" ")
-            .replace(Regex("\\s+([.,:;?!-])"), "$1")
-    }
-
-    private fun normalizeOverlapWord(word: String): String =
-        word.lowercase().filter { it.isLetterOrDigit() }
 
     private fun readPcm16Wav(file: File): FloatArray {
         RandomAccessFile(file, "r").use { input ->
@@ -522,13 +403,58 @@ class PdfExportModule(
     }
 
     private fun loadMedAsrVocabulary(): List<String> {
-        val json = reactContext.assets.open("medasr/medasr_vocab.json")
-            .bufferedReader(Charsets.UTF_8).use { it.readText() }
-        val array = JSONArray(json)
-        check(array.length() == MEDASR_VOCAB_SIZE) {
-            "MedASR vocabulary has an invalid token count"
+        medAsrVocabulary?.let { return it }
+        synchronized(this) {
+            medAsrVocabulary?.let { return it }
+            val json = reactContext.assets.open("medasr/medasr_vocab.json")
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val array = JSONArray(json)
+            check(array.length() == MEDASR_VOCAB_SIZE) {
+                "MedASR vocabulary has an invalid token count"
+            }
+            return List(array.length()) { array.getString(it) }
+                .also { medAsrVocabulary = it }
         }
-        return List(array.length()) { array.getString(it) }
+    }
+
+    private fun loadMedAsrDecoder(vocabulary: List<String>): MedAsrCtcBeamDecoder {
+        medAsrDecoder?.let { return it }
+        synchronized(this) {
+            medAsrDecoder?.let { return it }
+            return MedAsrCtcBeamDecoder(vocabulary).also { medAsrDecoder = it }
+        }
+    }
+
+    private fun getFftTables(): FftTables {
+        fftTables?.let { return it }
+        synchronized(this) {
+            fftTables?.let { return it }
+            val hann = DoubleArray(WINDOW_SIZE) { index ->
+                0.5 * (1.0 - cos(2.0 * Math.PI * index / (WINDOW_SIZE - 1)))
+            }
+            val bitReversal = IntArray(FFT_SIZE) { index ->
+                var source = index
+                var reversed = 0
+                repeat(FFT_BITS) {
+                    reversed = (reversed shl 1) or (source and 1)
+                    source = source shr 1
+                }
+                reversed
+            }
+            val twiddleCos = Array(FFT_BITS) { DoubleArray(FFT_SIZE / 2) }
+            val twiddleSin = Array(FFT_BITS) { DoubleArray(FFT_SIZE / 2) }
+            var stageSize = 2
+            for (stage in 0 until FFT_BITS) {
+                val angle = -2.0 * Math.PI / stageSize
+                for (index in 0 until stageSize / 2) {
+                    twiddleCos[stage][index] = cos(angle * index)
+                    twiddleSin[stage][index] = sin(angle * index)
+                }
+                stageSize *= 2
+            }
+            return FftTables(hann, bitReversal, twiddleCos, twiddleSin)
+                .also { fftTables = it }
+        }
     }
 
     private fun copyMedAsrModel(): File {
@@ -565,31 +491,13 @@ class PdfExportModule(
         filters: Array<SparseMelFilter>,
     ): FloatArray {
         check(audio.size >= WINDOW_SIZE) { "Recording is too short to transcribe" }
+        val tables = getFftTables()
+        val hann = tables.hann
+        val bitReversal = tables.bitReversal
+        val twiddleCos = tables.twiddleCos
+        val twiddleSin = tables.twiddleSin
         val frameCount = (audio.size - WINDOW_SIZE) / HOP_SIZE + 1
         val features = FloatArray(frameCount * MEL_BIN_COUNT)
-        val hann = DoubleArray(WINDOW_SIZE) { index ->
-            0.5 * (1.0 - cos(2.0 * Math.PI * index / (WINDOW_SIZE - 1)))
-        }
-        val bitReversal = IntArray(FFT_SIZE) { index ->
-            var source = index
-            var reversed = 0
-            repeat(FFT_BITS) {
-                reversed = (reversed shl 1) or (source and 1)
-                source = source shr 1
-            }
-            reversed
-        }
-        val twiddleCos = Array(FFT_BITS) { DoubleArray(FFT_SIZE / 2) }
-        val twiddleSin = Array(FFT_BITS) { DoubleArray(FFT_SIZE / 2) }
-        var stageSize = 2
-        for (stage in 0 until FFT_BITS) {
-            val angle = -2.0 * Math.PI / stageSize
-            for (index in 0 until stageSize / 2) {
-                twiddleCos[stage][index] = cos(angle * index)
-                twiddleSin[stage][index] = sin(angle * index)
-            }
-            stageSize *= 2
-        }
 
         val paddedFrame = DoubleArray(FFT_SIZE)
         val real = DoubleArray(FFT_SIZE)
@@ -607,7 +515,7 @@ class PdfExportModule(
             }
 
             var stage = 0
-            stageSize = 2
+            var stageSize = 2
             while (stageSize <= FFT_SIZE) {
                 val halfSize = stageSize / 2
                 for (group in 0 until FFT_SIZE step stageSize) {
@@ -652,57 +560,18 @@ class PdfExportModule(
     private fun decodeMedAsr(
         logitsTensor: OnnxTensor,
         vocabulary: List<String>,
+        decoder: MedAsrCtcBeamDecoder,
     ): String {
         val shape = logitsTensor.info.shape
         check(shape.size == 3 && shape[0] == 1L && shape[2] == vocabulary.size.toLong()) {
             "MedASR returned logits with an unsupported shape"
         }
-        val logits = logitsTensor.floatBuffer
+        val logitsBuffer = logitsTensor.floatBuffer
             ?: throw IllegalStateException("MedASR returned non-float logits")
         val timeSteps = shape[1].toInt()
-        val vocabularySize = shape[2].toInt()
-        val tokens = StringBuilder()
-        var previousToken = -1
-        for (time in 0 until timeSteps) {
-            val offset = time * vocabularySize
-            var bestToken = 0
-            var bestValue = Float.NEGATIVE_INFINITY
-            for (token in 0 until vocabularySize) {
-                val value = logits.get(offset + token)
-                if (value > bestValue) {
-                    bestValue = value
-                    bestToken = token
-                }
-            }
-            if (bestToken != 0 && bestToken != previousToken) {
-                tokens.append(vocabulary[bestToken])
-            }
-            previousToken = bestToken
-        }
-
-        var text = tokens.toString()
-            .replace('\u2581', ' ')
-            .replace("<s>", "")
-            .replace("</s>", "")
-            .replace("<epsilon>", "")
-            .replace("<unk>", " [unclear] ")
-        val replacements = mapOf(
-            "{period}" to ".",
-            "{comma}" to ",",
-            "{colon}" to ":",
-            "{semicolon}" to ";",
-            "{new paragraph}" to "\n\n",
-            "{question mark}" to "?",
-            "{exclamation point}" to "!",
-            "{hyphen}" to "-",
-        )
-        for ((token, replacement) in replacements) {
-            text = text.replace(token, replacement)
-        }
-        text = text.replace(Regex("\\{[^}]*\\}"), "")
-        text = text.replace(Regex("[ \\t]+"), " ")
-        text = text.replace(Regex("\\s+([.,:;?!-])"), "$1")
-        return text.trim()
+        val logits = FloatArray(logitsBuffer.remaining())
+        logitsBuffer.duplicate().get(logits)
+        return decoder.decode(logits, timeSteps)
     }
 
     private fun emitLiveAudioError(message: String) {
@@ -747,12 +616,6 @@ class PdfExportModule(
                 capture.recorder.release()
             }
             capture.output.close()
-            if (capture.thread?.isAlive != true) {
-                synchronized(this) {
-                    speechModel?.close()
-                    speechModel = null
-                }
-            }
             synchronized(liveCaptureLock) {
                 if (liveCapture === capture) {
                     liveCapture = null
@@ -762,7 +625,7 @@ class PdfExportModule(
         failure?.let {
             throw it
         }
-        return LiveAudioResult(capture.file.absolutePath, capture.finalSegments.joinToString(" "))
+        return LiveAudioResult(capture.file.absolutePath)
     }
 
     private fun writeWavHeader(output: RandomAccessFile, dataLength: Long) {
@@ -918,7 +781,7 @@ class PdfExportModule(
     }
 
     @ReactMethod
-    fun printPdf(filePath: String, jobName: String, promise: Promise) {
+    fun printPdf(filePathOrUri: String, jobName: String, promise: Promise) {
         scope.launch(Dispatchers.Main) {
             try {
                 val activity = reactContext.currentActivity
@@ -926,11 +789,14 @@ class PdfExportModule(
                     promise.reject("NO_ACTIVITY", "Cannot open system print preview without an active Activity.")
                     return@launch
                 }
-                val file = File(filePath)
-                if (!file.exists()) {
-                    promise.reject("FILE_MISSING", "PDF cache file not found at $filePath")
+                val isContentUri = filePathOrUri.startsWith("content://")
+                val targetUri = if (isContentUri) Uri.parse(filePathOrUri) else null
+                val file = if (!isContentUri) File(filePathOrUri.removePrefix("file://")) else null
+                if (!isContentUri && (file == null || !file.exists())) {
+                    promise.reject("FILE_MISSING", "PDF file not found at $filePathOrUri")
                     return@launch
                 }
+                val displayName = file?.name ?: (jobName.ifBlank { "Handover" } + ".pdf")
                 val manager = activity.getSystemService(Context.PRINT_SERVICE) as PrintManager
                 val adapter = object : PrintDocumentAdapter() {
                     override fun onLayout(
@@ -944,7 +810,7 @@ class PdfExportModule(
                             callback.onLayoutCancelled()
                             return
                         }
-                        val info = PrintDocumentInfo.Builder(file.name)
+                        val info = PrintDocumentInfo.Builder(displayName)
                             .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
                             .build()
                         callback.onLayoutFinished(info, true)
@@ -957,9 +823,24 @@ class PdfExportModule(
                         callback: WriteResultCallback,
                     ) {
                         try {
-                            FileInputStream(file).use { input ->
+                            val inputStream = if (targetUri != null) {
+                                reactContext.contentResolver.openInputStream(targetUri)
+                                    ?: throw IllegalStateException("Could not open PDF URI for printing")
+                            } else {
+                                FileInputStream(file!!)
+                            }
+                            inputStream.use { input ->
                                 FileOutputStream(destination.fileDescriptor).use { output ->
-                                    input.copyTo(output)
+                                    val buffer = ByteArray(8192)
+                                    while (true) {
+                                        if (cancellationSignal?.isCanceled == true) {
+                                            callback.onWriteCancelled()
+                                            return
+                                        }
+                                        val read = input.read(buffer)
+                                        if (read <= 0) break
+                                        output.write(buffer, 0, read)
+                                    }
                                 }
                             }
                             if (cancellationSignal?.isCanceled == true) {
@@ -972,7 +853,7 @@ class PdfExportModule(
                         }
                     }
                 }
-                manager.print(jobName.ifBlank { file.nameWithoutExtension }, adapter, null)
+                manager.print(jobName.ifBlank { displayName.removeSuffix(".pdf") }, adapter, null)
                 promise.resolve(true)
             } catch (t: Throwable) {
                 promise.reject("PDF_PRINT_ERROR", t.message ?: "Print preview failed", t)
@@ -994,18 +875,24 @@ class PdfExportModule(
             var conn: HttpURLConnection? = null
             try {
                 val cleaned = filePath.removePrefix("file://").trim()
-                val file = File(cleaned)
-                if (!file.exists() || !file.isFile) {
+                val file = File(cleaned).canonicalFile
+                val cacheRoot = reactContext.cacheDir.canonicalPath + File.separator
+                val filesRoot = reactContext.filesDir.canonicalPath + File.separator
+                val externalCacheRoot = reactContext.externalCacheDir?.canonicalPath?.plus(File.separator)
+                val inAppStorage = file.path.startsWith(cacheRoot) ||
+                    file.path.startsWith(filesRoot) ||
+                    (externalCacheRoot != null && file.path.startsWith(externalCacheRoot))
+                if (!inAppStorage || !file.exists() || !file.isFile) {
                     withContext(Dispatchers.Main) {
-                        promise.reject("FILE_MISSING", "Audio file not found at $cleaned")
+                        promise.reject("FILE_MISSING", "Audio file not found in app storage: $cleaned")
                     }
                     return@launch
                 }
 
-                val boundary = "----MedicScribeBoundary${UUID.randomUUID().toString().replace("-", "")}"
-                val safeField = fieldName.replace("\"", "").ifBlank { "file" }
-                val safeName = fileName.replace("\"", "").ifBlank { file.name }
-                val safeMime = mimeType.ifBlank { "application/octet-stream" }
+                val boundary = "----FieldToRecordBoundary${UUID.randomUUID().toString().replace("-", "")}"
+                val safeField = fieldName.replace(Regex("[\"\r\n]"), "").ifBlank { "file" }
+                val safeName = fileName.replace(Regex("[\"\r\n]"), "").ifBlank { file.name }
+                val safeMime = mimeType.replace(Regex("[\r\n]"), "").ifBlank { "application/octet-stream" }
 
                 val headerBytes = (
                     "--$boundary\r\n" +
@@ -1043,7 +930,11 @@ class PdfExportModule(
                 }
 
                 val status = conn.responseCode
-                val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                val stream = if (status in 200..299) {
+                    runCatching { conn.inputStream }.getOrNull()
+                } else {
+                    conn.errorStream ?: runCatching { conn.inputStream }.getOrNull()
+                }
                 val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
 
                 withContext(Dispatchers.Main) {
@@ -1073,9 +964,9 @@ class PdfExportModule(
                     return@launch
                 }
                 val file = File(cleaned).canonicalFile
-                val cacheRoot = reactContext.cacheDir.canonicalPath
-                val filesRoot = reactContext.filesDir.canonicalPath
-                val externalCacheRoot = reactContext.externalCacheDir?.canonicalPath
+                val cacheRoot = reactContext.cacheDir.canonicalPath + File.separator
+                val filesRoot = reactContext.filesDir.canonicalPath + File.separator
+                val externalCacheRoot = reactContext.externalCacheDir?.canonicalPath?.plus(File.separator)
                 val allowed = file.path.startsWith(cacheRoot) ||
                     file.path.startsWith(filesRoot) ||
                     (externalCacheRoot != null && file.path.startsWith(externalCacheRoot))
@@ -1101,9 +992,9 @@ class PdfExportModule(
     }
 
     private companion object {
-        const val SAMPLE_RATE = 16000
+        const val SAMPLE_RATE = MedAsrAudioPreprocessor.SAMPLE_RATE
         const val WAV_HEADER_SIZE = 44
-        const val MIN_AUDIO_SAMPLES = 400
+        const val MIN_AUDIO_SAMPLES = MedAsrAudioPreprocessor.MIN_AUDIO_SAMPLES
         const val FFT_SIZE = 512
         const val FFT_BITS = 9
         const val WINDOW_SIZE = 400
@@ -1112,9 +1003,7 @@ class PdfExportModule(
         const val MEL_POWER_FLOOR = 1e-5
         const val MEDASR_VOCAB_SIZE = 512
         const val MEDASR_MODEL_BYTES = 106530816L
-        const val MEDASR_CHUNK_SAMPLES = 30 * SAMPLE_RATE
-        const val MEDASR_CHUNK_OVERLAP_SAMPLES = 2 * SAMPLE_RATE
-        const val MEDASR_CHUNK_STEP_SAMPLES =
-            MEDASR_CHUNK_SAMPLES - MEDASR_CHUNK_OVERLAP_SAMPLES
+        const val MEDASR_CHUNK_SAMPLES = MedAsrAudioPreprocessor.DEFAULT_MAX_CHUNK_SAMPLES
+        const val MEDASR_CHUNK_OVERLAP_SAMPLES = MedAsrAudioPreprocessor.DEFAULT_OVERLAP_SAMPLES
     }
 }

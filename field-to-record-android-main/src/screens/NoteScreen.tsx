@@ -1,23 +1,32 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
   TouchableOpacity,
   View,
-  Text,
-  StyleSheet,
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { ClinicalNote, RootStackParamList } from '../types';
-import { extractNote } from '../api';
-import { saveHistoryItem } from '../storage';
+import type {
+  ClinicalNote,
+  NoteEntry,
+  PatientInfo,
+  RootStackParamList,
+} from '../types';
+import { amendNote, extractNote } from '../api';
+import { replaceLocalDraftWithSynced, saveHistoryItem } from '../storage';
+import { WARNING_LABELS } from '../utils/pdfPayload';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import ErrorState from '../components/ErrorState';
 import StatusBadge from '../components/StatusBadge';
-import { colors, spacing, font, radius } from '../theme';
+import { colors, font, radius, spacing } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Note'>;
 
@@ -38,44 +47,100 @@ const eventTone = (status?: string): 'success' | 'warning' => {
   return /administered|completed|performed|given/.test(value) ? 'success' : 'warning';
 };
 
+const formatReadableTime = (iso?: string): string => {
+  if (!iso) {
+    return '';
+  }
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return iso;
+  }
+  return parsed.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+const formatPatientSummary = (patient?: PatientInfo | null): string | null => {
+  if (!patient) {
+    return null;
+  }
+  const parts: string[] = [];
+  if (patient.age !== null && patient.age !== undefined) {
+    parts.push(`${patient.age} ${patient.age_unit || 'years'}`);
+  }
+  if (patient.sex) {
+    parts.push(patient.sex.charAt(0).toUpperCase() + patient.sex.slice(1));
+  }
+  if (patient.weight) {
+    parts.push(`${patient.weight.value} ${patient.weight.unit}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+};
+
 export default function NoteScreen({ navigation, route }: Props) {
-  const { transcript, savedNote } = route.params;
+  const { transcript, savedNote, draftId, verificationValid } = route.params;
   const insets = useSafeAreaInsets();
   const [note, setNote] = useState<ClinicalNote | null>(savedNote ?? null);
   const [error, setError] = useState<string | null>(null);
   const [showTranscript, setShowTranscript] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [sealing, setSealing] = useState(false);
+  const [draftNote, setDraftNote] = useState<ClinicalNote | null>(null);
+  const [amendmentText, setAmendmentText] = useState('');
+  const [currentVerificationValid, setCurrentVerificationValid] = useState<boolean | null | undefined>(
+    verificationValid,
+  );
+  const startedExtractionRef = useRef(false);
 
-  const load = useCallback(() => {
+  const load = useCallback((force = false) => {
     if (savedNote) {
       setNote(savedNote);
       setError(null);
+      setCurrentVerificationValid(verificationValid);
       return;
     }
+    if (!force && startedExtractionRef.current) {
+      return;
+    }
+    startedExtractionRef.current = true;
     setNote(null);
     setError(null);
-    extractNote(transcript)
+    extractNote(transcript, draftId)
       .then(async n => {
         setNote(n);
-        await saveHistoryItem({
-          id: n.encounterId || `ENC-${Date.now()}`,
-          title: summarize(n),
-          time: n.timestamp || new Date().toISOString(),
-          status: n.auditHash === 'UNSEALED-OFFLINE' ? 'pending' : 'verified',
-          transcript: n.transcript || transcript,
-          note: n,
-        });
+        const isOffline = !n.auditHash || n.auditHash === 'UNSEALED-OFFLINE';
+        setCurrentVerificationValid(isOffline ? null : true);
+        try {
+          await saveHistoryItem({
+            id: n.encounterId || draftId || `ENC-${Date.now()}`,
+            title: summarize(n),
+            time: n.timestamp || new Date().toISOString(),
+            status: isOffline ? 'pending' : 'verified',
+            transcript: n.transcript || transcript,
+            note: n,
+          });
+        } catch (storageErr) {
+          Alert.alert('Local cache warning', String(storageErr));
+        }
       })
-      .catch(e => setError(e?.message ?? 'Could not reach the backend.'));
-  }, [savedNote, transcript]);
+      .catch(e => {
+        startedExtractionRef.current = false;
+        setError(e?.message ?? 'Could not reach the backend.');
+      });
+  }, [draftId, savedNote, transcript, verificationValid]);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
 
   const handleSaveDraft = async () => {
     try {
       await saveHistoryItem({
-        id: `DRAFT-${Date.now()}`,
+        id: draftId || `DRAFT-${Date.now()}`,
         title: transcript.length > 64 ? `${transcript.slice(0, 61)}...` : transcript,
         time: new Date().toISOString(),
         status: 'pending',
@@ -88,11 +153,130 @@ export default function NoteScreen({ navigation, route }: Props) {
     }
   };
 
+  const handleSealOfflineNote = async () => {
+    if (!note) {
+      return;
+    }
+    setSealing(true);
+    try {
+      const targetTranscript = note.transcript || transcript;
+      const oldId = note.encounterId || draftId || '';
+      const sealed = await extractNote(targetTranscript, oldId || undefined);
+      if (!sealed.auditHash || sealed.auditHash === 'UNSEALED-OFFLINE') {
+        Alert.alert('Still offline', 'Edge server is unreachable. Note remains saved as an unsealed offline draft.');
+        return;
+      }
+      setNote(sealed);
+      setCurrentVerificationValid(true);
+      await replaceLocalDraftWithSynced(oldId, {
+        id: sealed.encounterId || oldId,
+        title: summarize(sealed),
+        time: sealed.timestamp || new Date().toISOString(),
+        status: 'verified',
+        transcript: targetTranscript,
+        note: sealed,
+      });
+      Alert.alert('Sealed', `Record sealed to ledger as ${sealed.encounterId}.`);
+    } catch (e) {
+      Alert.alert('Seal failed', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSealing(false);
+    }
+  };
+
+  const beginEdit = () => {
+    if (!note) {
+      return;
+    }
+    setDraftNote(JSON.parse(JSON.stringify(note)) as ClinicalNote);
+    setAmendmentText('');
+    setEditing(true);
+  };
+
+  const updateDraftEntry = (idx: number, patch: Partial<NoteEntry>) => {
+    setDraftNote(curr => {
+      if (!curr) {
+        return curr;
+      }
+      const nextEntries = curr.entry.map((item, i) =>
+        i === idx ? ({ ...item, ...patch } as NoteEntry) : item,
+      );
+      return { ...curr, entry: nextEntries };
+    });
+  };
+
+  const removeDraftEntry = (idx: number) => {
+    setDraftNote(curr => {
+      if (!curr) {
+        return curr;
+      }
+      return { ...curr, entry: curr.entry.filter((_, i) => i !== idx) };
+    });
+  };
+
+  const persistUpdate = async (target: ClinicalNote, reviewStatus: 'EDITED' | 'APPROVED') => {
+    setSaving(true);
+    try {
+      const sealed = Boolean(target.auditHash?.trim()) && target.auditHash !== 'UNSEALED-OFFLINE';
+      let updated: ClinicalNote;
+      if (sealed && target.encounterId) {
+        updated = await amendNote(target.encounterId, {
+          reviewStatus,
+          amendmentNote: amendmentText.trim() || undefined,
+          transcript: target.transcript,
+          title: summarize(target),
+          entry: target.entry,
+          observations: target.observations,
+          vitals: target.vitals,
+          alerts: target.alerts,
+          historicalContext: target.historicalContext,
+          patient: target.patient,
+          chiefComplaint: target.chiefComplaint,
+          disposition: target.disposition,
+        });
+        setCurrentVerificationValid(true);
+      } else {
+        updated = {
+          ...target,
+          reviewStatus,
+          amendmentNote: amendmentText.trim() || null,
+          title: summarize(target),
+        };
+      }
+      setNote(updated);
+      setEditing(false);
+      setDraftNote(null);
+      await saveHistoryItem({
+        id: updated.encounterId || `DRAFT-${Date.now()}`,
+        title: summarize(updated),
+        time: updated.timestamp || new Date().toISOString(),
+        status: updated.auditHash === 'UNSEALED-OFFLINE' ? 'pending' : 'verified',
+        transcript: updated.transcript || transcript,
+        note: updated,
+      });
+      Alert.alert(
+        reviewStatus === 'APPROVED' ? 'Signed off' : 'Amendment saved',
+        sealed && updated.encounterId
+          ? `Recorded append-only ledger version ${updated.encounterId}.`
+          : 'Saved updated offline draft locally.',
+      );
+    } catch (e) {
+      Alert.alert('Save failed', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   if (error) {
     return (
       <View style={styles.container}>
         <ScrollView contentContainerStyle={styles.content}>
-          <ErrorState message={error} onRetry={load} />
+          <ErrorState
+            title="Extraction failed"
+            message={error}
+            hint="Check the edge server response or save the transcript locally as an offline draft."
+            onRetry={() => load(true)}
+          />
           <Button title="SAVE OFFLINE DRAFT" variant="outline" onPress={handleSaveDraft} />
         </ScrollView>
       </View>
@@ -108,68 +292,209 @@ export default function NoteScreen({ navigation, route }: Props) {
     );
   }
 
-  const isSealed = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
-  const sourceTranscript = note.transcript || transcript;
+  const activeNote = editing && draftNote ? draftNote : note;
+  const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
+  const isTampered = currentVerificationValid === false;
+  const isVerifiedSeal = hasSeal && currentVerificationValid === true;
+  const sourceTranscript = activeNote.transcript || transcript;
   const shortHash = note.auditHash
     ? `${note.auditHash.slice(0, 20)}${note.auditHash.length > 32 ? `…${note.auditHash.slice(-10)}` : ''}`
     : 'UNSEALED-OFFLINE';
+  const patientSummary = formatPatientSummary(activeNote.patient);
 
   return (
-    <View style={styles.container}>
-      <ScrollView contentContainerStyle={styles.content}>
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.kicker}>STRUCTURED HANDOVER</Text>
-        <Text style={styles.title}>{summarize(note)}</Text>
+        <Text style={styles.title}>{summarize(activeNote)}</Text>
+
+        <View style={styles.topActionRow}>
+          <StatusBadge
+            label={`REVIEW: ${activeNote.reviewStatus || 'PENDING'}`}
+            tone={activeNote.reviewStatus === 'APPROVED' ? 'success' : 'warning'}
+          />
+          {!editing ? (
+            <TouchableOpacity
+              style={styles.editToggle}
+              onPress={beginEdit}
+              accessibilityRole="button"
+              accessibilityLabel="Edit structured note">
+              <Text style={styles.editToggleText}>EDIT NOTE</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
 
         <Card style={styles.identityCard}>
           <View style={styles.identityRow}>
             <Text style={styles.identityLabel}>INCIDENT</Text>
-            <Text style={styles.identityValue}>{note.encounterId || 'Not assigned'}</Text>
+            <Text style={styles.identityValue}>{activeNote.encounterId || 'Not assigned'}</Text>
           </View>
-          {note.unit ? (
+          {activeNote.supersedes ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>AMENDS</Text>
+              <Text style={styles.identityValue}>{activeNote.supersedes}</Text>
+            </View>
+          ) : null}
+          {activeNote.unit ? (
             <View style={styles.identityRow}>
               <Text style={styles.identityLabel}>UNIT</Text>
-              <Text style={styles.identityValue}>{note.unit}</Text>
+              <Text style={styles.identityValue}>{activeNote.unit}</Text>
             </View>
           ) : null}
-          {note.clinician ? (
+          {activeNote.clinician ? (
             <View style={styles.identityRow}>
               <Text style={styles.identityLabel}>CLINICIAN</Text>
-              <Text style={styles.identityValue}>{note.clinician}</Text>
+              <Text style={styles.identityValue}>{activeNote.clinician}</Text>
             </View>
           ) : null}
-          {note.timestamp ? (
+          {activeNote.timestamp ? (
             <View style={styles.identityRow}>
               <Text style={styles.identityLabel}>TIME</Text>
-              <Text style={styles.identityValue}>{note.timestamp}</Text>
+              <Text style={styles.identityValue}>{formatReadableTime(activeNote.timestamp)}</Text>
+            </View>
+          ) : null}
+          {activeNote.recordMetadata?.record_start_time ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>REC START</Text>
+              <Text style={styles.identityValue}>{activeNote.recordMetadata.record_start_time}</Text>
+            </View>
+          ) : null}
+          {patientSummary ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>PATIENT</Text>
+              <Text style={styles.identityValue}>{patientSummary}</Text>
+            </View>
+          ) : null}
+          {activeNote.patient?.name ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>NAME</Text>
+              <Text style={styles.identityValue}>{activeNote.patient.name}</Text>
+            </View>
+          ) : null}
+          {activeNote.patient?.patient_id ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>MRN / ID</Text>
+              <Text style={styles.identityValue}>{activeNote.patient.patient_id}</Text>
+            </View>
+          ) : null}
+          {activeNote.patient?.allergy_status ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>ALLERGIES</Text>
+              <Text style={styles.identityValue}>{activeNote.patient.allergy_status}</Text>
+            </View>
+          ) : null}
+          {activeNote.chiefComplaint ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>COMPLAINT</Text>
+              <Text style={styles.identityValue}>{activeNote.chiefComplaint}</Text>
+            </View>
+          ) : null}
+          {activeNote.disposition ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>DEST</Text>
+              <Text style={styles.identityValue}>{activeNote.disposition}</Text>
             </View>
           ) : null}
         </Card>
 
-        {note.alerts && note.alerts.length > 0 ? (
+        {editing && draftNote ? (
+          <Card style={styles.editCard}>
+            <Text style={styles.sectionTitle}>PATIENT & HANDOVER DETAILS</Text>
+            <Text style={styles.fieldLabel}>AGE</Text>
+            <TextInput
+              style={styles.input}
+              keyboardType="numeric"
+              value={draftNote.patient?.age !== null && draftNote.patient?.age !== undefined ? String(draftNote.patient.age) : ''}
+              onChangeText={val =>
+                setDraftNote(curr =>
+                  curr
+                    ? {
+                        ...curr,
+                        patient: {
+                          ...(curr.patient ?? {}),
+                          age: val.trim() ? Number(val.replace(/[^\d]/g, '')) : null,
+                          age_unit: curr.patient?.age_unit || 'years',
+                        },
+                      }
+                    : curr,
+                )
+              }
+              placeholder="e.g. 45"
+              placeholderTextColor={colors.textMuted}
+            />
+            <Text style={styles.fieldLabel}>SEX</Text>
+            <TextInput
+              style={styles.input}
+              value={draftNote.patient?.sex || ''}
+              onChangeText={val =>
+                setDraftNote(curr =>
+                  curr
+                    ? { ...curr, patient: { ...(curr.patient ?? {}), sex: val.trim() || null } }
+                    : curr,
+                )
+              }
+              placeholder="male / female"
+              placeholderTextColor={colors.textMuted}
+            />
+            <Text style={styles.fieldLabel}>CHIEF COMPLAINT</Text>
+            <TextInput
+              style={styles.input}
+              value={draftNote.chiefComplaint || ''}
+              onChangeText={val =>
+                setDraftNote(curr => (curr ? { ...curr, chiefComplaint: val } : curr))
+              }
+              placeholder="e.g. chest pain"
+              placeholderTextColor={colors.textMuted}
+            />
+            <Text style={styles.fieldLabel}>DISPOSITION / DESTINATION</Text>
+            <TextInput
+              style={styles.input}
+              value={draftNote.disposition || ''}
+              onChangeText={val =>
+                setDraftNote(curr => (curr ? { ...curr, disposition: val } : curr))
+              }
+              placeholder="e.g. City General ED"
+              placeholderTextColor={colors.textMuted}
+            />
+            <Text style={styles.fieldLabel}>AMENDMENT / REVIEW NOTE</Text>
+            <TextInput
+              style={styles.input}
+              value={amendmentText}
+              onChangeText={setAmendmentText}
+              placeholder="Reason for correction (optional)"
+              placeholderTextColor={colors.textMuted}
+            />
+          </Card>
+        ) : null}
+
+        {activeNote.alerts && activeNote.alerts.length > 0 ? (
           <Card style={styles.alertCard}>
             <StatusBadge label="CRITICAL ALERTS / ALLERGIES" tone="danger" />
-            {note.alerts.map((alertText, idx) => (
-              <Text key={idx} style={styles.alertLine}>! {alertText}</Text>
+            {activeNote.alerts.map(alertText => (
+              <Text key={alertText} style={styles.alertLine}>! {alertText}</Text>
             ))}
           </Card>
         ) : null}
 
-        {note.vitals && note.vitals.length > 0 ? (
+        {activeNote.vitals && activeNote.vitals.length > 0 ? (
           <Card>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>VITAL SIGNS</Text>
               <StatusBadge
-                label={note.vitals.some(v => v.abnormal) ? 'REVIEW' : 'RECORDED'}
-                tone={note.vitals.some(v => v.abnormal) ? 'warning' : 'success'}
+                label={activeNote.vitals.some(v => v.abnormal) ? 'REVIEW' : 'RECORDED'}
+                tone={activeNote.vitals.some(v => v.abnormal) ? 'warning' : 'success'}
               />
             </View>
             <View style={styles.vitalsGrid}>
-              {note.vitals.map((v, idx) => (
-                <View key={idx} style={[styles.vitalTile, v.abnormal && styles.vitalTileAbnormal]}>
+              {activeNote.vitals.map((v, idx) => (
+                <View key={`${v.label}-${v.value}-${idx}`} style={[styles.vitalTile, v.abnormal && styles.vitalTileAbnormal]}>
                   <Text style={styles.vitalLabel}>{v.label}</Text>
                   <Text style={[styles.vitalValue, v.abnormal && styles.vitalValueAbnormal]}>
                     {v.value} {v.unit}
                   </Text>
+                  {v.time ? <Text style={styles.vitalTime}>{v.time}</Text> : null}
                   {v.abnormal ? <Text style={styles.abnormalFlag}>OUT OF RANGE</Text> : null}
                 </View>
               ))}
@@ -177,17 +502,19 @@ export default function NoteScreen({ navigation, route }: Props) {
           </Card>
         ) : null}
 
-        {note.warnings && note.warnings.length > 0 ? (
+        {activeNote.warnings && activeNote.warnings.length > 0 ? (
           <Card style={styles.warningCard}>
             <StatusBadge label="REVIEW FLAGS" tone="warning" />
-            {note.warnings.map((warning, idx) => (
-              <Text key={idx} style={styles.bodyLine}>• {warning}</Text>
+            {activeNote.warnings.map(warning => (
+              <Text key={warning} style={styles.bodyLine}>
+                • {WARNING_LABELS[warning] || warning}
+              </Text>
             ))}
           </Card>
         ) : null}
 
         <Text style={styles.sectionTitle}>MEDICATIONS & PROCEDURES</Text>
-        {note.entry.length === 0 ? (
+        {activeNote.entry.length === 0 ? (
           <Card>
             <StatusBadge label="NO EVENTS EXTRACTED" tone="warning" />
             <Text style={styles.bodyLine}>
@@ -195,61 +522,173 @@ export default function NoteScreen({ navigation, route }: Props) {
             </Text>
           </Card>
         ) : (
-          note.entry.map((entry, index) => (
-            <Card key={index}>
+          activeNote.entry.map((entry, index) => (
+            <Card key={`${entry.resource}-${index}-${entry.resource === 'MedicationAdministration' ? entry.drug : entry.name}`}>
               {entry.resource === 'MedicationAdministration' ? (
                 <>
-                  <StatusBadge label={entry.status || 'MEDICATION'} tone={eventTone(entry.status)} />
-                  <Text style={styles.eventTitle}>{entry.drug}</Text>
-                  <View style={styles.eventDetails}>
-                    <Text style={styles.detailLabel}>DOSE</Text>
-                    <Text style={styles.detailValue}>
-                      {entry.dosage.value !== null && entry.dosage.value !== undefined
-                        ? `${entry.dosage.value} ${entry.dosage.unit}`
-                        : 'Unspecified'}
-                    </Text>
+                  <View style={styles.sectionHeader}>
+                    <StatusBadge label={entry.status || 'MEDICATION'} tone={eventTone(entry.status)} />
+                    {editing ? (
+                      <TouchableOpacity onPress={() => removeDraftEntry(index)} accessibilityRole="button">
+                        <Text style={styles.deleteText}>REMOVE</Text>
+                      </TouchableOpacity>
+                    ) : null}
                   </View>
-                  <View style={styles.eventDetails}>
-                    <Text style={styles.detailLabel}>ROUTE</Text>
-                    <Text style={styles.detailValue}>{entry.dosage.route || 'Unspecified'}</Text>
-                  </View>
-                  {entry.reason ? <Text style={styles.bodyLine}>Reason: {entry.reason}</Text> : null}
-                  <Text style={styles.bodyLine}>Time: {entry.effectiveTime}</Text>
+                  {editing ? (
+                    <>
+                      <Text style={styles.fieldLabel}>MEDICATION</Text>
+                      <TextInput
+                        style={styles.input}
+                        value={entry.drug}
+                        onChangeText={val => updateDraftEntry(index, { drug: val })}
+                      />
+                      <View style={styles.inlineRow}>
+                        <View style={styles.inlineHalf}>
+                          <Text style={styles.fieldLabel}>DOSE</Text>
+                          <TextInput
+                            style={styles.input}
+                            keyboardType="decimal-pad"
+                            value={entry.dosage.value !== null && entry.dosage.value !== undefined ? String(entry.dosage.value) : ''}
+                            onChangeText={val =>
+                              updateDraftEntry(index, {
+                                dosage: {
+                                  ...entry.dosage,
+                                  value: val.trim() ? Number(val) : null,
+                                },
+                              })
+                            }
+                          />
+                        </View>
+                        <View style={styles.inlineHalf}>
+                          <Text style={styles.fieldLabel}>UNIT</Text>
+                          <TextInput
+                            style={styles.input}
+                            value={entry.dosage.unit}
+                            onChangeText={val =>
+                              updateDraftEntry(index, {
+                                dosage: { ...entry.dosage, unit: val },
+                              })
+                            }
+                          />
+                        </View>
+                      </View>
+                      <View style={styles.inlineRow}>
+                        <View style={styles.inlineHalf}>
+                          <Text style={styles.fieldLabel}>ROUTE</Text>
+                          <TextInput
+                            style={styles.input}
+                            value={entry.dosage.route}
+                            onChangeText={val =>
+                              updateDraftEntry(index, {
+                                dosage: { ...entry.dosage, route: val.toUpperCase() },
+                              })
+                            }
+                          />
+                        </View>
+                        <View style={styles.inlineHalf}>
+                          <Text style={styles.fieldLabel}>TIME</Text>
+                          <TextInput
+                            style={styles.input}
+                            value={entry.effectiveTime}
+                            onChangeText={val => updateDraftEntry(index, { effectiveTime: val })}
+                          />
+                        </View>
+                      </View>
+                    </>
+                  ) : (
+                    <>
+                      <Text style={styles.eventTitle}>{entry.drug}</Text>
+                      <View style={styles.eventDetails}>
+                        <Text style={styles.detailLabel}>DOSE</Text>
+                        <Text style={styles.detailValue}>
+                          {entry.dosage.value !== null && entry.dosage.value !== undefined
+                            ? `${entry.dosage.value} ${entry.dosage.unit}`
+                            : 'Unspecified'}
+                        </Text>
+                      </View>
+                      <View style={styles.eventDetails}>
+                        <Text style={styles.detailLabel}>ROUTE</Text>
+                        <Text style={styles.detailValue}>{entry.dosage.route || 'Unspecified'}</Text>
+                      </View>
+                      {entry.reason ? <Text style={styles.bodyLine}>Reason: {entry.reason}</Text> : null}
+                      <Text style={styles.bodyLine}>Time: {entry.effectiveTime}</Text>
+                    </>
+                  )}
                 </>
               ) : (
                 <>
-                  <StatusBadge label={entry.status || 'PROCEDURE'} tone={eventTone(entry.status)} />
-                  <Text style={styles.eventTitle}>{entry.name}</Text>
-                  {entry.details ? <Text style={styles.bodyLine}>{entry.details}</Text> : null}
-                  <Text style={styles.bodyLine}>Time: {entry.performedTime}</Text>
-                  {entry.confirmationTime ? (
-                    <Text style={styles.bodyLine}>Confirmed: {entry.confirmationTime}</Text>
-                  ) : null}
+                  <View style={styles.sectionHeader}>
+                    <StatusBadge label={entry.status || 'PROCEDURE'} tone={eventTone(entry.status)} />
+                    {editing ? (
+                      <TouchableOpacity onPress={() => removeDraftEntry(index)} accessibilityRole="button">
+                        <Text style={styles.deleteText}>REMOVE</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                  {editing ? (
+                    <>
+                      <Text style={styles.fieldLabel}>PROCEDURE</Text>
+                      <TextInput
+                        style={styles.input}
+                        value={entry.name}
+                        onChangeText={val => updateDraftEntry(index, { name: val })}
+                      />
+                      <Text style={styles.fieldLabel}>DETAILS</Text>
+                      <TextInput
+                        style={styles.input}
+                        value={entry.details || ''}
+                        onChangeText={val => updateDraftEntry(index, { details: val || null })}
+                      />
+                      <Text style={styles.fieldLabel}>TIME</Text>
+                      <TextInput
+                        style={styles.input}
+                        value={entry.performedTime}
+                        onChangeText={val => updateDraftEntry(index, { performedTime: val })}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <Text style={styles.eventTitle}>{entry.name}</Text>
+                      {entry.details ? <Text style={styles.bodyLine}>{entry.details}</Text> : null}
+                      <Text style={styles.bodyLine}>Time: {entry.performedTime}</Text>
+                      {entry.confirmationTime ? (
+                        <Text style={styles.bodyLine}>Confirmed: {entry.confirmationTime}</Text>
+                      ) : null}
+                    </>
+                  )}
                 </>
               )}
+              {entry.warnings && entry.warnings.length > 0 ? (
+                <Text style={styles.itemWarning}>
+                  Flags: {entry.warnings.map(w => WARNING_LABELS[w] || w).join('; ')}
+                </Text>
+              ) : null}
             </Card>
           ))
         )}
 
-        {note.observations && note.observations.length > 0 ? (
+        {activeNote.observations && activeNote.observations.length > 0 ? (
           <Card>
             <Text style={styles.sectionTitle}>CLINICAL OBSERVATIONS</Text>
-            {note.observations.map((observation, idx) => (
-              <View key={idx} style={styles.observation}>
+            {activeNote.observations.map((observation, idx) => (
+              <View key={`${observation.observation}-${idx}`} style={styles.observation}>
                 <Text style={styles.eventTitle}>
                   {observation.observation} — {observation.status}
                 </Text>
+                {observation.time && observation.time !== 'Unspecified' ? (
+                  <Text style={styles.vitalTime}>Time: {observation.time}</Text>
+                ) : null}
                 <Text style={styles.bodyLine}>{observation.sourceText}</Text>
               </View>
             ))}
           </Card>
         ) : null}
 
-        {note.historicalContext && note.historicalContext.length > 0 ? (
+        {activeNote.historicalContext && activeNote.historicalContext.length > 0 ? (
           <Card>
             <Text style={styles.sectionTitle}>HISTORY & HOME MEDICATIONS</Text>
-            {note.historicalContext.map((item, idx) => (
-              <Text key={idx} style={styles.bodyLine}>• {item}</Text>
+            {activeNote.historicalContext.map(item => (
+              <Text key={item} style={styles.bodyLine}>• {item}</Text>
             ))}
           </Card>
         ) : null}
@@ -264,29 +703,119 @@ export default function NoteScreen({ navigation, route }: Props) {
             <Text style={styles.sectionTitle}>SOURCE DICTATION</Text>
             <Text style={styles.expandLabel}>{showTranscript ? 'HIDE −' : 'SHOW +'}</Text>
           </TouchableOpacity>
-          {showTranscript ? <Text style={styles.bodyLine}>{sourceTranscript}</Text> : null}
+          {showTranscript ? (
+            editing && draftNote ? (
+              <TextInput
+                style={[styles.input, styles.transcriptInput]}
+                multiline
+                textAlignVertical="top"
+                value={draftNote.transcript || ''}
+                onChangeText={val =>
+                  setDraftNote(curr => (curr ? { ...curr, transcript: val } : curr))
+                }
+              />
+            ) : (
+              <Text style={styles.bodyLine}>{sourceTranscript}</Text>
+            )
+          ) : null}
         </Card>
 
-        <Card style={styles.auditCard}>
+        <Card
+          style={
+            isTampered
+              ? styles.auditCardTampered
+              : !isVerifiedSeal
+              ? styles.auditCardPending
+              : styles.auditCard
+          }>
           <StatusBadge
-            label={isSealed ? 'AUDIT CHAIN SEALED · SHA-256' : 'UNSEALED OFFLINE DRAFT'}
-            tone={isSealed ? 'success' : 'warning'}
+            label={
+              isTampered
+                ? 'TAMPER DETECTED · CHAIN MISMATCH'
+                : isVerifiedSeal
+                ? 'AUDIT CHAIN VERIFIED · SHA-256'
+                : hasSeal
+                ? 'SEALED · VERIFICATION UNAVAILABLE'
+                : 'UNSEALED OFFLINE DRAFT'
+            }
+            tone={isTampered ? 'danger' : isVerifiedSeal ? 'success' : 'warning'}
           />
-          <Text style={styles.hashLabel}>INTEGRITY HASH</Text>
-          <Text style={styles.hash} accessibilityLabel={note.auditHash || 'Unsealed offline draft'}>
+          <Text style={styles.hashLabel}>BLOCK HASH</Text>
+          <Text selectable style={styles.hash} accessibilityLabel={note.auditHash || 'Unsealed offline draft'}>
             {shortHash}
           </Text>
+          {note.payloadHash ? (
+            <>
+              <Text style={styles.hashLabel}>PAYLOAD HASH</Text>
+              <Text selectable style={styles.hash}>{note.payloadHash}</Text>
+            </>
+          ) : null}
+          {note.previousHash ? (
+            <>
+              <Text style={styles.hashLabel}>PREVIOUS HASH</Text>
+              <Text selectable style={styles.hash}>{note.previousHash}</Text>
+            </>
+          ) : null}
         </Card>
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: spacing.md + insets.bottom }]}>
-        <Button
-          title="EXPORT HANDOVER PDF"
-          onPress={() => navigation.navigate('Pdf', { note, transcript })}
-        />
-        <Button title="DONE" variant="outline" onPress={() => navigation.popToTop()} />
+        {editing && draftNote ? (
+          <View style={styles.footerRow}>
+            <View style={styles.halfButton}>
+              <Button
+                title="CANCEL"
+                variant="outline"
+                disabled={saving}
+                onPress={() => {
+                  setEditing(false);
+                  setDraftNote(null);
+                }}
+              />
+            </View>
+            <View style={styles.halfButton}>
+              <Button
+                title={saving ? 'SAVING…' : 'SAVE AMENDMENT'}
+                loading={saving}
+                disabled={saving}
+                onPress={() => persistUpdate(draftNote, 'EDITED')}
+              />
+            </View>
+          </View>
+        ) : (
+          <>
+            {!hasSeal ? (
+              <Button
+                title={sealing ? 'SEALING TO LEDGER…' : 'SEAL TO EDGE SERVER'}
+                variant="secondary"
+                loading={sealing}
+                disabled={sealing}
+                onPress={handleSealOfflineNote}
+              />
+            ) : note.reviewStatus !== 'APPROVED' ? (
+              <Button
+                title={saving ? 'SIGNING OFF…' : 'APPROVE & SIGN OFF'}
+                variant="secondary"
+                loading={saving}
+                disabled={saving}
+                onPress={() => persistUpdate(note, 'APPROVED')}
+              />
+            ) : null}
+            <Button
+              title="EXPORT HANDOVER PDF"
+              onPress={() =>
+                navigation.navigate('Pdf', {
+                  note,
+                  transcript: sourceTranscript,
+                  verificationValid: currentVerificationValid,
+                })
+              }
+            />
+            <Button title="DONE" variant="outline" onPress={() => navigation.popToTop()} />
+          </>
+        )}
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -296,6 +825,26 @@ const styles = StyleSheet.create({
   content: { padding: spacing.md, paddingBottom: spacing.xl },
   kicker: { fontSize: font.small, color: colors.primary, fontWeight: '900', letterSpacing: 0.8 },
   title: { fontSize: font.heading, lineHeight: 34, fontWeight: '900', color: colors.text, marginVertical: spacing.sm },
+  topActionRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm },
+  editToggle: { paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.sm, borderWidth: 1.5, borderColor: colors.primary },
+  editToggleText: { color: colors.primary, fontSize: font.small, fontWeight: '900' },
+  editCard: { borderColor: colors.primary },
+  fieldLabel: { fontSize: 11, fontWeight: '800', color: colors.textMuted, marginTop: spacing.sm, marginBottom: 4, letterSpacing: 0.4 },
+  input: {
+    minHeight: 46,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    backgroundColor: colors.background,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    color: colors.text,
+    fontSize: font.body,
+  },
+  inlineRow: { flexDirection: 'row', gap: spacing.sm },
+  inlineHalf: { flex: 1 },
+  deleteText: { color: colors.danger, fontSize: font.small, fontWeight: '900' },
+  itemWarning: { color: colors.warning, fontSize: font.small, marginTop: spacing.xs, lineHeight: 18 },
   loadingText: { color: colors.textMuted, fontSize: font.body },
   identityCard: { borderLeftWidth: 4, borderLeftColor: colors.primary },
   identityRow: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.sm, paddingVertical: spacing.xs },
@@ -320,6 +869,7 @@ const styles = StyleSheet.create({
   vitalLabel: { fontSize: font.small, fontWeight: '800', color: colors.textMuted },
   vitalValue: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text, fontVariant: ['tabular-nums'], marginTop: spacing.xs },
   vitalValueAbnormal: { color: colors.danger },
+  vitalTime: { fontSize: 11, color: colors.textMuted, marginTop: 2 },
   abnormalFlag: { color: colors.danger, fontSize: 11, fontWeight: '900', marginTop: spacing.xs },
   warningCard: { borderColor: colors.warning },
   bodyLine: { fontSize: font.body, color: colors.text, marginTop: spacing.sm, lineHeight: 24 },
@@ -331,7 +881,12 @@ const styles = StyleSheet.create({
   expandRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, minHeight: 42 },
   expandLabel: { fontSize: font.small, color: colors.primary, fontWeight: '900' },
   auditCard: { borderColor: colors.success },
+  auditCardPending: { borderColor: colors.warning },
+  auditCardTampered: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
+  transcriptInput: { minHeight: 110, marginTop: spacing.sm },
   hashLabel: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.md, fontWeight: '800' },
-  hash: { fontSize: font.small, fontFamily: 'monospace', color: colors.text, marginTop: spacing.xs },
+  hash: { fontSize: 12, fontFamily: 'monospace', color: colors.text, marginTop: spacing.xs },
   footer: { padding: spacing.md, backgroundColor: colors.surface, borderTopWidth: 1.5, borderTopColor: colors.border, gap: spacing.sm },
+  footerRow: { flexDirection: 'row', gap: spacing.sm },
+  halfButton: { flex: 1 },
 });

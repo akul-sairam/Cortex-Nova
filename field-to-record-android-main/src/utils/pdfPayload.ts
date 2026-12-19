@@ -1,6 +1,6 @@
 import type { ClinicalNote, PdfDocumentJson } from '../types';
 
-const WARNING_LABELS: Record<string, string> = {
+export const WARNING_LABELS: Record<string, string> = {
   MISSING_DOSE: 'Medication dose missing or unconfirmed',
   MISSING_ROUTE: 'Medication route not specified',
   MISSING_EVENT_TIME: 'Event time not specified in dictation',
@@ -8,18 +8,53 @@ const WARNING_LABELS: Record<string, string> = {
   AMBIGUOUS_EVENT_REFERENCE: 'Ambiguous confirmation reference',
   ADMINISTRATION_STATUS_UNCERTAIN: 'Medication administration status uncertain',
   MISSING_OXYGEN_FLOW_RATE: 'Oxygen flow rate missing or unconfirmed',
+  MISSING_RECORD_START_TIME: 'Record start time missing',
+  AMBIGUOUS_RECORD_START_TIME: 'Multiple record start times detected',
 };
+
+function summarizeEntries(note: ClinicalNote): string {
+  const parts: string[] = [];
+  for (const item of note.entry) {
+    if (item.resource === 'MedicationAdministration') {
+      const val = item.dosage.value;
+      const unit = item.dosage.unit || '';
+      const route = item.dosage.route || '';
+      const doseText = val !== null && val !== undefined ? `${val} ${unit}`.trim() : '';
+      const routeText = route && route.toUpperCase() !== 'UNSPECIFIED' ? route.toUpperCase() : '';
+      parts.push([item.drug, doseText, routeText].filter(Boolean).join(' '));
+    } else {
+      parts.push(item.name);
+    }
+  }
+  if (parts.length === 0 && note.observations && note.observations.length > 0) {
+    parts.push(...note.observations.slice(0, 2).map(o => `${o.observation} (${o.status})`));
+  }
+  return parts.length > 0 ? parts.join(' + ') : 'Clinical dictation note';
+}
 
 export function buildPdfJsonFromNote(
   note: ClinicalNote,
   transcriptFallback?: string,
+  verificationValid?: boolean | null,
 ): PdfDocumentJson {
-  if (note.pdfDocument && typeof note.pdfDocument === 'object') {
+  // Never reuse a cached server PDF if the ledger verification failed or changed.
+  if (
+    note.pdfDocument &&
+    typeof note.pdfDocument === 'object' &&
+    verificationValid !== false &&
+    verificationValid !== null
+  ) {
     return note.pdfDocument;
   }
 
   const medRows: string[][] = [];
   const procRows: string[][] = [];
+  const criticalAlerts = (note.alerts || []).filter(Boolean);
+  const alerts: string[] = [...criticalAlerts];
+
+  if (verificationValid === false) {
+    alerts.unshift('CRITICAL: Audit ledger integrity check FAILED — verify record authenticity');
+  }
 
   for (const item of note.entry) {
     if (item.resource === 'MedicationAdministration') {
@@ -28,27 +63,49 @@ export function buildPdfJsonFromNote(
         doseVal !== null && doseVal !== undefined
           ? `${doseVal} ${item.dosage.unit || ''}`.trim()
           : 'Not specified';
+      const status = item.status || 'UNKNOWN';
+      const drugCell = item.reason ? `${item.drug}\nFor: ${item.reason}` : item.drug;
       medRows.push([
-        item.drug,
+        drugCell,
         `${doseStr} / ${(item.dosage.route || 'UNSPECIFIED').toUpperCase()}`,
-        item.status || 'ADMINISTERED',
+        status,
         item.effectiveTime || 'Unspecified',
       ]);
+      if (['NOT_ADMINISTERED', 'WITHHELD', 'PLANNED', 'UNCERTAIN'].includes(status)) {
+        alerts.push(
+          `${status.toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}: ${item.drug}`,
+        );
+      }
     } else {
+      const detailParts = [
+        item.details || null,
+        item.confirmationTime ? `Confirmed: ${item.confirmationTime}` : null,
+      ].filter(Boolean);
       procRows.push([
         item.name,
-        item.status || 'PERFORMED',
+        item.status || 'NEEDS_REVIEW',
         item.performedTime || 'Unspecified',
-        item.details || item.confirmationTime || 'Pending',
+        detailParts.length > 0 ? detailParts.join(' | ') : 'Pending',
       ]);
     }
   }
 
-  const vitalRows: string[][] = (note.vitals || []).map(v => [
-    v.label,
-    `${v.value} ${v.unit || ''}`.trim(),
-    v.abnormal ? 'ABNORMAL' : 'NORMAL',
-  ]);
+  const vitalRows: string[][] = [];
+  const abnormalVitals: string[] = [];
+  for (const v of note.vitals || []) {
+    const measurement = `${v.value} ${v.unit || ''}`.trim();
+    vitalRows.push([
+      v.label,
+      v.time ? `${measurement} (${v.time})` : measurement,
+      v.abnormal ? 'ABNORMAL' : 'NORMAL',
+    ]);
+    if (v.abnormal) {
+      abnormalVitals.push(`${v.label}: ${measurement}`);
+    }
+  }
+  if (abnormalVitals.length > 0) {
+    alerts.push(`Abnormal vitals: ${abnormalVitals.join(', ')}`);
+  }
 
   const obsRows: string[][] = (note.observations || []).map(obs => [
     obs.observation,
@@ -56,6 +113,39 @@ export function buildPdfJsonFromNote(
     obs.time || 'Unspecified',
     obs.sourceText || '',
   ]);
+
+  const warningAlerts = (note.warnings || []).map(w => WARNING_LABELS[w] || w);
+  const allAlerts = Array.from(new Set([...alerts, ...warningAlerts]));
+  const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
+
+  let statusTag = 'VERIFIED';
+  let statusSeverity: 'NORMAL' | 'WARNING' | 'CRITICAL' = 'NORMAL';
+  let ledgerStatusText = 'VERIFIED (SQLite SHA-256 Chain)';
+  if (verificationValid === false) {
+    statusSeverity = 'CRITICAL';
+    statusTag = 'TAMPER DETECTED';
+    ledgerStatusText = 'TAMPER DETECTED (Chain Mismatch)';
+  } else if (criticalAlerts.length > 0) {
+    statusSeverity = 'CRITICAL';
+    statusTag = hasSeal ? 'CRITICAL ALERT' : 'PROVISIONAL / ALERT';
+    ledgerStatusText =
+      hasSeal && verificationValid !== null
+        ? 'VERIFIED (SQLite SHA-256 Chain)'
+        : hasSeal
+        ? 'UNVERIFIED (Check Audit Chain)'
+        : 'PROVISIONAL (Unsealed Offline Draft)';
+  } else if (!hasSeal) {
+    statusSeverity = 'WARNING';
+    statusTag = 'PROVISIONAL (UNSEALED)';
+    ledgerStatusText = 'PROVISIONAL (Unsealed Offline Draft)';
+  } else if (verificationValid === null) {
+    statusSeverity = 'WARNING';
+    statusTag = 'UNVERIFIED';
+    ledgerStatusText = 'UNVERIFIED (Audit Check Unavailable)';
+  } else if (allAlerts.length > 0) {
+    statusSeverity = 'WARNING';
+    statusTag = 'NEEDS REVIEW';
+  }
 
   const tables: Array<Record<string, unknown>> = [];
   if (vitalRows.length > 0) {
@@ -70,15 +160,15 @@ export function buildPdfJsonFromNote(
     tables.push({
       title: 'Medications',
       columnHeaders: ['Medication', 'Dose / Route', 'Status', 'Time'],
-      columnWeights: [1.4, 1.4, 1.2, 1.0],
+      columnWeights: [1.5, 1.3, 1.2, 1.0],
       rows: medRows,
     });
   }
   if (procRows.length > 0) {
     tables.push({
       title: 'Procedures',
-      columnHeaders: ['Procedure', 'Status', 'Time', 'Confirmed / Details'],
-      columnWeights: [1.5, 1.2, 1.1, 1.2],
+      columnHeaders: ['Procedure', 'Status', 'Time', 'Details / Confirmed'],
+      columnWeights: [1.4, 1.1, 1.0, 1.5],
       rows: procRows,
     });
   }
@@ -95,30 +185,53 @@ export function buildPdfJsonFromNote(
       title: 'Structured Clinical Events',
       columnHeaders: ['Item', 'Status', 'Details'],
       columnWeights: [1.2, 1.0, 1.8],
-      rows: [['No structured events detected', 'INFO', 'See dictation below']],
+      rows: [['No structured events detected', statusTag, 'See source dictation below']],
     });
   }
 
-  const criticalAlerts = (note.alerts || []).filter(Boolean);
-  const warningAlerts = (note.warnings || []).map(w => WARNING_LABELS[w] || w);
-  const alerts = Array.from(new Set([...criticalAlerts, ...warningAlerts]));
-  const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
-
-  let statusTag = 'VERIFIED';
-  let statusSeverity: 'NORMAL' | 'WARNING' | 'CRITICAL' = 'NORMAL';
-  let ledgerStatusText = 'VERIFIED (SQLite SHA-256 Chain)';
-  if (criticalAlerts.length > 0) {
-    statusSeverity = 'CRITICAL';
-    statusTag = hasSeal ? 'CRITICAL ALERT' : 'PROVISIONAL / ALERT';
-    ledgerStatusText = hasSeal ? 'VERIFIED (SQLite SHA-256 Chain)' : 'PROVISIONAL (Unsealed Offline Draft)';
-  } else if (!hasSeal) {
-    statusSeverity = 'WARNING';
-    statusTag = 'PROVISIONAL (UNSEALED)';
-    ledgerStatusText = 'PROVISIONAL (Unsealed Offline Draft)';
-  } else if (alerts.length > 0) {
-    statusSeverity = 'WARNING';
-    statusTag = 'NEEDS REVIEW';
+  const metadataPairs: Array<{ key: string; value: string }> = [
+    { key: 'Encounter ID', value: note.encounterId || 'LOCAL-RECORD' },
+    { key: 'Unit / Call Sign', value: note.unit || 'Medic 1' },
+    { key: 'Clinician', value: note.clinician || 'Field Paramedic' },
+    { key: 'Review Status', value: note.reviewStatus || 'PENDING' },
+  ];
+  const patient = note.patient;
+  if (patient?.name) {
+    metadataPairs.push({ key: 'Patient', value: patient.name });
   }
+  if (patient?.patient_id) {
+    metadataPairs.push({ key: 'Patient ID / MRN', value: patient.patient_id });
+  }
+  const ageSexParts: string[] = [];
+  if (patient?.age !== null && patient?.age !== undefined) {
+    ageSexParts.push(`${patient.age} ${patient.age_unit || 'years'}`);
+  }
+  if (patient?.sex) {
+    ageSexParts.push(patient.sex.charAt(0).toUpperCase() + patient.sex.slice(1));
+  }
+  if (ageSexParts.length > 0) {
+    metadataPairs.push({ key: 'Age / Sex', value: ageSexParts.join(' / ') });
+  }
+  if (patient?.weight) {
+    metadataPairs.push({ key: 'Weight', value: `${patient.weight.value} ${patient.weight.unit}` });
+  }
+  if (patient?.allergy_status) {
+    metadataPairs.push({ key: 'Allergy Status', value: patient.allergy_status });
+  }
+  if (note.chiefComplaint) {
+    metadataPairs.push({ key: 'Chief Complaint', value: note.chiefComplaint });
+  }
+  if (note.disposition) {
+    metadataPairs.push({ key: 'Disposition', value: note.disposition });
+  }
+  if (note.recordMetadata?.record_start_time) {
+    metadataPairs.push({ key: 'Record Started', value: note.recordMetadata.record_start_time });
+  }
+  metadataPairs.push(
+    { key: 'Summary', value: summarizeEntries(note) },
+    { key: 'Medications', value: String(medRows.length) },
+    { key: 'Procedures', value: String(procRows.length) },
+  );
 
   const transcriptText = (note.transcript || transcriptFallback || '').trim() || 'Not captured';
   const textSections: Array<Record<string, unknown>> = [
@@ -146,14 +259,8 @@ export function buildPdfJsonFromNote(
     generatedAt: note.timestamp || new Date().toISOString(),
     statusTag,
     statusSeverity,
-    alerts,
-    metadataPairs: [
-      { key: 'Encounter ID', value: note.encounterId || 'LOCAL-RECORD' },
-      { key: 'Unit / Call Sign', value: note.unit || 'Medic 1' },
-      { key: 'Clinician', value: note.clinician || 'Field Paramedic' },
-      { key: 'Medications', value: String(medRows.length) },
-      { key: 'Procedures', value: String(procRows.length) },
-    ],
+    alerts: allAlerts,
+    metadataPairs,
     tables,
     textSections,
     sealSection: {

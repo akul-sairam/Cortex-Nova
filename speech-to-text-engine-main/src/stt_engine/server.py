@@ -54,6 +54,10 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes | None:
     return bytes(buf)
 
 
+_MAX_WS_PAYLOAD_BYTES = 4 * 1024 * 1024
+_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+
 def _ws_read_frame(sock: socket.socket) -> tuple[int, bytes] | None:
     header = _recv_exact(sock, 2)
     if header is None:
@@ -72,6 +76,9 @@ def _ws_read_frame(sock: socket.socket) -> tuple[int, bytes] | None:
         if ext is None:
             return None
         length = struct.unpack("!Q", ext)[0]
+
+    if length > _MAX_WS_PAYLOAD_BYTES:
+        return None
 
     mask = _recv_exact(sock, 4) if masked else b""
     if masked and mask is None:
@@ -239,10 +246,18 @@ def make_handler(controller: _EngineController) -> type[BaseHTTPRequestHandler]:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_POST(self) -> None:
-            if self.path == "/api/transcribe-wav":
-                length = int(self.headers.get("Content-Length", "0"))
+            route = self.path.split("?", 1)[0]
+            if route == "/api/transcribe-wav":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
+                    return
                 if length <= 0:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Empty WAV body"})
+                    return
+                if length > _MAX_UPLOAD_BYTES:
+                    self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Audio payload too large"})
                     return
                 wav_bytes = self.rfile.read(length)
                 try:
@@ -282,9 +297,14 @@ def make_handler(controller: _EngineController) -> type[BaseHTTPRequestHandler]:
                         break
                     opcode, payload = frame
                     if opcode == 0x8:  # Close
+                        try:
+                            self.connection.sendall(struct.pack("!BB", 0x88, 0))
+                        except OSError:
+                            pass
                         break
-                    if opcode == 0x9:  # Ping -> Pong
-                        self.connection.sendall(struct.pack("!BB", 0x8A, len(payload)) + payload)
+                    if opcode == 0x9:  # Ping -> Pong (RFC 6455 control frame max 125 bytes)
+                        pong_payload = payload[:125]
+                        self.connection.sendall(struct.pack("!BB", 0x8A, len(pong_payload)) + pong_payload)
                         continue
                     if opcode == 0x2:  # Binary PCM int16le 16kHz mono
                         controller.push_browser_pcm(payload)

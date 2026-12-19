@@ -11,17 +11,17 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Linking,
+  BackHandler,
 } from 'react-native';
 import Sound from 'react-native-nitro-sound';
 import { PdfExport } from '../native/PdfExport';
 import { saveHistoryItem } from '../storage';
 import Button from '../components/Button';
 import Card from '../components/Card';
-import StatusBadge from '../components/StatusBadge';
 import { colors, spacing, font, radius } from '../theme';
 
 type Props = {
-  onAudioRecorded: (audioPath: string, streamedTranscript?: string) => void;
+  onAudioRecorded: (audioPath: string) => void;
   onSubmitText: (transcript: string) => void;
   onRecordingTimerChange: (seconds: number | null) => void;
   onPendingUpdated: () => void;
@@ -77,13 +77,11 @@ export default function RecordScreen({
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [typedText, setTypedText] = useState('');
-  const [liveTranscript, setLiveTranscript] = useState('');
   const [liveStatus, setLiveStatus] = useState('');
   const [audioLevel, setAudioLevel] = useState(0);
   const recordingRef = useRef(false);
   const nativeRecordingRef = useRef(false);
   const liveSubscriptionRef = useRef<{ remove: () => void } | null>(null);
-  const transcriptSegmentsRef = useRef(new Map<number, string>());
 
   useEffect(() => {
     recordingRef.current = recording;
@@ -93,9 +91,13 @@ export default function RecordScreen({
     return () => {
       if (recordingRef.current) {
         if (nativeRecordingRef.current) {
-          PdfExport.stopLiveAudioCapture()?.catch(() => {});
+          PdfExport.stopLiveAudioCapture()
+            ?.then(res => PdfExport.deleteLocalFile(res.audioPath).catch(() => {}))
+            .catch(() => {});
         } else {
-          Sound.stopRecorder().catch(() => {});
+          Sound.stopRecorder()
+            .then(path => (path ? PdfExport.deleteLocalFile(path).catch(() => {}) : undefined))
+            .catch(() => {});
           Sound.removeRecordBackListener();
         }
         recordingRef.current = false;
@@ -118,6 +120,21 @@ export default function RecordScreen({
     }
     const id = setInterval(() => setSeconds(s => s + 1), 1000);
     return () => clearInterval(id);
+  }, [recording]);
+
+  useEffect(() => {
+    if (!recording || Platform.OS !== 'android') {
+      return;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      Alert.alert(
+        'Recording in progress',
+        'Stop or cancel your recording before leaving.',
+        [{ text: 'OK', style: 'cancel' }],
+      );
+      return true;
+    });
+    return () => sub.remove();
   }, [recording]);
 
   const startFallbackRecording = async () => {
@@ -152,32 +169,24 @@ export default function RecordScreen({
         return;
       }
 
-      transcriptSegmentsRef.current.clear();
-      setLiveTranscript('');
       setLiveStatus('');
       if (Platform.OS === 'android') {
         const audioSubscription = PdfExport.addLiveAudioListener(event => {
           if (event.error) {
-            setLiveStatus(`On-device speech recognition stopped (${event.error}).`);
+            setLiveStatus(`Microphone capture stopped (${event.error}).`);
+            PdfExport.stopLiveAudioCapture()?.catch(() => {});
+            nativeRecordingRef.current = false;
+            setRecording(false);
+            setSeconds(0);
+            setAudioLevel(0);
+            liveSubscriptionRef.current?.remove();
+            liveSubscriptionRef.current = null;
           } else if (event.level !== undefined) {
             setAudioLevel(event.level);
           }
         });
-        const transcriptSubscription = PdfExport.addOnDeviceTranscriptListener(event => {
-          if (!event.text) {
-            return;
-          }
-          transcriptSegmentsRef.current.set(event.utteranceId, event.text);
-          const text = [...transcriptSegmentsRef.current.entries()]
-            .sort(([left], [right]) => left - right)
-            .map(([, segment]) => segment)
-            .filter(Boolean)
-            .join(' ');
-          setLiveTranscript(text);
-        });
-        if (!audioSubscription || !transcriptSubscription) {
-          audioSubscription?.remove();
-          throw new Error('On-device speech recognition is unavailable');
+        if (!audioSubscription) {
+          throw new Error('On-device microphone capture is unavailable');
         }
         try {
           const nativeCapture = PdfExport.startLiveAudioCapture();
@@ -186,16 +195,14 @@ export default function RecordScreen({
           }
           await nativeCapture;
           nativeRecordingRef.current = true;
-          setLiveStatus('Offline live preview is ready. MedASR will refine it after you stop.');
+          setLiveStatus('Recording offline audio. MedASR will transcribe after you stop.');
           liveSubscriptionRef.current = {
             remove: () => {
               audioSubscription.remove();
-              transcriptSubscription.remove();
             },
           };
         } catch (error) {
           audioSubscription.remove();
-          transcriptSubscription.remove();
           throw error;
         }
       } else {
@@ -229,9 +236,8 @@ export default function RecordScreen({
       setRecording(false);
       setSeconds(0);
       setAudioLevel(0);
-      const streamedTranscript = nativeRecording?.transcript;
       clearLiveSession();
-      onAudioRecorded(path, streamedTranscript);
+      onAudioRecorded(path);
     } catch (e) {
       nativeRecordingRef.current = false;
       clearLiveSession();
@@ -241,6 +247,17 @@ export default function RecordScreen({
     } finally {
       setBusy(false);
     }
+  };
+
+  const confirmCancel = () => {
+    Alert.alert(
+      'Cancel recording?',
+      'This will discard the current audio recording.',
+      [
+        { text: 'Keep recording', style: 'cancel' },
+        { text: 'Discard', style: 'destructive', onPress: cancel },
+      ],
+    );
   };
 
   const cancel = async () => {
@@ -258,7 +275,6 @@ export default function RecordScreen({
       setRecording(false);
       setSeconds(0);
       setAudioLevel(0);
-      setLiveTranscript('');
       setLiveStatus('Recording canceled. Ready for the next dictation.');
     } catch (e) {
       nativeRecordingRef.current = false;
@@ -316,7 +332,7 @@ export default function RecordScreen({
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled">
@@ -365,7 +381,7 @@ export default function RecordScreen({
             <Button
               title="CANCEL RECORDING"
               variant="outline"
-              onPress={cancel}
+              onPress={confirmCancel}
               disabled={busy}
             />
           ) : null}
@@ -375,15 +391,6 @@ export default function RecordScreen({
             </Text>
           ) : null}
         </Card>
-
-        {recording && liveTranscript ? (
-          <Card style={styles.liveCard}>
-            <StatusBadge label="LIVE PREVIEW" tone="success" />
-            <Text accessibilityLiveRegion="polite" style={styles.liveTranscript}>
-              {liveTranscript}
-            </Text>
-          </Card>
-        ) : null}
 
         <Card>
           <View style={styles.sectionHeading}>
@@ -471,8 +478,6 @@ const styles = StyleSheet.create({
   meterTrack: { height: 8, backgroundColor: colors.background, borderRadius: radius.round, overflow: 'hidden', marginBottom: spacing.md },
   meterFill: { height: '100%', backgroundColor: colors.success, borderRadius: radius.round },
   liveStatus: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.sm, lineHeight: 19 },
-  liveCard: { borderColor: colors.success },
-  liveTranscript: { color: colors.text, fontSize: font.body, lineHeight: 24, marginTop: spacing.sm },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.md },
   sectionTitle: { color: colors.text, fontSize: font.title, fontWeight: '900' },
   sectionHint: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.xs },

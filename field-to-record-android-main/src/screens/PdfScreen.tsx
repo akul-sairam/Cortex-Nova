@@ -1,11 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  ScrollView,
-  View,
-  Text,
-  StyleSheet,
-  ActivityIndicator,
   Alert,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,24 +15,45 @@ import { buildPdfJsonFromNote } from '../utils/pdfPayload';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import StatusBadge from '../components/StatusBadge';
-import { colors, spacing, font, radius } from '../theme';
+import { colors, font, radius, spacing } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Pdf'>;
+type BusyAction = 'preview' | 'save' | 'share' | 'print' | null;
 
 export default function PdfScreen({ route }: Props) {
-  const { note, transcript } = route.params;
+  const { note, transcript, verificationValid } = route.params;
   const insets = useSafeAreaInsets();
-  const [loading, setLoading] = useState(false);
+  const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [lastOutput, setLastOutput] = useState<PdfExportOutput | null>(null);
   const [error, setError] = useState<string | null>(null);
   const cacheRef = useRef<{ payload: string; output: PdfExportOutput } | null>(null);
 
   const payloadString = useMemo(
-    () => JSON.stringify(buildPdfJsonFromNote(note, transcript)),
-    [note, transcript],
+    () => JSON.stringify(buildPdfJsonFromNote(note, transcript, verificationValid)),
+    [note, transcript, verificationValid],
   );
-  const prefix = note.encounterId || `MedicScribe_${Date.now()}`;
-  const isSealed = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
+  const prefix = note.encounterId || `Handover_${Date.now()}`;
+  const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
+  const isAndroid = Platform.OS === 'android';
+
+  let badgeLabel = 'DRAFT';
+  let badgeTone: 'success' | 'warning' | 'danger' = 'warning';
+  if (verificationValid === false) {
+    badgeLabel = 'TAMPER DETECTED';
+    badgeTone = 'danger';
+  } else if (!hasSeal) {
+    badgeLabel = 'DRAFT';
+    badgeTone = 'warning';
+  } else if (verificationValid === null) {
+    badgeLabel = 'UNVERIFIED';
+    badgeTone = 'warning';
+  } else if ((note.alerts?.length ?? 0) > 0) {
+    badgeLabel = 'ALERT';
+    badgeTone = 'danger';
+  } else {
+    badgeLabel = 'SEALED';
+    badgeTone = 'success';
+  }
 
   const getOrCreateCachePdf = async (): Promise<PdfExportOutput> => {
     if (cacheRef.current && cacheRef.current.payload === payloadString) {
@@ -44,74 +65,68 @@ export default function PdfScreen({ route }: Props) {
     return out;
   };
 
-  const saveToDownloads = async () => {
-    setLoading(true);
+  const runAction = async (action: Exclude<BusyAction, null>, work: () => Promise<void>) => {
+    setBusyAction(action);
     setError(null);
     try {
+      await work();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const saveToDownloads = () =>
+    runAction('save', async () => {
       const out = await PdfExport.exportToDownloads(payloadString, prefix);
       setLastOutput(out);
       Alert.alert(
         'PDF Saved',
         `Saved ${out.fileName} (${out.pageCount} page${out.pageCount === 1 ? '' : 's'}) to Downloads.`,
       );
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  };
+    });
 
-  const openViewer = async () => {
-    setLoading(true);
-    setError(null);
-    try {
+  const openViewer = () =>
+    runAction('preview', async () => {
       const out = await getOrCreateCachePdf();
       await PdfExport.openPdf(out.uri || out.filePath);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  };
+    });
 
-  const shareDocument = async () => {
-    setLoading(true);
-    setError(null);
-    try {
+  const shareDocument = () =>
+    runAction('share', async () => {
       const out = await getOrCreateCachePdf();
       await PdfExport.sharePdf(out.uri || out.filePath, `Handover ${prefix}`);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  };
+    });
 
-  const printPreview = async () => {
-    setLoading(true);
-    setError(null);
-    try {
+  const printPreview = () =>
+    runAction('print', async () => {
       const out = await getOrCreateCachePdf();
-      await PdfExport.printPdf(out.filePath, prefix);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  };
+      await PdfExport.printPdf(out.uri || out.filePath, prefix);
+    });
+
+  const busy = busyAction !== null;
 
   return (
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.kicker}>DOCUMENT EXPORT</Text>
         <Text style={styles.title}>Clinical handover</Text>
+        {!isAndroid ? (
+          <Card style={styles.errorCard}>
+            <StatusBadge label="ANDROID ONLY" tone="warning" />
+            <Text style={styles.errorText}>
+              Native PDF generation and printing are currently available on Android only.
+            </Text>
+          </Card>
+        ) : null}
         <Card style={styles.previewCard}>
           <View style={styles.previewHeader}>
             <View>
               <Text style={styles.previewEyebrow}>FIELD TO RECORD</Text>
               <Text style={styles.previewTitle}>PATIENT HANDOVER</Text>
             </View>
-            <StatusBadge label={isSealed ? 'SEALED' : 'DRAFT'} tone={isSealed ? 'success' : 'warning'} />
+            <StatusBadge label={badgeLabel} tone={badgeTone} />
           </View>
           <View style={styles.rule} />
           <Text style={styles.documentTitle}>{note.title || 'Clinical Handover Record'}</Text>
@@ -128,15 +143,20 @@ export default function PdfScreen({ route }: Props) {
               <Text style={styles.metricLabel}>VITALS</Text>
             </View>
             <View style={styles.metric}>
+              <Text style={styles.metricValue}>{note.observations?.length ?? 0}</Text>
+              <Text style={styles.metricLabel}>OBS</Text>
+            </View>
+            <View style={styles.metric}>
               <Text style={styles.metricValue}>{note.alerts?.length ?? 0}</Text>
               <Text style={styles.metricLabel}>ALERTS</Text>
             </View>
           </View>
           <Button
-            title={loading ? 'PREPARING PREVIEW…' : 'OPEN PDF PREVIEW'}
+            title={busyAction === 'preview' ? 'PREPARING PREVIEW…' : 'OPEN PDF PREVIEW'}
             variant="secondary"
             onPress={openViewer}
-            loading={loading}
+            loading={busyAction === 'preview'}
+            disabled={busy || !isAndroid}
             accessibilityLabel="Open PDF in the device viewer"
           />
           <Text style={styles.previewNote}>
@@ -166,21 +186,38 @@ export default function PdfScreen({ route }: Props) {
 
       <View style={[styles.footer, { paddingBottom: spacing.md + insets.bottom }]}>
         <Text style={styles.footerTitle}>SAVE OR SHARE</Text>
-        {loading ? (
-          <ActivityIndicator color={colors.primary} size="large" />
-        ) : (
-          <View style={styles.actions}>
-            <View style={styles.actionButton}>
-              <Button title="SAVE" compact onPress={saveToDownloads} accessibilityLabel="Save PDF to Downloads" />
-            </View>
-            <View style={styles.actionButton}>
-              <Button title="SHARE" compact variant="secondary" onPress={shareDocument} />
-            </View>
-            <View style={styles.actionButton}>
-              <Button title="PRINT" compact variant="outline" onPress={printPreview} />
-            </View>
+        <View style={styles.actions}>
+          <View style={styles.actionButton}>
+            <Button
+              title={busyAction === 'save' ? 'SAVING…' : 'SAVE'}
+              compact
+              loading={busyAction === 'save'}
+              disabled={busy || !isAndroid}
+              onPress={saveToDownloads}
+              accessibilityLabel="Save PDF to Downloads"
+            />
           </View>
-        )}
+          <View style={styles.actionButton}>
+            <Button
+              title={busyAction === 'share' ? 'SHARING…' : 'SHARE'}
+              compact
+              variant="secondary"
+              loading={busyAction === 'share'}
+              disabled={busy || !isAndroid}
+              onPress={shareDocument}
+            />
+          </View>
+          <View style={styles.actionButton}>
+            <Button
+              title={busyAction === 'print' ? 'PRINTING…' : 'PRINT'}
+              compact
+              variant="outline"
+              loading={busyAction === 'print'}
+              disabled={busy || !isAndroid}
+              onPress={printPreview}
+            />
+          </View>
+        </View>
       </View>
     </View>
   );
@@ -201,7 +238,7 @@ const styles = StyleSheet.create({
   previewMetrics: { flexDirection: 'row', gap: spacing.sm, marginVertical: spacing.md },
   metric: { flex: 1, padding: spacing.sm, borderRadius: radius.sm, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border },
   metricValue: { color: colors.text, fontSize: font.title, fontWeight: '900', fontVariant: ['tabular-nums'] },
-  metricLabel: { color: colors.textMuted, fontSize: 11, fontWeight: '800', marginTop: spacing.xs, letterSpacing: 0.4 },
+  metricLabel: { color: colors.textMuted, fontSize: 10, fontWeight: '800', marginTop: spacing.xs, letterSpacing: 0.3 },
   previewNote: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.sm, textAlign: 'center' },
   uriText: { fontSize: 12, fontFamily: 'monospace', color: colors.textMuted, marginTop: spacing.sm },
   errorCard: { borderColor: colors.danger },

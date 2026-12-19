@@ -12,6 +12,8 @@ WARNING_LABELS = {
     "AMBIGUOUS_EVENT_REFERENCE": "Ambiguous confirmation reference",
     "ADMINISTRATION_STATUS_UNCERTAIN": "Medication administration status uncertain",
     "MISSING_OXYGEN_FLOW_RATE": "Oxygen flow rate missing or unconfirmed",
+    "MISSING_RECORD_START_TIME": "Record start time missing",
+    "AMBIGUOUS_RECORD_START_TIME": "Multiple record start times detected",
 }
 
 
@@ -29,6 +31,9 @@ def build_clinical_note_entries(raw: dict[str, Any]) -> tuple[list[dict[str, Any
     """Convert raw Field-to-Record-main events and observations to Android ClinicalNote entries."""
     entries: list[dict[str, Any]] = []
     warnings: list[str] = []
+
+    rec_meta = raw.get("record_metadata") or {}
+    warnings.extend(list(rec_meta.get("warnings") or []))
 
     for ev in raw.get("events", []):
         ev_warnings = list(ev.get("warnings") or [])
@@ -48,6 +53,7 @@ def build_clinical_note_entries(raw: dict[str, Any]) -> tuple[list[dict[str, Any
                     "status": ev.get("status") or "UNKNOWN",
                     "reason": ev.get("reason"),
                     "effectiveTime": ev.get("event_time") or "Unspecified",
+                    "reviewStatus": ev.get("review_status") or "PENDING",
                     "warnings": ev_warnings,
                 }
             )
@@ -67,6 +73,7 @@ def build_clinical_note_entries(raw: dict[str, Any]) -> tuple[list[dict[str, Any
                     "performedTime": ev.get("event_time") or "Unspecified",
                     "confirmationTime": ev.get("confirmation_time"),
                     "details": details,
+                    "reviewStatus": ev.get("review_status") or "PENDING",
                     "warnings": ev_warnings,
                 }
             )
@@ -81,6 +88,7 @@ def build_clinical_note_entries(raw: dict[str, Any]) -> tuple[list[dict[str, Any
                 "status": obs.get("status") or "PRESENT",
                 "time": obs.get("event_time") or "Unspecified",
                 "sourceText": obs.get("source_text") or "",
+                "reviewStatus": obs.get("review_status") or "PENDING",
                 "warnings": obs_warnings,
             }
         )
@@ -109,6 +117,18 @@ def summarize_entries(entries: list[dict[str, Any]], observations: list[dict[str
     return " + ".join(parts) if parts else "Clinical dictation note"
 
 
+def _format_patient_age_sex(patient: dict[str, Any]) -> str:
+    parts: list[str] = []
+    age = patient.get("age")
+    if age is not None:
+        unit = patient.get("age_unit") or "years"
+        parts.append(f"{age} {unit}")
+    sex = patient.get("sex")
+    if sex:
+        parts.append(str(sex).capitalize())
+    return " / ".join(parts)
+
+
 def build_pdf_document(
     raw: dict[str, Any],
     encounter_id: str,
@@ -119,9 +139,12 @@ def build_pdf_document(
     payload_hash: str,
     previous_hash: str,
     verification_valid: bool | None = True,
+    review_status: str = "PENDING",
 ) -> dict[str, Any]:
     """Map Field-to-Record-main output + audit seal to json_to_pdf JsonToPdfMapper JSON."""
     entries, observations, warnings = build_clinical_note_entries(raw)
+    patient = raw.get("patient") or {}
+    rec_meta = raw.get("record_metadata") or {}
 
     med_rows: list[list[str]] = []
     proc_rows: list[list[str]] = []
@@ -138,23 +161,33 @@ def build_pdf_document(
             dose_unit = dosage.get("unit") or ""
             dose_str = f"{dose_val} {dose_unit}".strip() if dose_val is not None else "Not specified"
             route_str = dosage.get("route") or "UNSPECIFIED"
+            drug_cell = str(entry["drug"])
+            if entry.get("reason"):
+                drug_cell = f"{drug_cell}\nFor: {entry['reason']}"
             med_rows.append(
                 [
-                    str(entry["drug"]),
+                    drug_cell,
                     f"{dose_str} / {route_str}",
                     str(entry["status"]),
                     str(entry["effectiveTime"]),
                 ]
             )
-            if entry["status"] == "NOT_ADMINISTERED":
-                alerts.append(f"Withheld / not administered: {entry['drug']}")
+            if entry["status"] in {"NOT_ADMINISTERED", "WITHHELD", "PLANNED", "UNCERTAIN"}:
+                alerts.append(f"{entry['status'].replace('_', ' ').title()}: {entry['drug']}")
         else:
+            detail_parts = [
+                part for part in (
+                    entry.get("details"),
+                    f"Confirmed: {entry['confirmationTime']}" if entry.get("confirmationTime") else None,
+                )
+                if part
+            ]
             proc_rows.append(
                 [
                     str(entry["name"]),
                     str(entry["status"]),
                     str(entry["performedTime"]),
-                    str(entry.get("confirmationTime") or entry.get("details") or "Pending"),
+                    " | ".join(detail_parts) if detail_parts else "Pending",
                 ]
             )
 
@@ -169,19 +202,22 @@ def build_pdf_document(
     ]
 
     vital_rows: list[list[str]] = []
+    abnormal_vitals: list[str] = []
     for vital in raw.get("vitals") or []:
         label = str(vital.get("label") or "").strip()
         val = str(vital.get("value") or "").strip()
         vunit = str(vital.get("unit") or "").strip()
         abnormal = bool(vital.get("abnormal"))
         if label and val:
-            vital_rows.append(
-                [
-                    label,
-                    f"{val} {vunit}".strip(),
-                    "ABNORMAL" if abnormal else "NORMAL",
-                ]
-            )
+            measurement = f"{val} {vunit}".strip()
+            if vital.get("time"):
+                measurement = f"{measurement} ({vital['time']})"
+            vital_rows.append([label, measurement, "ABNORMAL" if abnormal else "NORMAL"])
+            if abnormal:
+                abnormal_vitals.append(f"{label}: {val} {vunit}".strip())
+
+    if abnormal_vitals:
+        alerts.append(f"Abnormal vitals: {', '.join(abnormal_vitals)}")
 
     for code in warnings:
         alerts.append(WARNING_LABELS.get(code, code))
@@ -195,11 +231,19 @@ def build_pdf_document(
     elif critical_alerts:
         status_severity = "CRITICAL"
         status_tag = "CRITICAL ALERT" if has_seal else "PROVISIONAL / ALERT"
-        ledger_status_text = "VERIFIED (SQLite SHA-256 Chain)" if has_seal else "PROVISIONAL (Unsealed Offline Draft)"
+        ledger_status_text = (
+            "VERIFIED (SQLite SHA-256 Chain)" if has_seal and verification_valid is True
+            else "UNVERIFIED (Check Audit Chain)" if has_seal
+            else "PROVISIONAL (Unsealed Offline Draft)"
+        )
     elif not has_seal:
         status_severity = "WARNING"
         status_tag = "PROVISIONAL (UNSEALED)"
         ledger_status_text = "PROVISIONAL (Unsealed Offline Draft)"
+    elif verification_valid is None:
+        status_severity = "WARNING"
+        status_tag = "UNVERIFIED"
+        ledger_status_text = "UNVERIFIED (Audit Check Unavailable)"
     elif alerts:
         status_severity = "WARNING"
         status_tag = "NEEDS REVIEW"
@@ -224,7 +268,7 @@ def build_pdf_document(
             {
                 "title": "Medications",
                 "columnHeaders": ["Medication", "Dose / Route", "Status", "Time"],
-                "columnWeights": [1.4, 1.4, 1.2, 1.0],
+                "columnWeights": [1.5, 1.3, 1.2, 1.0],
                 "rows": med_rows,
             }
         )
@@ -232,8 +276,8 @@ def build_pdf_document(
         tables.append(
             {
                 "title": "Procedures",
-                "columnHeaders": ["Procedure", "Status", "Time", "Confirmed / Details"],
-                "columnWeights": [1.5, 1.2, 1.1, 1.2],
+                "columnHeaders": ["Procedure", "Status", "Time", "Details / Confirmed"],
+                "columnWeights": [1.4, 1.1, 1.0, 1.5],
                 "rows": proc_rows,
             }
         )
@@ -256,14 +300,37 @@ def build_pdf_document(
             }
         )
 
-    metadata_pairs = [
+    metadata_pairs: list[dict[str, str]] = [
         {"key": "Encounter ID", "value": encounter_id},
         {"key": "Unit / Call Sign", "value": unit},
         {"key": "Clinician", "value": clinician},
-        {"key": "Summary", "value": summarize_entries(entries, observations)},
-        {"key": "Medications", "value": str(len(med_rows))},
-        {"key": "Procedures", "value": str(len(proc_rows))},
+        {"key": "Review Status", "value": review_status},
     ]
+    if patient.get("name"):
+        metadata_pairs.append({"key": "Patient", "value": str(patient["name"])})
+    if patient.get("patient_id"):
+        metadata_pairs.append({"key": "Patient ID / MRN", "value": str(patient["patient_id"])})
+    age_sex = _format_patient_age_sex(patient)
+    if age_sex:
+        metadata_pairs.append({"key": "Age / Sex", "value": age_sex})
+    weight = patient.get("weight")
+    if isinstance(weight, dict) and weight.get("value") is not None:
+        metadata_pairs.append({"key": "Weight", "value": f"{weight['value']} {weight.get('unit', 'kg')}"})
+    if patient.get("allergy_status"):
+        metadata_pairs.append({"key": "Allergy Status", "value": str(patient["allergy_status"])})
+    if raw.get("chief_complaint"):
+        metadata_pairs.append({"key": "Chief Complaint", "value": str(raw["chief_complaint"])})
+    if raw.get("disposition"):
+        metadata_pairs.append({"key": "Disposition", "value": str(raw["disposition"])})
+    if rec_meta.get("record_start_time"):
+        metadata_pairs.append({"key": "Record Started", "value": str(rec_meta["record_start_time"])})
+    metadata_pairs.extend(
+        [
+            {"key": "Summary", "value": summarize_entries(entries, observations)},
+            {"key": "Medications", "value": str(len(med_rows))},
+            {"key": "Procedures", "value": str(len(proc_rows))},
+        ]
+    )
 
     source_text = (raw.get("source_text") or "").strip() or "No source dictation provided."
     text_sections = [

@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from .rule_extractor import COMMON_MEDICATIONS
 
 EventCategory = Literal["MEDICATION", "PROCEDURE", "OBSERVATION", "OTHER"]
 
@@ -17,9 +18,12 @@ class ClinicalSegment:
     end: int
 
 
-_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s*(?=[A-Za-z])")
+_SENTENCE_BOUNDARY = re.compile(
+    r"(?<!\bDr)(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\be\.g)(?<!\bi\.e)(?<!\ba\.m)(?<!\bp\.m)"
+    r"(?:(?<=[.!?])(?:\s+(?=[A-Za-z0-9])|(?=[A-Za-z]))|\r?\n+)"
+)
 _CLAUSE_BOUNDARY = re.compile(
-    r";\s*|,\s*|\b(?:and|but|then)\b\s*",
+    r";\s*|,(?!\d)\s*|\b(?:and|but|then)\b\s*",
     re.IGNORECASE,
 )
 _RECORD_CONTEXT = re.compile(
@@ -33,14 +37,22 @@ _CONFIRMATION = re.compile(
     re.IGNORECASE,
 )
 PROCEDURE_PATTERN = re.compile(
-    r"\b(?:wound\s+dressing|dressing\s+change|wound\s+care|"
-    r"sutur(?:e|es|ed|ing)|catheter(?:ization| insertion)?|"
-    r"intubat(?:ion|e|ed|ing)|defibrillat(?:ion|e|ed|ing)|"
-    r"bandag(?:e|ing)|splint(?:ed|ing)?|incision\s+and\s+drainage|"
-    r"12[-\s]?lead\s+ECG|ECG|EKG|cardiac\s+monitoring|IV\s+access|"
+    r"\b(?:"
+    r"wound\s+dressing|dressing\s+change|pressure\s+dressing|wound\s+care|"
+    r"sutur(?:e|es|ed|ing)|catheter(?:ization|\s+insertion)?|"
+    r"intubat(?:ion|e|ed|ing)|defibrillat(?:ion|e|ed|ing)|cardioversion|"
+    r"bandag(?:e|ing)|traction\s+splint|splint(?:ed|ing)?|incision\s+and\s+drainage|"
+    r"12[-\s]?lead\s+ECG|ECG|EKG|cardiac\s+monitoring|pulse\s+oximetry|"
+    r"IV\s+access|IV\s+insertion|IO\s+access|IO\s+insertion|"
     r"oxygen\s+(?:therapy|supply|support|administration)|supplemental\s+oxygen|"
-    r"suctioning|tourniquet|cervical\s+collar|"
-    r"CPR|procedure)\b",
+    r"nasal\s+cannula|non[-\s]?rebreather(?:\s+mask)?|"
+    r"bag[-\s]?valve[-\s]?mask|BVM|OPA|NPA|oropharyngeal\s+airway|nasopharyngeal\s+airway|"
+    r"needle\s+decompression|chest\s+seal|pelvic\s+binder|"
+    r"spinal\s+immobilization|backboard|blood\s+glucose\s+check|"
+    r"direct\s+pressure|bleeding\s+control|nebulizer(?:\s+treatment)?|"
+    r"suctioning|tourniquet|cervical\s+collar|chest\s+compressions?|"
+    r"AED(?:\s+shock)?|CPR"
+    r")\b",
     re.IGNORECASE,
 )
 _OXYGEN_ACTION = re.compile(
@@ -53,17 +65,9 @@ _OXYGEN_THERAPY = re.compile(
     r"\b(?:supplemental\s+oxygen|oxygen\s+(?:therapy|supply|support|administration))\b",
     re.IGNORECASE,
 )
+_MED_ALTERNATION = "|".join(re.escape(m).replace(r"\ ", r"\s+") for m in sorted(COMMON_MEDICATIONS, key=len, reverse=True))
 _MEDICATION = re.compile(
-    r"\b(?:medicat(?:ion|ions|ed)|drug(?:s)?|dose|"
-    r"morphine|paracetamol|paracetomal|paracetomol|acetaminophen|aspirin|ibuprofen|"
-    r"adrenaline|epinephrine|naloxone|nitroglycerin|fentanyl|"
-    r"ketamine|midazolam|ondansetron|metoprolol|amiodarone|"
-    r"albuterol|salbutamol|insulin|heparin|furosemide|dextrose|"
-    r"lorazepam|diazepam|tranexamic\s+acid|ketorolac|ceftriaxone|"
-    r"diphenhydramine|normal\s+saline|adenosine|atropine|"
-    r"lidocaine|dopamine|norepinephrine|"
-    r"calpol|dolo|tylenol|crocin|panadol|advil|motrin|brufen|"
-    r"epipen|narcan|zofran|ventolin|lasix|ativan|valium|txa)\b",
+    rf"\b(?:medicat(?:ion|ions|ed)|drug(?:s)?|dose|{_MED_ALTERNATION})\b",
     re.IGNORECASE,
 )
 _MEDICATION_ACTION = re.compile(
@@ -74,12 +78,19 @@ _OBSERVATION = re.compile(
     r"\b(?:patient|he|she|they)\s+(?:later\s+)?"
     r"(?:report(?:ed|s|ing)?|complain(?:ed|s|ing)?|"
     r"describ(?:ed|es|ing)|experienc(?:ed|es|ing)|den(?:y|ied|ies|ying))\b"
-    r"|\b(?:severe\s+)?(?:pain|dizziness|nausea|weakness|"
-    r"shortness\s+of\s+breath|difficulty\s+breathing|fever)\b",
+    r"|\b(?:severe\s+|mild\s+|moderate\s+)?(?:"
+    r"chest\s+pain|abdominal\s+pain|back\s+pain|flank\s+pain|pain|"
+    r"dizziness|nausea|vomiting|diarrhea|weakness|fever|headache|"
+    r"shortness\s+of\s+breath|difficulty\s+breathing|dyspnea|dyspnoea|"
+    r"diaphoresis|syncope|confusion|unresponsive|seizure|cough|"
+    r"wheezing|stridor|rash|hives|angioedema|edema|bleeding|hemorrhage|"
+    r"cyanosis|apnea|cardiac\s+arrest|palpitations|numbness"
+    r")\b",
     re.IGNORECASE,
 )
 _EVENT_ACTION = re.compile(
-    r"\b(?:administer(?:ed|s|ing)?|give|gave|given|perform(?:ed|s|ing)?|"
+    r"\b(?:administer(?:ed|s|ing)?|give|gave|given|withheld|withhold|held|planned|"
+    r"perform(?:ed|s|ing)?|started|obtained|established|applied|placed|"
     r"report(?:ed|s|ing)?|complain(?:ed|s|ing)?|confirm(?:ed|s|ing)|"
     r"verif(?:y|ied|ies|ying)|validat(?:e|ed|es|ing))\b",
     re.IGNORECASE,
@@ -120,6 +131,14 @@ def _should_split(left: str, right: str) -> bool:
         )
     if right_category == "OTHER" and not _CONFIRMATION.search(right):
         return False
+    # Keep referential follow-up clauses attached to the event they modify
+    # (e.g. "Ondansetron 4 mg was planned, but I am not sure whether it was administered.").
+    if (
+        right_category == "MEDICATION"
+        and _MEDICATION.search(right) is None
+        and re.search(r"\b(?:it|that|this|they|them)\b", right, re.IGNORECASE) is not None
+    ):
+        return False
     return (
         left_category != right_category
         or (
@@ -140,11 +159,13 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
 
 
 def _split_clauses(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    boundaries = list(_CLAUSE_BOUNDARY.finditer(text, start, end))
     clauses = []
     clause_start = start
-    for boundary in _CLAUSE_BOUNDARY.finditer(text, start, end):
+    for idx, boundary in enumerate(boundaries):
         left_start, left_end = _trim_span(text, clause_start, boundary.start())
-        right_start, right_end = _trim_span(text, boundary.start(), end)
+        next_end = boundaries[idx + 1].start() if idx + 1 < len(boundaries) else end
+        right_start, right_end = _trim_span(text, boundary.end(), next_end)
         if left_start < left_end and right_start < right_end:
             left = text[left_start:left_end]
             right = text[right_start:right_end]

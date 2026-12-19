@@ -11,7 +11,24 @@ import numpy as np
 
 from stt_engine.postprocess import normalize_transcript
 
-_DEFAULT_INITIAL_PROMPT: str | None = None
+_DEFAULT_INITIAL_PROMPT: str | None = (
+    "EMS handover note: BP, HR, SpO2, RR, GCS, IV, IO, IM, SC, SL, PO, IN, mg, mcg, mL, L/min, "
+    "paracetamol, Calpol, Dolo, morphine, aspirin, epinephrine, naloxone, ondansetron, salbutamol, "
+    "fentanyl, ketamine, midazolam, nitroglycerin, amiodarone, tranexamic acid, 12-lead ECG, intubation."
+)
+_DEFAULT_HOTWORDS: str = (
+    "paracetamol Calpol Dolo Crocin ibuprofen morphine aspirin epinephrine adrenaline "
+    "naloxone nitroglycerin fentanyl ketamine midazolam ondansetron amiodarone salbutamol "
+    "albuterol furosemide lorazepam diazepam tranexamic acid lidocaine atropine adenosine "
+    "SpO2 GCS EtCO2 intubation defibrillation tourniquet anaphylaxis DNR NKDA"
+)
+_HALLUCINATION_PHRASES = (
+    "thank you for watching",
+    "thanks for watching",
+    "please subscribe",
+    "like and subscribe",
+    "subtitles by",
+)
 
 
 @dataclass(slots=True)
@@ -78,6 +95,7 @@ class OfflineASR:
             best_of=1,
             temperature=0.0,
             initial_prompt=_DEFAULT_INITIAL_PROMPT,
+            hotwords=_DEFAULT_HOTWORDS,
             condition_on_previous_text=False,
             no_speech_threshold=0.6,
             log_prob_threshold=-1.0,
@@ -92,6 +110,9 @@ class OfflineASR:
                 continue
             no_speech = getattr(seg, "no_speech_prob", 0.0)
             avg_logprob = getattr(seg, "avg_logprob", 0.0)
+            low_part = text_part.lower()
+            if any(phrase in low_part for phrase in _HALLUCINATION_PHRASES) and no_speech > 0.35:
+                continue
             if no_speech > 0.65 and avg_logprob < -1.0:
                 continue
             raw_parts.append(text_part)

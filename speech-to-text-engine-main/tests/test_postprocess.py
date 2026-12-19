@@ -20,3 +20,11 @@ def test_normalize_compound_numbers() -> None:
     assert normalize_transcript("under thirty-five percent") == "under 35 percent"
     assert normalize_transcript("around three hundred milliseconds") == "around 300 milliseconds"
     assert normalize_transcript("sixty six ships") == "66 ships"
+    assert normalize_transcript("three hundred twenty-five milligrams") == "325 mg"
+
+
+def test_normalize_medical_itn() -> None:
+    assert normalize_transcript("[Music] forty five years old BP 140 over 90") == "45-year-old BP 140/90"
+    assert normalize_transcript("given two point five milligrams") == "given 2.5 mg"
+    assert normalize_transcript("SpO2 ninety two") == "SpO2 92%"
+    assert normalize_transcript("oxygen at four liters per minute") == "oxygen at 4 L/min"

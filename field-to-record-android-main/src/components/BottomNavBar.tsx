@@ -6,6 +6,7 @@ import type { BottomTabKey } from '../types';
 type Props = {
   activeTab: BottomTabKey;
   onSelect: (tab: BottomTabKey) => void;
+  pendingCount?: number;
 };
 
 const TABS: Array<{ key: BottomTabKey; label: string }> = [
@@ -36,11 +37,12 @@ function TabMark({ tab, active }: { tab: BottomTabKey; active: boolean }) {
   );
 }
 
-export default function BottomNavBar({ activeTab, onSelect }: Props) {
+export default function BottomNavBar({ activeTab, onSelect, pendingCount = 0 }: Props) {
   return (
     <View style={styles.bar}>
       {TABS.map(tab => {
         const active = tab.key === activeTab;
+        const showBadge = tab.key === 'ViewRecords' && pendingCount > 0;
         return (
           <TouchableOpacity
             key={tab.key}
@@ -50,12 +52,19 @@ export default function BottomNavBar({ activeTab, onSelect }: Props) {
             ]}
             onPress={() => onSelect(tab.key)}
             activeOpacity={0.78}
-            accessibilityRole="button"
+            accessibilityRole="tab"
             accessibilityState={{ selected: active }}
-            accessibilityLabel={tab.label}
+            accessibilityLabel={showBadge ? `${tab.label}, ${pendingCount} pending sync` : tab.label}
             testID={`tab-${tab.key}`}>
             {active ? <View style={styles.activeIndicator} /> : null}
-            <TabMark tab={tab.key} active={active} />
+            <View style={styles.iconWrap}>
+              <TabMark tab={tab.key} active={active} />
+              {showBadge ? (
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>{pendingCount > 99 ? '99+' : pendingCount}</Text>
+                </View>
+              ) : null}
+            </View>
             <Text style={[styles.label, active && styles.activeLabel]}>{tab.label}</Text>
           </TouchableOpacity>
         );
@@ -107,4 +116,18 @@ const styles = StyleSheet.create({
   profileMark: { width: 22, height: 20, alignItems: 'center', justifyContent: 'flex-end' },
   profileHead: { width: 8, height: 8, borderRadius: 4, position: 'absolute', top: 0 },
   profileBody: { width: 18, height: 9, borderTopLeftRadius: 9, borderTopRightRadius: 9 },
+  iconWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
+  badge: {
+    position: 'absolute',
+    top: -6,
+    right: -12,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: colors.warning,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: { color: '#000000', fontSize: 10, fontWeight: '900' },
 });

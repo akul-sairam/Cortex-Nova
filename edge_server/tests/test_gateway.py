@@ -288,7 +288,8 @@ def test_real_stt_rejects_near_silent_noise_without_hallucination(tmp_path: Path
 
     cfg = EngineConfig()
     if not (cfg.resolved_vad_path().exists() and (cfg.resolved_asr_dir() / "model.bin").exists()):
-        return
+        import pytest
+        pytest.skip("Offline STT model weights not present")
 
     rng = np.random.default_rng(7)
     noise = (rng.normal(0.0, 0.0005, 16000 * 2)).astype(np.float32)
@@ -336,5 +337,78 @@ def test_camelcase_encounter_id_idempotent_sync_and_tampered_pdf_status(tmp_path
         pdf_doc = hist.json()["items"][0]["note"]["pdfDocument"]
         assert pdf_doc["statusTag"] == "TAMPER DETECTED"
         assert pdf_doc["statusSeverity"] == "CRITICAL"
+
+
+def test_ledger_detects_title_and_transcript_column_tampering_and_reports_all(tmp_path: Path) -> None:
+    db_path = tmp_path / "col_tamper.db"
+    ledger = AuditLedger(db_path)
+    ledger.append_record("ENC-A", "M1", "P1", "Original A", "Note A", {"transcript": "Note A"})
+    ledger.append_record("ENC-B", "M1", "P1", "Original B", "Note B", {"transcript": "Note B"})
+    assert ledger.verify_chain()["valid"] is True
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("UPDATE ledger_blocks SET title = 'FORGED' WHERE encounter_id = 'ENC-A'")
+        conn.execute("UPDATE ledger_blocks SET transcript = 'FORGED B' WHERE encounter_id = 'ENC-B'")
+        conn.commit()
+
+    check = ledger.verify_chain()
+    assert check["valid"] is False
+    assert check["invalid_blocks"] == [1, 2]
+
+
+def test_record_fetch_amendment_pagination_and_api_key_auth(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("EDGE_API_KEY", "secret-token")
+    db_path = tmp_path / "lifecycle.db"
+    app = create_app(stt_pipeline=_FakeSTT(), ledger_path=db_path, use_ner=False, load_stt=False)
+
+    headers = {"X-API-Key": "secret-token"}
+    with TestClient(app) as client:
+        assert client.get("/api/history").status_code == 401
+        assert client.post("/api/extract", json={"transcript": "Given morphine 4 mg IV."}).status_code == 401
+
+        r = client.post(
+            "/api/extract",
+            headers=headers,
+            json={
+                "transcript": (
+                    "45-year-old male with chest pain. Administered morphine 4 mg IV for chest pain. "
+                    "Oxygen therapy at 4 L/min. At 5:35 PM confirmed oxygen therapy entry. "
+                    "Withheld aspirin 325 mg PO. SpO2 88%."
+                ),
+                "encounter_id": "ENC-LIFE-1",
+            },
+        )
+        assert r.status_code == 200
+        pdf = r.json()["pdfDocument"]
+        meta = {p["key"]: p["value"] for p in pdf["metadataPairs"]}
+        assert meta["Age / Sex"] == "45 years / Male"
+        assert meta["Chief Complaint"] == "chest pain"
+        med_table = next(t for t in pdf["tables"] if t["title"] == "Medications")
+        assert any("For: chest pain" in row[0] for row in med_table["rows"])
+        proc_table = next(t for t in pdf["tables"] if t["title"] == "Procedures")
+        assert "Flow rate: 4 L/min" in proc_table["rows"][0][3]
+        assert "Confirmed: 5:35 PM" in proc_table["rows"][0][3]
+        assert any("Withheld: aspirin" in a for a in pdf["alerts"])
+        assert any("Abnormal vitals" in a for a in pdf["alerts"])
+
+        # Amend / approve append-only version #v2
+        amend = client.post(
+            "/api/records/ENC-LIFE-1/amend",
+            headers=headers,
+            json={"review_status": "APPROVED", "amendment_note": "Verified by MD"},
+        )
+        assert amend.status_code == 200
+        assert amend.json()["encounterId"] == "ENC-LIFE-1#v2"
+        assert amend.json()["supersedes"] == "ENC-LIFE-1"
+        assert amend.json()["reviewStatus"] == "APPROVED"
+
+        hist = client.get("/api/history?limit=1&offset=0&search=ENC-LIFE-1", headers=headers)
+        assert hist.status_code == 200
+        assert hist.json()["total_count"] == 2
+        assert len(hist.json()["items"]) == 1
+        assert client.get("/api/ledger/verify", headers=headers).json()["valid"] is True
+        assert client.get("/api/records/ENC-LIFE-1", headers=headers).status_code == 200
+        assert client.get("/api/records/NOPE", headers=headers).status_code == 404
+        assert client.get("/api/history?limit=-1", headers=headers).status_code == 422
 
 
