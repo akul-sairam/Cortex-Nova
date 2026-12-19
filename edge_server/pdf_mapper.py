@@ -14,6 +14,12 @@ WARNING_LABELS = {
     "MISSING_OXYGEN_FLOW_RATE": "Oxygen flow rate missing or unconfirmed",
     "MISSING_RECORD_START_TIME": "Record start time missing",
     "AMBIGUOUS_RECORD_START_TIME": "Multiple record start times detected",
+    "ASR_FUZZY_MATCH": "Medication recovered from possible speech typo — verify spelling",
+    "ASR_TERM_NORMALIZED": "Spoken medication variant normalized — verify spelling",
+    "DOSE_OUT_OF_RANGE": "Dose exceeds typical single-dose EMS limit — verify decimal/unit",
+    "UNUSUAL_ROUTE": "Unusual administration route for this medication — verify",
+    "STRENGTH_MISMATCH": "Spoken brand strength does not match common formulation — verify",
+    "VERIFY_COMBINATION_DOSE": "Expanded from combination brand — confirm exact formulation strength",
 }
 
 
@@ -41,30 +47,57 @@ def build_clinical_note_entries(raw: dict[str, Any]) -> tuple[list[dict[str, Any
         if ev.get("event_type") == "medication_administration":
             dose_obj = ev.get("dose") or {}
             route_obj = ev.get("route") or {}
-            entries.append(
-                {
-                    "resource": "MedicationAdministration",
-                    "drug": (ev.get("medication") or {}).get("name") or "Unknown Medication",
-                    "dosage": {
-                        "value": dose_obj.get("value"),
-                        "unit": dose_obj.get("unit") or "",
-                        "route": (route_obj.get("value") or "unspecified").upper(),
-                    },
-                    "status": ev.get("status") or "UNKNOWN",
-                    "reason": ev.get("reason"),
-                    "effectiveTime": ev.get("event_time") or "Unspecified",
-                    "reviewStatus": ev.get("review_status") or "PENDING",
-                    "warnings": ev_warnings,
-                }
-            )
+            med_obj = ev.get("medication") or {}
+            med_entry: dict[str, Any] = {
+                "resource": "MedicationAdministration",
+                "drug": med_obj.get("name") or "Unknown Medication",
+                "dosage": {
+                    "value": dose_obj.get("value"),
+                    "unit": dose_obj.get("unit") or "",
+                    "route": (route_obj.get("value") or "unspecified").upper(),
+                },
+                "status": ev.get("status") or "UNKNOWN",
+                "reason": ev.get("reason"),
+                "effectiveTime": ev.get("event_time") or "Unspecified",
+                "reviewStatus": ev.get("review_status") or "PENDING",
+                "warnings": ev_warnings,
+            }
+            if med_obj.get("brand_name"):
+                med_entry["brandName"] = med_obj["brand_name"]
+            if med_obj.get("spoken_phrase"):
+                med_entry["spokenPhrase"] = med_obj["spoken_phrase"]
+            if med_obj.get("normalization_type"):
+                med_entry["normalizationType"] = med_obj["normalization_type"]
+            entries.append(med_entry)
         elif ev.get("event_type") == "procedure":
             procedure = ev.get("procedure") or {}
             flow_rate = procedure.get("flow_rate") or {}
-            details = (
-                f"Flow rate: {flow_rate['value']} {flow_rate['unit']}"
-                if flow_rate.get("value") is not None and flow_rate.get("unit")
-                else None
-            )
+            detail_parts: list[str] = []
+            if flow_rate.get("value") is not None and flow_rate.get("unit"):
+                detail_parts.append(f"Flow rate: {flow_rate['value']} {flow_rate['unit']}")
+            raw_details = procedure.get("details")
+            if isinstance(raw_details, dict):
+                if raw_details.get("gauge"):
+                    detail_parts.append(str(raw_details["gauge"]))
+                if raw_details.get("site"):
+                    detail_parts.append(str(raw_details["site"]))
+                if raw_details.get("attempts") is not None:
+                    cnt = int(raw_details["attempts"])
+                    detail_parts.append(f"{cnt} attempt{'s' if cnt != 1 else ''}")
+                if raw_details.get("shock_energy_j") is not None:
+                    detail_parts.append(f"{raw_details['shock_energy_j']} J")
+                if raw_details.get("tube_size_mm") is not None:
+                    detail_parts.append(f"ETT {raw_details['tube_size_mm']} mm")
+                if raw_details.get("tube_depth_cm") is not None:
+                    detail_parts.append(f"Depth {raw_details['tube_depth_cm']} cm")
+                if raw_details.get("bolus_ml") is not None:
+                    detail_parts.append(f"{raw_details['bolus_ml']} mL bolus")
+                if raw_details.get("rosc") is True:
+                    detail_parts.append("ROSC")
+                elif raw_details.get("rosc") is False:
+                    detail_parts.append("No ROSC")
+                if raw_details.get("tourniquet_time"):
+                    detail_parts.append(f"TQ time: {raw_details['tourniquet_time']}")
             entries.append(
                 {
                     "resource": "Procedure",
@@ -72,7 +105,7 @@ def build_clinical_note_entries(raw: dict[str, Any]) -> tuple[list[dict[str, Any
                     "status": ev.get("status") or "NEEDS_REVIEW",
                     "performedTime": ev.get("event_time") or "Unspecified",
                     "confirmationTime": ev.get("confirmation_time"),
-                    "details": details,
+                    "details": " · ".join(detail_parts) if detail_parts else None,
                     "reviewStatus": ev.get("review_status") or "PENDING",
                     "warnings": ev_warnings,
                 }
@@ -161,7 +194,12 @@ def build_pdf_document(
             dose_unit = dosage.get("unit") or ""
             dose_str = f"{dose_val} {dose_unit}".strip() if dose_val is not None else "Not specified"
             route_str = dosage.get("route") or "UNSPECIFIED"
-            drug_cell = str(entry["drug"])
+            raw_drug = str(entry["drug"])
+            display_drug = raw_drug[:1].upper() + raw_drug[1:] if raw_drug and raw_drug[:1].islower() else raw_drug
+            drug_cell = display_drug
+            if entry.get("spokenPhrase") or entry.get("brandName"):
+                spoken = entry.get("spokenPhrase") or entry.get("brandName")
+                drug_cell = f'{drug_cell}\nSpoken brand: "{spoken}"'
             if entry.get("reason"):
                 drug_cell = f"{drug_cell}\nFor: {entry['reason']}"
             med_rows.append(

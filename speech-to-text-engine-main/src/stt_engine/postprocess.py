@@ -78,17 +78,97 @@ _ARTIFACT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Medical units, blood pressure, and ages
+# Medical units, blood pressure, and ages (longest compound units first)
 _MED_UNIT_RE = (
+    (re.compile(r"\bmicrograms?\s+(?:per\s+|/\s*)kilograms?\s+(?:per\s+|/\s*)minute\b", re.IGNORECASE), "mcg/kg/min"),
+    (re.compile(r"\bmilligrams?\s+(?:per\s+|/\s*)kilograms?\b", re.IGNORECASE), "mg/kg"),
+    (re.compile(r"\bmicrograms?\s+(?:per\s+|/\s*)kilograms?\b", re.IGNORECASE), "mcg/kg"),
+    (re.compile(r"\bmillilit(?:er|re)s?\s+(?:per\s+|/\s*)kilograms?\b", re.IGNORECASE), "mL/kg"),
+    (re.compile(r"\bmicrograms?\s+(?:per\s+|/\s*)minute\b", re.IGNORECASE), "mcg/min"),
+    (re.compile(r"\bmilligrams?\s+(?:per\s+|/\s*)hour\b", re.IGNORECASE), "mg/hr"),
+    (re.compile(r"\bmillilit(?:er|re)s?\s+(?:per\s+|/\s*)hour\b", re.IGNORECASE), "mL/hr"),
+    (re.compile(r"\blit(?:er|re)s?\s+(?:per\s+|/\s*)minute\b", re.IGNORECASE), "L/min"),
     (re.compile(r"\b(?:milligrams?|mgs?)\b", re.IGNORECASE), "mg"),
     (re.compile(r"\b(?:micrograms?|mcgs?)\b", re.IGNORECASE), "mcg"),
     (re.compile(r"\b(?:millilit(?:er|re)s?|mils?)\b", re.IGNORECASE), "mL"),
-    (re.compile(r"\blit(?:er|re)s?\s+(?:per\s+|/\s*)minute\b", re.IGNORECASE), "L/min"),
+    (re.compile(r"\b(\d+(?:\.\d+)?)\s+joules?\b", re.IGNORECASE), r"\1 J"),
 )
-_SPOKEN_BP_RE = re.compile(
-    r"\b(B/?P|blood\s+pressure)\s+(?:is\s+|of\s+)?(\d{2,3})\s+over\s+(\d{2,3})\b",
+_SPOKEN_ABBREV_RE = (
+    (re.compile(r"\bS\s+P\s+O\s+2\b|\bsp\s*02\b", re.IGNORECASE), "SpO2"),
+    (re.compile(r"\bE\s+C\s+G\b", re.IGNORECASE), "ECG"),
+    (re.compile(r"\bE\s+K\s+G\b", re.IGNORECASE), "EKG"),
+    (re.compile(r"\bB\s+V\s+M\b", re.IGNORECASE), "BVM"),
+    (re.compile(r"\bC\s+P\s+R\b", re.IGNORECASE), "CPR"),
+    (re.compile(r"\bG\s+C\s+S\b", re.IGNORECASE), "GCS"),
+    (re.compile(r"\bA\s+E\s+D\b", re.IGNORECASE), "AED"),
+    (re.compile(r"\bN\s+K\s+D\s+A\b", re.IGNORECASE), "NKDA"),
+    (re.compile(r"\bD\s+N\s+R\b", re.IGNORECASE), "DNR"),
+    (re.compile(r"\bT\s+X\s+A\b", re.IGNORECASE), "TXA"),
+    (re.compile(r"\bR\s+O\s+S\s+C\b", re.IGNORECASE), "ROSC"),
+    (re.compile(r"\b(left|right|bilateral)\s+A\s+C\b", re.IGNORECASE), r"\1 AC"),
+    (re.compile(r"\b(\d{2})\s+gauge\b", re.IGNORECASE), r"\1G"),
+    (re.compile(r"\b12\s+lead\b", re.IGNORECASE), "12-lead"),
+)
+_BP_NUM_WORD = rf"(?:\d{{2,3}}|one\s+(?:\d{{2}}|{'|'.join(_ONES)}|{'|'.join(_TENS)})|{'|'.join(_TENS)}|{'|'.join(_ONES)})"
+_PHONETIC_BRAND_RE = (
+    (re.compile(r"\bcall\s+pole\b|\bcal\s+pol\b", re.IGNORECASE), "Calpol"),
+    (re.compile(r"\beco\s+sprin\b", re.IGNORECASE), "Ecosprin"),
+    (re.compile(r"\bcombi\s+flam\b", re.IGNORECASE), "Combiflam"),
+    (re.compile(r"\bduo\s+lin\b", re.IGNORECASE), "Duolin"),
+    (re.compile(r"\bpan\s+d\b", re.IGNORECASE), "Pan-D"),
+    (re.compile(r"\bnitro\s+stat\b", re.IGNORECASE), "Nitrostat"),
+    (re.compile(r"\bdolo[-]?650\b", re.IGNORECASE), "Dolo 650"),
+    (re.compile(r"\bcalpol[-]?650\b", re.IGNORECASE), "Calpol 650"),
+    (re.compile(r"\bcalpol[-]?500\b", re.IGNORECASE), "Calpol 500"),
+    (re.compile(r"\b([A-Za-z]+)\s+(one|two|three|four|five|six|seven|eight|nine)\s+(2[0-9]|3[0-9]|4[0-9]|5[0-9]|6[0-9]|7[0-9]|8[0-9]|9[0-9]|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b", re.IGNORECASE), None),
+)
+_BRAND_NAMES_FOR_SPOKEN_STRENGTH = re.compile(
+    r"\b(calpol|dolo|crocin|tylenol|panadol|ecosprin|disprin|augmentin|brufen|advil|motrin|voveran|sorbitrate|clopitab|plavix|pan|pantocid|lasix|zofran|emeset)\s+"
+    r"(one|two|three|four|five|six|seven|eight|nine)\s+"
+    r"(2[0-9]|3[0-9]|4[0-9]|5[0-9]|6[0-9]|7[0-9]|8[0-9]|9[0-9]|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b",
     re.IGNORECASE,
 )
+
+
+def _brand_strength_sub(m: re.Match[str]) -> str:
+    brand = m.group(1)
+    h = _ONES[m.group(2).lower()] * 100
+    tail_low = m.group(3).lower()
+    if tail_low.isdigit():
+        t = int(tail_low)
+    elif tail_low in _TENS:
+        t = _TENS[tail_low]
+    else:
+        t = _ONES.get(tail_low, 0)
+    return f"{brand} {h + t}"
+
+
+_SPOKEN_BP_RE = re.compile(
+    rf"\b(B/?P|blood\s+pressure)\s+(?:is\s+|of\s+)?({_BP_NUM_WORD})\s+over\s+({_BP_NUM_WORD})\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_bp_value(raw: str) -> str:
+    tokens = raw.lower().split()
+    if len(tokens) == 1:
+        tok = tokens[0]
+        if tok.isdigit():
+            return tok
+        if tok in _TENS:
+            return str(_TENS[tok])
+        if tok in _ONES:
+            return str(_ONES[tok])
+        return raw
+    if len(tokens) == 2 and tokens[0] == "one":
+        second = tokens[1]
+        if second.isdigit():
+            return f"1{second}" if len(second) == 2 else str(100 + int(second))
+        if second in _TENS:
+            return str(100 + _TENS[second])
+        if second in _ONES:
+            return str(100 + _ONES[second])
+    return raw
 _SPOKEN_AGE_RE = re.compile(
     r"\b(\d{1,3})\s+years?\s+old\b",
     re.IGNORECASE,
@@ -98,7 +178,7 @@ _SPOKEN_SPO2_RE = re.compile(
     re.IGNORECASE,
 )
 _UNIT_NUMBER_WORD_RE = re.compile(
-    rf"\b({'|'.join(_ONES)})\s+(mg|mcg|mL|L/min|LPM|units?)\b",
+    rf"\b({'|'.join(_ONES)})\s+(mg/kg|mcg/kg/min|mcg/kg|mcg/min|mg/hr|mL/hr|mL/kg|mg|mcg|mL|L/min|LPM|units?|joules?|gauge)\b",
     re.IGNORECASE,
 )
 
@@ -247,11 +327,30 @@ def normalize_transcript(text: str) -> str:
 
     out = _DAYPART_TIME_RE.sub(_daypart_sub, out)
 
-    # 9b. Clinical ITN: spoken units, BP "140 over 90", SpO2, and ages
+    # 9b. Clinical ITN: spoken brands/strengths, abbreviations, units, BP, SpO2, and ages
+    for brand_re, replacement in _PHONETIC_BRAND_RE:
+        if replacement is not None:
+            out = brand_re.sub(replacement, out)
+    out = _BRAND_NAMES_FOR_SPOKEN_STRENGTH.sub(_brand_strength_sub, out)
+    for abbrev_re, replacement in _SPOKEN_ABBREV_RE:
+        out = abbrev_re.sub(replacement, out)
     for unit_re, replacement in _MED_UNIT_RE:
         out = unit_re.sub(replacement, out)
-    out = _UNIT_NUMBER_WORD_RE.sub(lambda m: f"{_to_int(m.group(1))} {m.group(2)}", out)
-    out = _SPOKEN_BP_RE.sub(lambda m: f"{m.group(1)} {m.group(2)}/{m.group(3)}", out)
+
+    def _unit_num_sub(m: re.Match[str]) -> str:
+        num = _to_int(m.group(1))
+        unit = m.group(2)
+        if unit.lower().startswith("joule"):
+            return f"{num} J"
+        if unit.lower() == "gauge":
+            return f"{num}G"
+        return f"{num} {unit}"
+
+    out = _UNIT_NUMBER_WORD_RE.sub(_unit_num_sub, out)
+    out = _SPOKEN_BP_RE.sub(
+        lambda m: f"{m.group(1)} {_parse_bp_value(m.group(2))}/{_parse_bp_value(m.group(3))}",
+        out,
+    )
     out = _SPOKEN_SPO2_RE.sub(lambda m: f"{m.group(1)} {m.group(2)}%", out)
     out = _SPOKEN_AGE_RE.sub(lambda m: f"{m.group(1)}-year-old", out)
 

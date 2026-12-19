@@ -78,11 +78,15 @@ export function buildFhirR4Bundle(note: ClinicalNote): Record<string, unknown> {
   note.entry.forEach((item, idx) => {
     const n = idx + 1;
     if (item.resource === 'MedicationAdministration') {
+      const spokenBrand = item.spokenPhrase || item.brandName;
+      const medText = spokenBrand
+        ? `${item.drug || 'unknown'} (spoken: ${spokenBrand})`
+        : item.drug || 'unknown';
       const medRes: Record<string, unknown> = {
         resourceType: 'MedicationAdministration',
         id: `med-${encId}-${n}`,
         status: medStatusToFhir(item.status),
-        medicationCodeableConcept: { text: item.drug || 'unknown' },
+        medicationCodeableConcept: { text: medText },
         subject: { reference: patientRef },
         context: { reference: encounterRef },
         effectiveDateTime: item.effectiveTime || timestamp,

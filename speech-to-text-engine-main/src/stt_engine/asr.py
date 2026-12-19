@@ -12,15 +12,24 @@ import numpy as np
 from stt_engine.postprocess import normalize_transcript
 
 _DEFAULT_INITIAL_PROMPT: str | None = (
-    "EMS handover note: BP, HR, SpO2, RR, GCS, IV, IO, IM, SC, SL, PO, IN, mg, mcg, mL, L/min, "
-    "paracetamol, Calpol, Dolo, morphine, aspirin, epinephrine, naloxone, ondansetron, salbutamol, "
-    "fentanyl, ketamine, midazolam, nitroglycerin, amiodarone, tranexamic acid, 12-lead ECG, intubation."
+    "EMS handover note: BP, HR, SpO2, RR, GCS, EtCO2, IV, IO, IM, SC, SL, PO, IN, mg, mcg, mg/kg, mcg/min, mL, L/min, "
+    "paracetamol, Calpol, Dolo, morphine, hydromorphone, aspirin, ibuprofen, epinephrine, norepinephrine, ephedrine, "
+    "naloxone, nitroglycerin, fentanyl, ketamine, midazolam, ondansetron, salbutamol, albuterol, amiodarone, "
+    "metoprolol, furosemide, lorazepam, diazepam, tranexamic acid, TXA, lidocaine, atropine, adenosine, "
+    "dopamine, dobutamine, hydralazine, hydroxyzine, ceftriaxone, dexamethasone, 12-lead ECG, BVM, intubation, defibrillation."
 )
 _DEFAULT_HOTWORDS: str = (
-    "paracetamol Calpol Dolo Crocin ibuprofen morphine aspirin epinephrine adrenaline "
-    "naloxone nitroglycerin fentanyl ketamine midazolam ondansetron amiodarone salbutamol "
-    "albuterol furosemide lorazepam diazepam tranexamic acid lidocaine atropine adenosine "
-    "SpO2 GCS EtCO2 intubation defibrillation tourniquet anaphylaxis DNR NKDA"
+    "paracetamol acetaminophen Calpol Dolo Crocin ibuprofen Brufen Advil morphine hydromorphone aspirin Ecosprin Disprin "
+    "epinephrine adrenaline norepinephrine Adrenor ephedrine naloxone Narcan nitroglycerin Nitrostat "
+    "fentanyl sufentanil ketamine midazolam Midaz ondansetron Zofran Emeset metoprolol metoclopramide "
+    "amiodarone salbutamol Asthalin albuterol Ventolin Duolin levosalbutamol ipratropium furosemide Lasix "
+    "lorazepam Ativan diazepam Valium tranexamic acid TXA ketorolac ceftriaxone cefepime diphenhydramine Benadryl "
+    "lidocaine Loxicard lignocaine bupivacaine atropine adenosine dopamine dobutamine glucagon hydralazine hydroxyzine "
+    "dexamethasone Dexona hydrocortisone Primacort etomidate propofol rocuronium succinylcholine haloperidol "
+    "clopidogrel Clopitab Plavix enoxaparin labetalol Augmentin amoxicillin clavulanic Combiflam Sorbitrate Avil Pan-D domperidone "
+    "normal saline lactated ringers sodium bicarbonate "
+    "SpO2 GCS EtCO2 ECG EKG BVM AED CPR ROSC DNR NKDA intubation defibrillation cardioversion "
+    "tourniquet suctioning capnography cricothyrotomy supraglottic thoracostomy anaphylaxis dyspnea"
 )
 _HALLUCINATION_PHRASES = (
     "thank you for watching",

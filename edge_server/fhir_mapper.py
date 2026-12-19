@@ -73,11 +73,14 @@ def build_fhir_r4_bundle(record: dict[str, Any]) -> dict[str, Any]:
         res_type = entry.get("resource")
         if res_type == "MedicationAdministration":
             dosage = entry.get("dosage") or {}
+            raw_drug = str(entry.get("drug") or "unknown")
+            spoken_phrase = entry.get("spokenPhrase") or entry.get("brandName")
+            med_text = f"{raw_drug} (spoken: {spoken_phrase})" if spoken_phrase else raw_drug
             med_res: dict[str, Any] = {
                 "resourceType": "MedicationAdministration",
                 "id": f"med-{enc_id}-{idx}",
                 "status": _med_status_to_fhir(entry.get("status")),
-                "medicationCodeableConcept": {"text": str(entry.get("drug") or "unknown")},
+                "medicationCodeableConcept": {"text": med_text},
                 "subject": {"reference": patient_ref},
                 "context": {"reference": encounter_ref},
                 "effectiveDateTime": str(entry.get("effectiveTime") or timestamp or "unknown"),

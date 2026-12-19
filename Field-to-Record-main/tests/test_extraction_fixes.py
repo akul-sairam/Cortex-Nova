@@ -184,3 +184,108 @@ def test_incident_allergy_conflict_procedure_details_and_handover_summary():
     assert any(d.get("shock_energy_j") == 200 and d.get("rosc") is True for d in proc_details)
     assert res["handover_summary"]["SAMPLE"]["last_oral_intake"] == "08:00 AM"
     assert "witnessed collapse" in (res["handover_summary"]["MIST"]["mechanism"] or "")
+
+
+def test_med_and_procedure_voice_extraction_upgrades():
+    # History + "and" must not suppress a subsequent administered medication;
+    # refused status must not bleed back onto morphine.
+    res = process_transcript(
+        "Patient takes aspirin daily and was given morphine 4 mg IV, ondansetron refused. "
+        "Administered 20 mg of xylocaine IV and carvedilol 6.25 mg PO.",
+        use_ner=False,
+    )
+    meds = {
+        e["medication"]["name"].lower(): e
+        for e in res["events"]
+        if e["event_type"] == "medication_administration"
+    }
+    assert "aspirin" not in meds
+    assert meds["morphine"]["status"] == "ADMINISTERED"
+    assert meds["ondansetron"]["status"] == "NOT_ADMINISTERED"
+    assert meds["xylocaine"]["dose"]["value"] == 20
+    assert meds["carvedilol"]["dose"]["value"] == 6.25
+
+    # Per-procedure zoning, expanded EMS vocabulary, past-history & DNR guards, and details.
+    proc_res = process_transcript(
+        "History of intubation. Established IV access 18G left A C on second attempt, "
+        "and defibrillation held. Placed i-gel and suctioned airway. "
+        "DNR, no CPR performed. Placed 7.5 cuffed ET tube depth 22 cm, 500 mL bolus.",
+        use_ner=False,
+    )
+    procs = [e for e in proc_res["events"] if e["event_type"] == "procedure"]
+    by_name = {e["procedure"]["name"].lower(): e for e in procs}
+    assert "intubation" not in by_name
+    assert by_name["iv access"]["status"] == "PERFORMED"
+    assert by_name["iv access"]["procedure"]["details"]["gauge"] == "18G"
+    assert by_name["iv access"]["procedure"]["details"]["site"] == "left AC"
+    assert by_name["iv access"]["procedure"]["details"]["attempts"] == 2
+    assert by_name["defibrillation"]["status"] == "WITHHELD"
+    assert "details" not in by_name["defibrillation"]["procedure"]
+    assert "i-gel" in by_name
+    assert "suctioned" in by_name
+    assert by_name["cpr"]["status"] == "NOT_ADMINISTERED"
+    assert by_name["et tube"]["procedure"]["details"]["tube_size_mm"] == 7.5
+    assert by_name["et tube"]["procedure"]["details"]["tube_depth_cm"] == 22
+    assert by_name["et tube"]["procedure"]["details"]["bolus_ml"] == 500
+
+
+def test_shared_brand_lexicon_combo_expansion_and_safety_checks():
+    root = Path(__file__).resolve().parents[2]
+    shared_json = (root / "shared" / "med_lexicon.json").read_bytes()
+    android_json = (root / "field-to-record-android-main" / "src" / "data" / "med_lexicon.json").read_bytes()
+    assert shared_json == android_json
+
+    text = (
+        "Administered Calpol 650, Dolo-650, Augmentin 625, Combiflam, Duolin, Pan-D, "
+        "Nitrostat 0.4 mg SL, Benadryl 25 mg PO, Pan 40. Put pan on table. "
+        "Epinephrine 3 mg IM, aspirin 325 mg IV, Dolo 600."
+    )
+    res = process_transcript(text, use_ner=False)
+    meds = [e for e in res["events"] if e["event_type"] == "medication_administration"]
+
+    # Single brands -> standardized generic + exact mg + spoken_phrase preserved.
+    assert any(
+        e["medication"]["name"] == "paracetamol"
+        and e["dose"]["value"] == 650
+        and e["medication"].get("brand_name") == "Calpol"
+        and e["medication"].get("spoken_phrase") == "Calpol 650"
+        for e in meds
+    )
+    assert any(
+        e["medication"]["name"] == "paracetamol"
+        and e["dose"]["value"] == 650
+        and e["medication"].get("brand_name") == "Dolo"
+        for e in meds
+    )
+    assert any(e["medication"]["name"] == "nitroglycerin" and e["dose"]["value"] == 0.4 for e in meds)
+    assert any(e["medication"]["name"] == "diphenhydramine" and e["dose"]["value"] == 25 for e in meds)
+    assert sum(1 for e in meds if e["medication"].get("brand_name") == "Pan") == 1  # "Put pan on table" ignored
+
+    # Combination brands -> SEPARATE rows per generic ingredient.
+    aug = [e for e in meds if e["medication"].get("brand_name") == "Augmentin"]
+    assert {(e["medication"]["name"], e["dose"]["value"], e["dose"]["unit"]) for e in aug} == {
+        ("amoxicillin", 500, "mg"),
+        ("clavulanic acid", 125, "mg"),
+    }
+    assert all("VERIFY_COMBINATION_DOSE" in e["warnings"] for e in aug)
+
+    combi = [e for e in meds if e["medication"].get("brand_name") == "Combiflam"]
+    assert {(e["medication"]["name"], e["dose"]["value"], e["dose"]["unit"]) for e in combi} == {
+        ("ibuprofen", 400, "mg"),
+        ("paracetamol", 325, "mg"),
+    }
+
+    duolin = [e for e in meds if e["medication"].get("brand_name") == "Duolin"]
+    assert {e["medication"]["name"] for e in duolin} == {"ipratropium bromide", "levosalbutamol"}
+    assert all(e["dose"] is None and "MISSING_DOSE" in e["warnings"] for e in duolin)
+
+    pand = [e for e in meds if e["medication"].get("brand_name") == "Pan-D"]
+    assert {(e["medication"]["name"], e["dose"]["value"], e["dose"]["unit"]) for e in pand} == {
+        ("pantoprazole", 40, "mg"),
+        ("domperidone", 30, "mg"),
+    }
+
+    # Clinical safety flags.
+    assert any(e["medication"]["name"].lower() == "epinephrine" and "DOSE_OUT_OF_RANGE" in e["warnings"] for e in meds)
+    assert any(e["medication"]["name"].lower() == "aspirin" and "UNUSUAL_ROUTE" in e["warnings"] for e in meds)
+    assert any(e["medication"].get("brand_name") == "Dolo" and e["dose"] and e["dose"]["value"] == 600 and "STRENGTH_MISMATCH" in e["warnings"] for e in meds)

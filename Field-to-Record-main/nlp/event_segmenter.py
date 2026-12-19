@@ -38,19 +38,32 @@ _CONFIRMATION = re.compile(
 )
 PROCEDURE_PATTERN = re.compile(
     r"\b(?:"
-    r"wound\s+dressing|dressing\s+change|pressure\s+dressing|wound\s+care|"
-    r"sutur(?:e|es|ed|ing)|catheter(?:ization|\s+insertion)?|"
-    r"intubat(?:ion|e|ed|ing)|defibrillat(?:ion|e|ed|ing)|cardioversion|"
+    r"wound\s+dressing|dressing\s+change|pressure\s+(?:dressing|bandage)|wound\s+packing|wound\s+care|"
+    r"hemostatic\s+gauze|combat\s+gauze|ace\s+wrap|ice\s+pack|cold\s+compress|"
+    r"active\s+warming|warming\s+blanket|"
+    r"sutur(?:e|es|ed|ing)|foley(?:\s+catheter)?|urinary\s+catheter|catheter(?:ization|\s+insertion)?|"
+    r"cricothyrotomy|surgical\s+airway|supraglottic\s+airway|king\s+airway|i[-\s]?gel|LMA|"
+    r"rapid\s+sequence\s+intubation|RSI|endotracheal\s+tube|ET\s+tube|intubat(?:ion|e|ed|ing)|"
+    r"synchronized\s+cardioversion|cardioversion|transcutaneous\s+pacing|pacing|"
+    r"defibrillat(?:ion|e|ed|ing)|shock\s+delivered|shocked|"
     r"bandag(?:e|ing)|traction\s+splint|splint(?:ed|ing)?|incision\s+and\s+drainage|"
-    r"12[-\s]?lead\s+ECG|ECG|EKG|cardiac\s+monitoring|pulse\s+oximetry|"
-    r"IV\s+access|IV\s+insertion|IO\s+access|IO\s+insertion|"
+    r"12[-\s]?lead\s+ECG|12[-\s]?lead\s+EKG|[345][-\s]?lead\s+(?:ECG|EKG|monitor)|ECG|EKG|telemetry|"
+    r"cardiac\s+monitoring|waveform\s+capnography|capnography|EtCO2\s+monitoring|pulse\s+oximetry|"
+    r"peripheral\s+IV|central\s+line|arterial\s+line|IV\s+access|IV\s+insertion|IO\s+access|IO\s+insertion|"
+    r"(?:started|placed|established)\s+(?:a\s+|an\s+)?(?:\d{2}G\s+)?(?:IV\s+)?line|"
+    r"NG\s+tube|OG\s+tube|"
     r"oxygen\s+(?:therapy|supply|support|administration)|supplemental\s+oxygen|"
     r"nasal\s+cannula|non[-\s]?rebreather(?:\s+mask)?|"
-    r"bag[-\s]?valve[-\s]?mask|BVM|OPA|NPA|oropharyngeal\s+airway|nasopharyngeal\s+airway|"
-    r"needle\s+decompression|chest\s+seal|pelvic\s+binder|"
-    r"spinal\s+immobilization|backboard|blood\s+glucose\s+check|"
+    r"bag[-\s]?valve[-\s]?mask|assisted\s+ventilations?|ventilated|bagged|BVM|"
+    r"OPA|NPA|oropharyngeal\s+airway|nasopharyngeal\s+airway|"
+    r"jaw\s+thrust|head[-\s]?tilt\s+chin[-\s]?lift|recovery\s+position|log\s+roll|"
+    r"finger\s+thoracostomy|chest\s+tube|needle\s+decompression|chest\s+seal|pelvic\s+binder|"
+    r"c[-\s]?spine(?:\s+immobilization)?|spinal\s+immobilization|backboard|"
+    r"blood\s+glucose\s+check|glucose\s+checked|blood\s+sugar\s+check|fingerstick|"
     r"direct\s+pressure|bleeding\s+control|nebulizer(?:\s+treatment)?|"
-    r"suctioning|tourniquet|cervical\s+collar|chest\s+compressions?|"
+    r"airway\s+suction|suction(?:ing|ed)|tourniquet|cervical\s+collar|"
+    r"manual\s+compressions?|mechanical\s+compressions?|LUCAS|chest\s+compressions?|"
+    r"lung\s+sounds?\s+(?:checked|auscultated)|auscultat(?:ion|ed)|manual\s+BP|"
     r"AED(?:\s+shock)?|CPR"
     r")\b",
     re.IGNORECASE,
@@ -90,7 +103,10 @@ _OBSERVATION = re.compile(
 )
 _EVENT_ACTION = re.compile(
     r"\b(?:administer(?:ed|s|ing)?|give|gave|given|withheld|withhold|held|planned|"
-    r"perform(?:ed|s|ing)?|started|obtained|established|applied|placed|"
+    r"refused|declined|deferred|discontinued|stopped|cancell?ed|omitted|aborted|"
+    r"failed|unsuccessful|contraindicated|"
+    r"perform(?:ed|s|ing)?|started|obtained|established|applied|placed|inserted|"
+    r"suctioned|bagged|ventilated|shocked|"
     r"report(?:ed|s|ing)?|complain(?:ed|s|ing)?|confirm(?:ed|s|ing)|"
     r"verif(?:y|ied|ies|ying)|validat(?:e|ed|es|ing))\b",
     re.IGNORECASE,

@@ -13,7 +13,14 @@ from .event_segmenter import (
 )
 from .negation_detector import detect_status
 from .ner_extractor import Entity, NERExtractor
-from .normalizer import normalize_medication_name, normalize_route
+from .normalizer import (
+    check_medication_safety,
+    expand_combination_brand,
+    get_brand_entry,
+    get_combo_brand_entry,
+    normalize_medication_name,
+    normalize_route,
+)
 from .rule_extractor import (
     extract_doses,
     extract_medications,
@@ -338,25 +345,50 @@ def _extract_structured_allergies(alerts: list[str], events: list[dict[str, Any]
     return structured, conflicts
 
 
+_PROC_PAST_HISTORY_RE = re.compile(
+    r"\b(?:history\s+of|prior|previous|pmh\b|last\s+(?:week|month|year))\s*(?:(?!\b(?:and|but|then|however)\b)[^,.;!?]){0,24}$",
+    re.IGNORECASE,
+)
+_PROC_BOUNDARY_RE = re.compile(r";|,(?!\d)|\b(?:and|but|then)\b", re.IGNORECASE)
+_ORDINAL_ATTEMPT_MAP = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
+
+
 def _extract_procedure_details(segment_text: str) -> dict[str, Any] | None:
     details: dict[str, Any] = {}
     gauge = re.search(r"\b(\d{2}\s*(?:G|gauge))\b", segment_text, re.IGNORECASE)
     if gauge:
         details["gauge"] = re.sub(r"\s+", "", gauge.group(1)).upper().replace("GAUGE", "G")
-    site = re.search(r"\b((?:left|right|bilateral)\s+(?:AC|antecubital|EJ|external\s+jugular|hand|forearm|wrist|tibia|humerus|chest|arm|leg))\b", segment_text, re.IGNORECASE)
+    site = re.search(
+        r"\b((?:left|right|bilateral)\s+(?:A\s+C|AC|antecubital|EJ|IJ|external\s+jugular|internal\s+jugular|hand|forearm|wrist|tibia|humerus|chest|arm|leg))\b",
+        segment_text,
+        re.IGNORECASE,
+    )
     if site:
-        details["site"] = site.group(1)
+        details["site"] = re.sub(r"\bA\s+C\b", "AC", site.group(1), flags=re.IGNORECASE)
     attempts = re.search(r"\b(\d+)\s+attempts?\b", segment_text, re.IGNORECASE)
     if attempts:
         details["attempts"] = int(attempts.group(1))
+    else:
+        ord_attempt = re.search(r"\b(first|second|third|fourth|fifth)\s+attempt\b", segment_text, re.IGNORECASE)
+        if ord_attempt:
+            details["attempts"] = _ORDINAL_ATTEMPT_MAP[ord_attempt.group(1).lower()]
     shock = re.search(r"\b(\d{2,3})\s*(?:J|joules?)\b", segment_text, re.IGNORECASE)
     if shock:
         details["shock_energy_j"] = int(shock.group(1))
+    ett_size = re.search(r"\b(\d(?:\.\d)?)\s*(?:mm\s*)?(?:cuffed\s+)?(?:ETT|ET\s+tube|tube)\b", segment_text, re.IGNORECASE)
+    if ett_size:
+        details["tube_size_mm"] = float(ett_size.group(1))
+    ett_depth = re.search(r"\b(?:depth|at\s+the\s+lip)\s*(?:of|:)?\s*(\d{2})\s*(?:cm)?\b", segment_text, re.IGNORECASE)
+    if ett_depth:
+        details["tube_depth_cm"] = int(ett_depth.group(1))
     if re.search(r"\bROSC\b", segment_text, re.IGNORECASE):
         details["rosc"] = not bool(re.search(r"\bno\s+ROSC\b", segment_text, re.IGNORECASE))
     tq_time = re.search(r"\btourniquet\s+(?:time\s*[:=]?\s*|applied\s+(?:at\s+)?)([01]?\d:[0-5]\d(?:\s*(?:AM|PM))?|\d{4}\s*hrs?)\b", segment_text, re.IGNORECASE)
     if tq_time:
         details["tourniquet_time"] = tq_time.group(1)
+    bolus = re.search(r"\b(\d{2,4})\s*(?:mL|ml)\s+bolus\b", segment_text, re.IGNORECASE)
+    if bolus:
+        details["bolus_ml"] = int(bolus.group(1))
     return details or None
 
 
@@ -598,7 +630,95 @@ def _record_metadata(segments: list[ClinicalSegment]) -> dict[str, Any]:
     }
 
 
-def _medication_event(event: MedicationEvent, event_id: str) -> dict[str, Any]:
+def _medication_events_from_linked(event: MedicationEvent) -> list[dict[str, Any]]:
+    route = None
+    if event.route:
+        route = {
+            "value": event.route.normalized or normalize_route(event.route.value),
+            "source_text": event.route.value,
+            "source_start": event.route.start,
+            "source_end": event.route.end,
+        }
+
+    zone_status = detect_status(event.zone) if event.zone else "NEEDS_REVIEW"
+    status = zone_status if zone_status != "NEEDS_REVIEW" else detect_status(event.segment)
+    base_warnings: list[str] = []
+    if route is None:
+        base_warnings.append("MISSING_ROUTE")
+    if event.event_time is None:
+        if len(extract_times(event.segment)) > 1:
+            base_warnings.append("AMBIGUOUS_EVENT_TIME")
+        else:
+            base_warnings.append("MISSING_EVENT_TIME")
+    if status == "UNCERTAIN":
+        base_warnings.append("ADMINISTRATION_STATUS_UNCERTAIN")
+
+    spoken_brand = event.name
+    # Include bare strength right after brand (e.g., "Calpol 650" / "Dolo 650" / "Augmentin 625").
+    spoken_phrase = spoken_brand
+    bare_strength_val: float | int | None = None
+    if event.dose and event.dose.text.isdigit() and event.dose.start >= event.name_end and event.dose.start - event.name_end <= 2:
+        spoken_phrase = f"{spoken_brand} {event.dose.text}"
+        bare_strength_val = event.dose.value
+
+    combo_entry = get_combo_brand_entry(spoken_brand)
+    if combo_entry is not None:
+        strength_key = str(int(bare_strength_val)) if isinstance(bare_strength_val, (int, float)) and float(bare_strength_val).is_integer() else None
+        if strength_key is None and event.dose and event.dose.unit == "mg" and float(event.dose.value).is_integer():
+            strength_key = str(int(event.dose.value))
+        ingredients = expand_combination_brand(spoken_brand, strength_key=strength_key) or []
+        out: list[dict[str, Any]] = []
+        for ing in ingredients:
+            ing_val = ing.get("value")
+            ing_unit = ing.get("unit") or "mg"
+            dose = (
+                {
+                    "value": ing_val,
+                    "unit": ing_unit,
+                    "source_text": spoken_phrase,
+                    "source_start": event.dose.start if event.dose else event.name_start,
+                    "source_end": event.dose.end if event.dose else event.name_end,
+                }
+                if ing_val is not None
+                else None
+            )
+            warnings = base_warnings.copy()
+            warnings.append("VERIFY_COMBINATION_DOSE")
+            if dose is None:
+                warnings.append("MISSING_DOSE")
+            warnings.extend(
+                check_medication_safety(
+                    ing["generic"],
+                    ing_val,
+                    ing_unit,
+                    route["value"] if route else None,
+                )
+            )
+            out.append({
+                "event_id": "",
+                "event_type": "medication_administration",
+                "event_time": event.event_time,
+                "medication": {
+                    "name": ing["generic"],
+                    "source_text": spoken_phrase,
+                    "brand_name": combo_entry["display"],
+                    "spoken_phrase": spoken_phrase,
+                    "normalization_type": "COMBINATION_EXPANDED",
+                    "source_start": event.name_start,
+                    "source_end": event.name_end,
+                },
+                "dose": dose,
+                "route": route,
+                "reason": _extract_reason(event.segment),
+                "status": status,
+                "source_text": event.segment,
+                "source_start": event.segment_start,
+                "source_end": event.segment_end,
+                "warnings": list(dict.fromkeys(warnings)),
+                "review_status": "PENDING",
+            })
+        return out
+
     dose = None
     if event.dose:
         dose = {
@@ -609,40 +729,43 @@ def _medication_event(event: MedicationEvent, event_id: str) -> dict[str, Any]:
             "source_end": event.dose.end,
         }
 
-    route = None
-    if event.route:
-        route = {
-            "value": event.route.normalized or normalize_route(event.route.value),
-            "source_text": event.route.value,
-            "source_start": event.route.start,
-            "source_end": event.route.end,
-        }
-
-    status = detect_status(event.segment)
-    warnings = []
+    warnings = base_warnings.copy()
     if dose is None:
         warnings.append("MISSING_DOSE")
-    if route is None:
-        warnings.append("MISSING_ROUTE")
-    if event.event_time is None:
-        if len(extract_times(event.segment)) > 1:
-            warnings.append("AMBIGUOUS_EVENT_TIME")
-        else:
-            warnings.append("MISSING_EVENT_TIME")
-    if status == "UNCERTAIN":
-        warnings.append("ADMINISTRATION_STATUS_UNCERTAIN")
 
     normalized_med_name = normalize_medication_name(event.name)
-    return {
-        "event_id": event_id,
+    brand_entry = get_brand_entry(event.name)
+    is_brand = brand_entry is not None and normalized_med_name.lower() != event.name.lower()
+    if not is_brand and normalized_med_name.lower() != event.name.lower():
+        warnings.append("ASR_TERM_NORMALIZED")
+
+    warnings.extend(
+        check_medication_safety(
+            normalized_med_name,
+            dose["value"] if dose else None,
+            dose["unit"] if dose else None,
+            route["value"] if route else None,
+            brand_entry=brand_entry,
+            bare_strength=bare_strength_val,
+        )
+    )
+
+    medication_obj: dict[str, Any] = {
+        "name": normalized_med_name,
+        "source_text": event.name,
+        "source_start": event.name_start,
+        "source_end": event.name_end,
+        "normalization_type": "BRAND_TO_GENERIC" if is_brand else "EXACT_GENERIC",
+    }
+    if is_brand and brand_entry is not None:
+        medication_obj["brand_name"] = brand_entry["display"]
+        medication_obj["spoken_phrase"] = spoken_phrase
+
+    return [{
+        "event_id": "",
         "event_type": "medication_administration",
         "event_time": event.event_time,
-        "medication": {
-            "name": normalized_med_name,
-            "source_text": event.name,
-            "source_start": event.name_start,
-            "source_end": event.name_end,
-        },
+        "medication": medication_obj,
         "dose": dose,
         "route": route,
         "reason": _extract_reason(event.segment),
@@ -650,9 +773,9 @@ def _medication_event(event: MedicationEvent, event_id: str) -> dict[str, Any]:
         "source_text": event.segment,
         "source_start": event.segment_start,
         "source_end": event.segment_end,
-        "warnings": warnings,
+        "warnings": list(dict.fromkeys(warnings)),
         "review_status": "PENDING",
-    }
+    }]
 
 
 def _extract_reason(segment: str) -> str | None:
@@ -697,30 +820,66 @@ def _procedure_events(
     if not matches:
         return []
     matches.sort(key=lambda item: item[1])
-    event_time, warnings = _one_event_time(segment.text)
-    detected_status = detect_status(segment.text)
-    if detected_status == "ADMINISTERED":
-        status = "PERFORMED"
-    elif detected_status in {"NOT_ADMINISTERED", "WITHHELD", "PLANNED", "UNCERTAIN"}:
-        status = detected_status
-    elif _PROCEDURE_PERFORMED.search(segment.text):
-        status = "PERFORMED"
-    else:
-        status = "NEEDS_REVIEW"
+    segment_time, segment_time_warnings = _one_event_time(segment.text)
+    segment_detected_status = detect_status(segment.text)
 
     events: list[dict[str, Any]] = []
     seen_spans: set[tuple[int, int]] = set()
-    for name, name_start, name_end in matches:
+    for idx, (name, name_start, name_end) in enumerate(matches):
         abs_span = (segment.start + name_start, segment.start + name_end)
         if abs_span in seen_spans:
             continue
+
+        # Isolate each procedure's clause zone so status, details, and oxygen flow
+        # don't bleed across multiple procedures sharing one sentence.
+        if idx == 0:
+            zone_start = 0
+        else:
+            prev_end = matches[idx - 1][2]
+            delims = list(_PROC_BOUNDARY_RE.finditer(segment.text, prev_end, name_start))
+            zone_start = delims[-1].end() if delims else (prev_end + name_start + 1) // 2
+        if idx + 1 == len(matches):
+            zone_end = len(segment.text)
+        else:
+            next_start = matches[idx + 1][1]
+            delims = list(_PROC_BOUNDARY_RE.finditer(segment.text, name_end, next_start))
+            zone_end = delims[0].start() if delims else (name_end + next_start + 1) // 2
+        zone_text = segment.text[zone_start:zone_end]
+
+        prefix = segment.text[max(0, name_start - 40):name_start]
+        if _PROC_PAST_HISTORY_RE.search(prefix):
+            continue
         seen_spans.add(abs_span)
 
-        flow_match = (
-            _OXYGEN_FLOW_RATE.search(segment.text)
-            if "oxygen" in name.lower()
-            else None
+        zone_status = detect_status(zone_text)
+        # Never bleed a negative/withheld/planned status from a sibling procedure's clause.
+        raw_status = (
+            zone_status
+            if zone_status != "NEEDS_REVIEW"
+            else (segment_detected_status if len(matches) == 1 or segment_detected_status == "ADMINISTERED" else "NEEDS_REVIEW")
         )
+        if raw_status == "ADMINISTERED":
+            status = "PERFORMED"
+        elif raw_status in {"NOT_ADMINISTERED", "WITHHELD", "PLANNED", "UNCERTAIN"}:
+            status = raw_status
+        elif _PROCEDURE_PERFORMED.search(zone_text) or (len(matches) == 1 and _PROCEDURE_PERFORMED.search(segment.text)):
+            status = "PERFORMED"
+        elif len(matches) > 1 and _PROCEDURE_PERFORMED.search(segment.text[:matches[0][1]]):
+            # Shared leading verb ("Performed intubation and needle decompression").
+            status = "PERFORMED"
+        else:
+            status = "NEEDS_REVIEW"
+
+        if name.lower() == "cpr" and re.search(r"\b(?:DNR|do\s+not\s+resuscitate)\b", zone_text, re.IGNORECASE):
+            status = "NOT_ADMINISTERED"
+
+        zone_times = extract_times(zone_text)
+        event_time = zone_times[0][0] if len(zone_times) == 1 else segment_time
+        warnings = [] if len(zone_times) == 1 else segment_time_warnings
+
+        zone_flow = _OXYGEN_FLOW_RATE.search(zone_text) if "oxygen" in name.lower() else None
+        flow_match = zone_flow or (_OXYGEN_FLOW_RATE.search(segment.text) if "oxygen" in name.lower() and len(matches) == 1 else None)
+        flow_base = segment.start + (zone_start if zone_flow else 0)
         procedure_warnings = warnings.copy()
         procedure: dict[str, Any] = {
             "name": name,
@@ -734,12 +893,12 @@ def _procedure_events(
                 "value": int(flow_value) if flow_value.is_integer() else flow_value,
                 "unit": "L/min",
                 "source_text": flow_match.group(0),
-                "source_start": segment.start + flow_match.start(),
-                "source_end": segment.start + flow_match.end(),
+                "source_start": flow_base + flow_match.start(),
+                "source_end": flow_base + flow_match.end(),
             }
         elif "oxygen" in name.lower():
             procedure_warnings.append("MISSING_OXYGEN_FLOW_RATE")
-        proc_details = _extract_procedure_details(segment.text)
+        proc_details = _extract_procedure_details(zone_text)
         if proc_details:
             procedure["details"] = proc_details
         events.append({
@@ -940,7 +1099,8 @@ def process_transcript(
 
     candidates: list[tuple[int, dict[str, Any]]] = list(proc_candidates)
     for event in linked_medications:
-        candidates.append((event.name_start, _medication_event(event, "")))
+        for med_evt in _medication_events_from_linked(event):
+            candidates.append((event.name_start, med_evt))
 
     candidates.sort(key=lambda item: item[0])
     events = []

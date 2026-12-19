@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import AliasChoices, BaseModel, Field
 
@@ -36,6 +36,7 @@ os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 from nlp.json_generator import process_transcript  # noqa: E402
 from stt_engine.audio import decode_audio_bytes_to_mono_float32  # noqa: E402
 from stt_engine.config import EngineConfig  # noqa: E402
+from stt_engine.isolation import diarize_and_isolate  # noqa: E402
 from stt_engine.pipeline import STTPipeline, TranscriptionEvent  # noqa: E402
 
 from edge_server.fhir_mapper import build_fhir_r4_bundle  # noqa: E402
@@ -236,7 +237,11 @@ def create_app(
         }
 
     @app.post("/api/transcribe", dependencies=[Depends(_verify_auth)])
-    async def transcribe_audio(file: UploadFile = File(...)) -> dict[str, Any]:
+    async def transcribe_audio(
+        file: UploadFile = File(...),
+        isolate_voice: bool = Form(default=False),
+        enroll_file: UploadFile | None = File(default=None),
+    ) -> dict[str, Any]:
         stt = await asyncio.to_thread(_ensure_stt)
         if stt is None:
             detail = state["stt_error"] or "Speech-to-text models are not loaded offline."
@@ -269,14 +274,37 @@ def create_app(
                 "silent": True,
             }
 
+        enroll_samples: np.ndarray | None = None
+        if isolate_voice and enroll_file is not None:
+            enroll_bytes = await enroll_file.read(MAX_AUDIO_UPLOAD_BYTES + 1)
+            if 0 < len(enroll_bytes) <= MAX_AUDIO_UPLOAD_BYTES:
+                enroll_samples = await asyncio.to_thread(
+                    decode_audio_bytes_to_mono_float32,
+                    enroll_bytes,
+                    enroll_file.filename or "enroll.wav",
+                    16000,
+                )
+
         rms = float(np.sqrt(np.mean(np.square(samples))))
         peak = float(np.max(np.abs(samples)))
         is_silent = rms < 0.002 or peak < 0.015
 
+        diarization_meta: dict[str, Any] | None = None
+        asr_samples = samples
         async with state["stt_lock"]:
+            if isolate_voice and not is_silent:
+                iso = await asyncio.to_thread(
+                    diarize_and_isolate,
+                    samples,
+                    getattr(stt, "vad", None),
+                    enroll_samples,
+                )
+                diarization_meta = iso.to_metadata()
+                # Preserve non-silent fallback if strict isolation dropped everything.
+                asr_samples = iso.cleaned_audio if iso.cleaned_audio.size >= 400 else iso.denoised_full_audio
             events: list[TranscriptionEvent] = await asyncio.to_thread(
                 stt.run_audio_samples,
-                samples,
+                asr_samples,
                 False,
                 True,
             )
@@ -285,7 +313,7 @@ def create_app(
         text = " ".join(ev.text.strip() for ev in finals).strip()
         duration_s = round(samples.size / 16000.0, 3)
         total_latency = round(sum(ev.latency_ms for ev in finals), 1)
-        return {
+        response: dict[str, Any] = {
             "text": text,
             "segments": [
                 {
@@ -303,6 +331,9 @@ def create_app(
             "peak": round(peak, 5),
             "silent": is_silent,
         }
+        if diarization_meta is not None:
+            response["diarization"] = diarization_meta
+        return response
 
     @app.post("/api/extract", dependencies=[Depends(_verify_auth)])
     async def extract_clinical_note(req: ExtractRequest) -> dict[str, Any]:

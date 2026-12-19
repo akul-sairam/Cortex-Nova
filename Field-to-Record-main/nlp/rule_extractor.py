@@ -4,7 +4,13 @@ import re
 from dataclasses import dataclass
 
 from .ner_extractor import Entity
-from .normalizer import normalize_route, normalize_unit
+from .normalizer import (
+    COMBO_BRAND_MAP,
+    SINGLE_BRAND_MAP,
+    get_brand_entry,
+    normalize_route,
+    normalize_unit,
+)
 
 
 @dataclass(frozen=True)
@@ -31,8 +37,18 @@ DOSE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_ALL_BRAND_STRENGTH_TERMS = sorted(
+    {
+        *(k for k in SINGLE_BRAND_MAP),
+        *(k for k in COMBO_BRAND_MAP),
+        "aspirin", "paracetamol", "paracetomal", "paracetomol", "parasetamol", "ibuprofen",
+    },
+    key=len,
+    reverse=True,
+)
+_BRAND_STRENGTH_ALT = "|".join(re.escape(t).replace(r"\ ", r"\s+") for t in _ALL_BRAND_STRENGTH_TERMS)
 BRAND_STRENGTH_PATTERN = re.compile(
-    r"\b(?:calpol|dolo|tylenol|crocin|panadol|aspirin|paracetamol|paracetomal|paracetomol|parasetamol|ibuprofen)[-\s]+(\d{2,4})"
+    rf"\b(?:{_BRAND_STRENGTH_ALT})[-\s]?(\d{{2,4}}(?:\.\d+)?)"
     r"(?!\s*(?:%|/|mmHg|bpm|:|min(?:ute)?s?|hrs?|hours?|sec(?:ond)?s?|days?|wk|weeks?|mo|months?|y/?o|years?))(?=\s|$|[,.;!?])",
     re.IGNORECASE,
 )
@@ -85,17 +101,43 @@ COMMON_MEDICATIONS = (
     "glucagon", "magnesium sulfate", "magnesium", "calcium", "sodium bicarbonate",
     "dexamethasone", "etomidate", "propofol", "rocuronium", "succinylcholine",
     "haloperidol", "ipratropium", "clopidogrel", "warfarin", "hydralazine",
-    "hydroxyzine", "pantoprazole", "omeprazole",
-    "paracetomal", "paracetomol", "parasetamol", "ondansatron", "fentanil", "ibuprofin",
+    "hydroxyzine", "pantoprazole", "omeprazole", "metoclopramide", "promethazine",
+    "enoxaparin", "labetalol", "azithromycin", "hydrocortisone",
+    "methylprednisolone", "activated charcoal", "duoneb",
+    "paracetomal", "paracetomol", "parasetamol", "parasetamole", "acetaminofen",
+    "ondansatron", "ondansetran", "ondensetron", "ondansetrin",
+    "fentanil", "fentanol", "fentenyl", "fentnal",
+    "ibuprofin", "ibuproffen", "epinefrin", "epinphrine", "epinephrin",
+    "epineferine", "naloxon", "naloxene", "ketamin", "ketameen",
+    "midazolm", "midazolan", "amiodaron", "amioderone", "furosemid",
+    "frusemide", "lorazapam", "diazapam", "salbutmol", "albutrol",
+    "lidocain", "lidocane", "atropin", "adenosin", "dopamin",
+    "ceftriaxon", "ketorolack", "diphenhydramin", "nitroglycerine",
+    "metaprolol", "metropolol", "metoclopramid", "enoxaperin",
+    "azithromicin", "hydrocortison", "dexamethason", "succinylcholin",
+    "rocuronum", "propafol", "etomidat", "haloperidal", "ipratropum", "clopidogral",
     "calpol", "dolo", "tylenol", "crocin", "panadol", "advil", "motrin",
     "brufen", "epipen", "narcan", "zofran", "ventolin", "lasix", "ativan",
     "valium", "txa",
+    *sorted(k for k in SINGLE_BRAND_MAP if not any(ch.isdigit() for ch in k)),
+    *sorted(k for k in COMBO_BRAND_MAP if not any(ch.isdigit() for ch in k)),
 )
 
 MED_ACTION_PATTERN = re.compile(
     r"\b(?:administer(?:ed|ing)?|gave|give|given|plan(?:ned)?\s+to\s+administer|"
     r"withh(?:e|o)ld(?:ing)?|held|received|ordered|started|pushed|bolused|infusing|applied|took|taken)\b",
     re.IGNORECASE,
+)
+
+# INN pharmaceutical stem matcher catches unlisted drugs when paired with dose/route/action context.
+_DRUG_SUFFIX_PATTERN = re.compile(
+    r"\b([A-Za-z]{4,}(?:caine|[oi]lol|pam|lam|pril|sartan|mycin|cillin|cycline|"
+    r"zole|tidine|setron|parin|terol|profen|statin|mab|vaptan|gliptin))\b",
+    re.IGNORECASE,
+)
+_CLINICAL_SLOT_PATTERN = re.compile(
+    r"\b(?:mg/kg|mcg/kg|mcg/min|mg|mcg|µg|ug|mL|ml|units?|tablets?|tabs?|"
+    r"IV|IO|IM|SC|SQ|PO|SL|IN|administered|gave|given|pushed|infusing|withheld|held)\b",
 )
 
 _FALLBACK_STOPLIST = {
@@ -109,6 +151,8 @@ _FALLBACK_STOPLIST = {
     "bag", "bvm", "aed", "needle", "chest", "pelvic", "blood", "pulse",
     "active", "high", "low", "slow", "rapid", "normal", "severe", "mild",
     "moderate", "another", "additional", "repeat", "same", "first", "second",
+    "approximately", "approx", "stat", "slowly", "rapidly", "bolus",
+    "immediately", "now", "again", "cooling", "ice", "verbal", "line",
 }
 
 
@@ -186,7 +230,8 @@ def extract_times(text: str) -> list[tuple[str, int, int]]:
 
 
 _ALLERGY_OR_HISTORY_CONTEXT = re.compile(
-    r"\b(?:allergic\s+to|allergy\s*(?:to|:)|history\s+of|pmh\b|home\s+med(?:ication)?s?[:\s]|takes)\s*[^,.;!?]*$",
+    r"\b(?:allergic\s+to|allergy\s*(?:to|:)|history\s+of|pmh\b|home\s+med(?:ication)?s?[:\s]|takes)"
+    r"\s*(?:(?!\b(?:and|but|then|however)\b)[^,.;!?])*$",
     re.IGNORECASE,
 )
 _SUFFIX_ALLERGY = re.compile(r"^\s+allergy\b", re.IGNORECASE)
@@ -243,17 +288,58 @@ def extract_medications(
 
     for medication in COMMON_MEDICATIONS:
         pattern = re.compile(rf"\b{re.escape(medication)}\b", re.IGNORECASE)
+        brand_entry = get_brand_entry(medication)
         for match in pattern.finditer(text):
+            # Guard ambiguous short brands like "pan" unless followed by a strength or same-clause cue.
+            if brand_entry and brand_entry.get("require_strength_or_cue"):
+                after = re.split(r"[.!?;,]", text[match.end():match.end() + 18], maxsplit=1)[0]
+                before = re.split(r"[.!?;,]", text[max(0, match.start() - 24):match.start()])[-1]
+                has_strength = re.match(r"^[-\s]?\d{1,4}\b", after) is not None
+                has_cue = re.search(r"\b(?:mg|mcg|mL|IV|PO|tab|tablet|given|gave|administered)\b", f"{before} {after}", re.IGNORECASE) is not None
+                if not (has_strength or has_cue):
+                    continue
             prefix = text[max(0, match.start() - 64):match.start()]
             suffix = text[match.end():min(len(text), match.end() + 16)]
             if _ALLERGY_OR_HISTORY_CONTEXT.search(prefix) or _SUFFIX_ALLERGY.search(suffix):
                 continue
             candidates[(match.start(), match.end())] = match.group(0)
 
-    # Fall back to the first meaningful drug-like word after an administration action.
+    # Also catch joined brand+strength tokens like "Dolo650", "Calpol650", "Pan40".
+    _joined_re = re.compile(rf"\b({_BRAND_STRENGTH_ALT})(\d{{2,4}})\b", re.IGNORECASE)
+    for match in _joined_re.finditer(text):
+        prefix = text[max(0, match.start() - 64):match.start()]
+        suffix = text[match.end():min(len(text), match.end() + 16)]
+        if _ALLERGY_OR_HISTORY_CONTEXT.search(prefix) or _SUFFIX_ALLERGY.search(suffix):
+            continue
+        candidates[(match.start(1), match.end(1))] = match.group(1)
+
+    # INN suffix fallback catches unlisted drug names when adjacent to dose/route/action cues.
+    for match in _DRUG_SUFFIX_PATTERN.finditer(text):
+        word = match.group(1)
+        start, end = match.start(1), match.end(1)
+        if word.lower() in _FALLBACK_STOPLIST:
+            continue
+        if any(not (end <= ps or start >= pe) for ps, pe in proc_spans):
+            continue
+        if any(not (end <= cs or start >= ce) for cs, ce in candidates):
+            continue
+        prefix = text[max(0, start - 64):start]
+        suffix = text[end:min(len(text), end + 16)]
+        if _ALLERGY_OR_HISTORY_CONTEXT.search(prefix) or _SUFFIX_ALLERGY.search(suffix):
+            continue
+        window = text[max(0, start - 28):min(len(text), end + 28)]
+        if _CLINICAL_SLOT_PATTERN.search(window):
+            candidates[(start, end)] = word
+
+    # Fall back to the first meaningful drug-like word after an administration action,
+    # skipping optional pre-nominal doses (e.g., "administered 4 mg of <drug>").
     for action in MED_ACTION_PATTERN.finditer(text):
         tail = text[action.end():]
-        match = re.match(r"^\s*(?:the\s+)?([A-Za-z][A-Za-z-]*)", tail)
+        match = re.match(
+            r"^\s*(?:the\s+)?(?:(?:\d+(?:\.\d+)?|\.\d+)\s*(?:mg|mcg|mL|ml|g|units?|tablets?|tabs?)\s+(?:of\s+)?)?([A-Za-z][A-Za-z-]*)",
+            tail,
+            re.IGNORECASE,
+        )
         if match:
             word = match.group(1)
             start = action.end() + match.start(1)

@@ -31,6 +31,31 @@ export type MedAsrProgressEvent = {
   fraction: number;
 };
 
+export type MedAsrAlternative = {
+  text: string;
+  score: number;
+  scoreGap: number;
+};
+
+export type MedAsrUncertainSpan = {
+  word: string;
+  start: number;
+  end: number;
+  alternatives: string[];
+  confidence: number;
+};
+
+export type MedAsrDetailedResult = {
+  text: string;
+  nBest: MedAsrAlternative[];
+  uncertainWords: MedAsrUncertainSpan[];
+};
+
+export type DemoWavSelection = {
+  audioPath: string;
+  fileName: string;
+};
+
 export type PersistedAudioResult = {
   audioPath: string;
   audioSha256: string;
@@ -79,6 +104,8 @@ type PdfExportNativeModule = {
   pauseLiveAudioCapture?(): Promise<boolean>;
   resumeLiveAudioCapture?(): Promise<boolean>;
   transcribeMedicalAudio?(audioPath: string): Promise<string>;
+  transcribeMedicalAudioDetailed?(audioPath: string): Promise<MedAsrDetailedResult>;
+  pickDemoWavFile?(): Promise<DemoWavSelection>;
   cancelMedicalTranscription?(): Promise<boolean>;
   persistAudioFile?(audioPath: string, targetId: string): Promise<PersistedAudioResult>;
   addListener(eventName: string): void;
@@ -137,6 +164,27 @@ export const PdfExport = {
     }
     const mod = requireModule();
     return mod.transcribeMedicalAudio?.(audioPath) ?? null;
+  },
+  transcribeMedicalAudioDetailed(audioPath: string): Promise<MedAsrDetailedResult> | null {
+    if (Platform.OS !== 'android') {
+      return null;
+    }
+    const mod = requireModule();
+    if (mod.transcribeMedicalAudioDetailed) {
+      return mod.transcribeMedicalAudioDetailed(audioPath);
+    }
+    const plain = mod.transcribeMedicalAudio?.(audioPath);
+    if (!plain) {
+      return null;
+    }
+    return plain.then(text => ({ text, nBest: [], uncertainWords: [] }));
+  },
+  pickDemoWavFile(): Promise<DemoWavSelection> | null {
+    if (Platform.OS !== 'android') {
+      return null;
+    }
+    const mod = requireModule();
+    return mod.pickDemoWavFile?.() ?? null;
   },
   cancelMedicalTranscription(): Promise<boolean> {
     if (Platform.OS !== 'android') {

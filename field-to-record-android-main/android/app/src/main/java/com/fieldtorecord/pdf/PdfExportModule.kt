@@ -1,6 +1,7 @@
 package com.fieldtorecord.pdf
 
 import android.Manifest
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -18,8 +19,10 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -59,11 +62,12 @@ import kotlin.math.sin
 
 class PdfExportModule(
     private val reactContext: ReactApplicationContext,
-) : ReactContextBaseJavaModule(reactContext) {
+) : ReactContextBaseJavaModule(reactContext), ActivityEventListener {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val liveCaptureLock = Any()
     private val medAsrSessionLock = Any()
+    @Volatile private var pendingDemoWavPromise: Promise? = null
     @Volatile private var liveCapture: LiveAudioCapture? = null
     @Volatile private var melFilters: Array<SparseMelFilter>? = null
     @Volatile private var medAsrVocabulary: List<String>? = null
@@ -75,6 +79,7 @@ class PdfExportModule(
     @Volatile private var fftTables: FftTables? = null
 
     init {
+        reactContext.addActivityEventListener(this)
         scope.launch { cleanupStaleCacheRecordings() }
     }
 
@@ -132,10 +137,96 @@ class PdfExportModule(
             }
         }
         synchronized(liveCaptureLock) { liveCapture = null }
+        pendingDemoWavPromise?.reject("MODULE_INVALIDATED", "App reloaded before file was selected")
+        pendingDemoWavPromise = null
+        reactContext.removeActivityEventListener(this)
         medAsrCancelRequested = true
         releaseMedAsrSession()
         scope.cancel()
         super.invalidate()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+    }
+
+    override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != DEMO_WAV_PICK_REQUEST_CODE) {
+            return
+        }
+        val promise = pendingDemoWavPromise ?: return
+        pendingDemoWavPromise = null
+        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+            promise.reject("CANCELLED", "No demo WAV file selected")
+            return
+        }
+        val uri = data.data!!
+        scope.launch {
+            try {
+                var displayName = "demo.wav"
+                reactContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                    }
+                }
+                val dest = File(reactContext.cacheDir, "live-demo-${UUID.randomUUID()}.wav")
+                var totalCopied = 0L
+                val inputStream = reactContext.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Could not open the selected audio file")
+                inputStream.use { input ->
+                    FileOutputStream(dest).use { output ->
+                        val buf = ByteArray(16384)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            totalCopied += read
+                            check(totalCopied <= MAX_DEMO_WAV_BYTES) {
+                                "Selected audio file is too large (max ~50 MB)"
+                            }
+                            output.write(buf, 0, read)
+                        }
+                    }
+                }
+                check(totalCopied > 44L) { "Selected audio file is empty or invalid" }
+                withContext(Dispatchers.Main) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putString("audioPath", dest.absolutePath)
+                        putString("fileName", displayName)
+                    })
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    promise.reject("DEMO_WAV_ERROR", t.message ?: "Could not import demo WAV file", t)
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun pickDemoWavFile(promise: Promise) {
+        val activity = reactContext.currentActivity
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "Cannot open file picker without an active Activity")
+            return
+        }
+        if (pendingDemoWavPromise != null) {
+            promise.reject("BUSY", "File picker is already open")
+            return
+        }
+        try {
+            pendingDemoWavPromise = promise
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "audio/*"
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"),
+                )
+            }
+            activity.startActivityForResult(intent, DEMO_WAV_PICK_REQUEST_CODE)
+        } catch (t: Throwable) {
+            pendingDemoWavPromise = null
+            promise.reject("PICKER_ERROR", t.message ?: "Could not open file picker", t)
+        }
     }
 
     private fun releaseMedAsrSession() {
@@ -294,9 +385,55 @@ class PdfExportModule(
     fun transcribeMedicalAudio(audioPath: String, promise: Promise) {
         scope.launch {
             try {
-                val transcript = transcribeMedicalAudioFile(audioPath)
+                val detailed = transcribeMedicalAudioFileDetailed(audioPath)
                 withContext(Dispatchers.Main) {
-                    promise.resolve(transcript)
+                    promise.resolve(detailed.text)
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    promise.reject(
+                        "MEDASR_TRANSCRIPTION_ERROR",
+                        t.message ?: "On-device medical transcription failed",
+                        t,
+                    )
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun transcribeMedicalAudioDetailed(audioPath: String, promise: Promise) {
+        scope.launch {
+            try {
+                val detailed = transcribeMedicalAudioFileDetailed(audioPath)
+                val nBestArr = Arguments.createArray()
+                for (alt in detailed.nBest) {
+                    nBestArr.pushMap(Arguments.createMap().apply {
+                        putString("text", alt.text)
+                        putDouble("score", alt.score)
+                        putDouble("scoreGap", alt.scoreGap)
+                    })
+                }
+                val uncertainArr = Arguments.createArray()
+                for (span in detailed.uncertainWords) {
+                    val altList = Arguments.createArray()
+                    for (candidate in span.alternatives) {
+                        altList.pushString(candidate)
+                    }
+                    uncertainArr.pushMap(Arguments.createMap().apply {
+                        putString("word", span.word)
+                        putInt("start", span.start)
+                        putInt("end", span.end)
+                        putArray("alternatives", altList)
+                        putDouble("confidence", span.confidence)
+                    })
+                }
+                withContext(Dispatchers.Main) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putString("text", detailed.text)
+                        putArray("nBest", nBestArr)
+                        putArray("uncertainWords", uncertainArr)
+                    })
                 }
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
@@ -427,7 +564,7 @@ class PdfExportModule(
             (externalCacheRoot != null && file.path.startsWith(externalCacheRoot))
     }
 
-    private fun transcribeMedicalAudioFile(audioPath: String): String {
+    private fun transcribeMedicalAudioFileDetailed(audioPath: String): MedAsrDecodeResult {
         synchronized(liveCaptureLock) {
             check(liveCapture == null) { "Stop microphone recording before transcribing" }
         }
@@ -439,7 +576,11 @@ class PdfExportModule(
         check(recording.isFile) { "The recording file no longer exists" }
 
         val rawAudio = readPcm16Wav(recording)
-        val audio = MedAsrAudioPreprocessor.prepareAudio(rawAudio) ?: return ""
+        val conditioned = MedAsrAudioPreprocessor.prepareAudio(rawAudio)
+            ?: return MedAsrDecodeResult("", emptyList(), emptyList())
+        // Optional non-destructive proximity gating on the in-memory ASR copy only;
+        // raw WAV on disk stays completely untouched for edge-server Whisper/Silero VAD.
+        val audio = MedAsrAudioPreprocessor.applyGentleProximityGate(conditioned)
         val filters = loadMelFilters()
         val vocabulary = loadMedAsrVocabulary()
         val decoder = loadMedAsrDecoder(vocabulary)
@@ -453,13 +594,16 @@ class PdfExportModule(
         val totalChunks = max(1, chunks.size)
         synchronized(medAsrSessionLock) {
             val session = getOrCreateMedAsrSession(environment, modelFile)
-            val segments = ArrayList<String>(chunks.size)
+            val chunkResults = ArrayList<MedAsrDecodeResult>(chunks.size)
             for ((index, chunk) in chunks.withIndex()) {
                 if (medAsrCancelRequested) {
                     throw IllegalStateException("Transcription cancelled by user")
                 }
                 if (chunk.size >= WINDOW_SIZE) {
-                    segments.add(runMedAsrChunk(chunk, filters, vocabulary, decoder, environment, session))
+                    val leveledChunk = MedAsrAudioPreprocessor.normalizeChunkAudio(chunk)
+                    chunkResults.add(
+                        runMedAsrChunkDetailed(leveledChunk, filters, vocabulary, decoder, environment, session),
+                    )
                 }
                 emitDeviceEvent("MedAsrProgress", Arguments.createMap().apply {
                     putInt("chunkIndex", index + 1)
@@ -467,7 +611,42 @@ class PdfExportModule(
                     putDouble("fraction", (index + 1).toDouble() / totalChunks.toDouble())
                 })
             }
-            return MedAsrAudioPreprocessor.mergeSegments(segments)
+            if (chunkResults.isEmpty()) {
+                return MedAsrDecodeResult("", emptyList(), emptyList())
+            }
+            if (chunkResults.size == 1) {
+                return chunkResults[0]
+            }
+            val mergedText = MedAsrClinicalItn.normalize(
+                MedAsrAudioPreprocessor.mergeSegments(chunkResults.map { it.text }),
+            )
+            // Reconcile per-chunk uncertain spans against exact positions in mergedText.
+            val reconciled = ArrayList<MedAsrUncertainSpan>()
+            val claimed = HashSet<IntRange>()
+            var searchCursor = 0
+            for (chunkRes in chunkResults) {
+                for (span in chunkRes.uncertainWords) {
+                    val pattern = Regex("\\b${Regex.escape(span.word)}\\b", RegexOption.IGNORE_CASE)
+                    val match = pattern.find(mergedText, searchCursor) ?: pattern.find(mergedText)
+                    if (match != null && claimed.none { it.first <= match.range.last && match.range.first <= it.last }) {
+                        claimed.add(match.range)
+                        reconciled.add(
+                            span.copy(
+                                word = match.value,
+                                start = match.range.first,
+                                end = match.range.last + 1,
+                            ),
+                        )
+                        searchCursor = minOf(mergedText.length, match.range.last + 1)
+                    }
+                }
+            }
+            reconciled.sortBy { it.start }
+            return MedAsrDecodeResult(
+                text = mergedText,
+                nBest = listOf(MedAsrAlternative(text = mergedText, score = chunkResults[0].nBest.firstOrNull()?.score ?: 0.0, scoreGap = 0.0)),
+                uncertainWords = reconciled,
+            )
         }
     }
 
@@ -488,14 +667,14 @@ class PdfExportModule(
         }
     }
 
-    private fun runMedAsrChunk(
+    private fun runMedAsrChunkDetailed(
         audio: FloatArray,
         filters: Array<SparseMelFilter>,
         vocabulary: List<String>,
         decoder: MedAsrCtcBeamDecoder,
         environment: OrtEnvironment,
         session: OrtSession,
-    ): String {
+    ): MedAsrDecodeResult {
         val featureFrames = computeMelFeatures(audio, filters)
         val frameCount = featureFrames.size / MEL_BIN_COUNT
         val featureBuffer = ByteBuffer
@@ -519,7 +698,7 @@ class PdfExportModule(
                 ).use { result ->
                     val logitsTensor = result[0] as? OnnxTensor
                         ?: throw IllegalStateException("MedASR returned an invalid output")
-                    return decodeMedAsr(logitsTensor, vocabulary, decoder)
+                    return decodeMedAsrDetailed(logitsTensor, vocabulary, decoder)
                 }
             }
         }
@@ -581,17 +760,17 @@ class PdfExportModule(
                 offset = payloadStart + paddedSize
             }
 
-            check(audioFormat == 1) { "Only PCM recordings are supported" }
-            check(channels == 1) { "Only mono recordings are supported" }
-            check(sampleRate == SAMPLE_RATE) { "Recording must be sampled at 16 kHz" }
-            check(bitsPerSample == 16) { "Only 16-bit recordings are supported" }
-            check(dataOffset >= 0L && dataLength >= 0L && dataLength % 2L == 0L) {
+            check(audioFormat == 1) { "Only uncompressed PCM WAV recordings are supported for on-device MedASR" }
+            check(channels in 1..2) { "Only mono or stereo WAV recordings are supported" }
+            check(sampleRate in 8000..96000) { "Unsupported WAV sample rate ($sampleRate Hz)" }
+            check(bitsPerSample == 16) { "Only 16-bit PCM WAV recordings are supported" }
+            check(dataOffset >= 0L && dataLength >= 0L && dataLength % (2L * channels) == 0L) {
                 "The recording has an invalid WAV data chunk"
             }
-            check(dataLength <= MAX_WAV_DATA_BYTES) {
+            check(dataLength <= MAX_WAV_DATA_BYTES * channels * maxOf(1, sampleRate / SAMPLE_RATE)) {
                 "Recording is too long for on-device transcription (max ~30 minutes)"
             }
-            check(dataLength >= MIN_AUDIO_SAMPLES * 2L) {
+            check(dataLength >= 16L * channels) {
                 "Recording is too short to transcribe"
             }
 
@@ -599,8 +778,30 @@ class PdfExportModule(
             val pcmBytes = ByteArray(dataLength.toInt())
             input.readFully(pcmBytes)
             val pcm = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
-            return FloatArray((dataLength / 2L).toInt()) {
-                pcm.short.toFloat() / 32768.0f
+            val frameCount = (dataLength / (2L * channels)).toInt()
+            val mono = FloatArray(frameCount) {
+                if (channels == 1) {
+                    pcm.short.toFloat() / 32768.0f
+                } else {
+                    val left = pcm.short.toFloat() / 32768.0f
+                    val right = pcm.short.toFloat() / 32768.0f
+                    (left + right) * 0.5f
+                }
+            }
+            if (sampleRate == SAMPLE_RATE) {
+                check(mono.size >= MIN_AUDIO_SAMPLES) { "Recording is too short to transcribe" }
+                return mono
+            }
+            // Linear resampling to 16 kHz allows imported 44.1/48 kHz demo WAVs to work cleanly.
+            val outLen = ((mono.size.toLong() * SAMPLE_RATE.toLong()) / sampleRate.toLong()).toInt()
+            check(outLen >= MIN_AUDIO_SAMPLES) { "Recording is too short to transcribe" }
+            val step = sampleRate.toDouble() / SAMPLE_RATE.toDouble()
+            return FloatArray(outLen) { idx ->
+                val srcPos = idx * step
+                val i0 = srcPos.toInt().coerceIn(0, mono.size - 1)
+                val i1 = minOf(i0 + 1, mono.size - 1)
+                val frac = (srcPos - i0).toFloat()
+                mono[i0] + (mono[i1] - mono[i0]) * frac
             }
         }
     }
@@ -822,11 +1023,11 @@ class PdfExportModule(
         return features
     }
 
-    private fun decodeMedAsr(
+    private fun decodeMedAsrDetailed(
         logitsTensor: OnnxTensor,
         vocabulary: List<String>,
         decoder: MedAsrCtcBeamDecoder,
-    ): String {
+    ): MedAsrDecodeResult {
         val shape = logitsTensor.info.shape
         check(shape.size == 3 && shape[0] == 1L && shape[2] == vocabulary.size.toLong()) {
             "MedASR returned logits with an unsupported shape"
@@ -836,7 +1037,7 @@ class PdfExportModule(
         val timeSteps = shape[1].toInt()
         val logits = FloatArray(logitsBuffer.remaining())
         logitsBuffer.duplicate().get(logits)
-        return decoder.decode(logits, timeSteps)
+        return decoder.decodeDetailed(logits, timeSteps, nBestCount = 5)
     }
 
     private fun emitLiveAudioError(message: String) {
@@ -1384,6 +1585,8 @@ class PdfExportModule(
         const val MIN_AUDIO_SAMPLES = MedAsrAudioPreprocessor.MIN_AUDIO_SAMPLES
         const val MIN_FREE_DISK_BYTES = 5L * 1024L * 1024L
         const val MAX_WAV_DATA_BYTES = 16000L * 2L * 1800L
+        const val MAX_DEMO_WAV_BYTES = 50L * 1024L * 1024L
+        const val DEMO_WAV_PICK_REQUEST_CODE = 4207
         const val STALE_RECORDING_MAX_AGE_MS = 24L * 60L * 60L * 1000L
         const val FFT_SIZE = 512
         const val FFT_BITS = 9

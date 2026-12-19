@@ -17,7 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Sound from 'react-native-nitro-sound';
 import type { RootStackParamList } from '../types';
 import { transcribeAudio } from '../api';
-import { PdfExport } from '../native/PdfExport';
+import { PdfExport, type MedAsrUncertainSpan } from '../native/PdfExport';
 import {
   applyAllSafeSuggestions,
   applyMedicalTermSuggestion,
@@ -50,6 +50,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
   const [playDurMs, setPlayDurMs] = useState(0);
   const [playSpeed, setPlaySpeed] = useState<1 | 1.25 | 1.5>(1);
   const [progress, setProgress] = useState<{ chunkIndex: number; totalChunks: number; fraction: number } | null>(null);
+  const [acousticUncertainties, setAcousticUncertainties] = useState<MedAsrUncertainSpan[]>([]);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
   const mountedRef = useRef(true);
   const transcribingRef = useRef(false);
@@ -67,8 +68,10 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       return [];
     }
     const dismissed = new Set(dismissedIds);
-    return findMedicalTermSuggestions(text).filter(s => !dismissed.has(s.id));
-  }, [dismissedIds, loading, text]);
+    return findMedicalTermSuggestions(text, { acousticUncertainties }).filter(
+      s => !dismissed.has(s.id),
+    );
+  }, [acousticUncertainties, dismissedIds, loading, text]);
 
   const safeSuggestionCount = useMemo(
     () => suggestions.filter(s => !s.ambiguous).length,
@@ -94,6 +97,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
     setLoading(true);
     setError(null);
     setSilentAudio(false);
+    setAcousticUncertainties([]);
     setDismissedIds([]);
     if (Platform.OS === 'android') {
       const runMedAsr = () => {
@@ -103,7 +107,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             setProgress(evt);
           }
         });
-        const transcription = PdfExport.transcribeMedicalAudio(audioPath);
+        const transcription = PdfExport.transcribeMedicalAudioDetailed(audioPath);
         if (!transcription) {
           progressSub?.remove();
           if (mountedRef.current) {
@@ -118,8 +122,9 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             if (!mountedRef.current) {
               return;
             }
-            setText(result);
-            setSilentAudio(!result.trim());
+            setText(result.text);
+            setAcousticUncertainties(result.uncertainWords ?? []);
+            setSilentAudio(!result.text.trim());
           })
           .catch(e => {
             if (!mountedRef.current) {

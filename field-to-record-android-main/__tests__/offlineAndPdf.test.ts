@@ -18,6 +18,7 @@ import {
   loadHistory,
   saveHistoryItem,
 } from '../src/storage';
+import { buildFhirR4Bundle } from '../src/utils/fhirExport';
 import { buildPdfJsonFromNote } from '../src/utils/pdfPayload';
 
 beforeEach(() => {
@@ -170,4 +171,92 @@ test('storage deletes legacy key on migration and supports delete/clear cleanly'
 
   await clearAllLocalRecords();
   expect(await loadHistory()).toEqual([]);
+});
+
+test('extractOfflineNoteData recovers spoken doses, ASR typos, INN suffixes, and isolates procedure zones', () => {
+  const text =
+    'Patient takes aspirin daily and was given four milligrams morphine IV, ' +
+    'amioderone 150 mg IV, and 20 mg of xylocaine IV. ' +
+    'Carvedilol 6.25 mg PO given. ' +
+    'History of intubation. Established IV access 18G left A C on second attempt, ' +
+    'and defibrillation held. Placed i-gel and suctioned airway. DNR, no CPR performed.';
+  const data = extractOfflineNoteData(text);
+  const meds = data.entry.filter(e => e.resource === 'MedicationAdministration');
+  const medByName = new Map(meds.map(m => [m.drug.toLowerCase(), m]));
+
+  expect(medByName.has('aspirin')).toBe(false);
+  expect(medByName.get('morphine')?.dosage.value).toBe(4);
+  expect(medByName.get('amiodarone')?.warnings).toContain('ASR_FUZZY_MATCH');
+  expect(medByName.get('xylocaine')?.dosage.value).toBe(20);
+  expect(medByName.get('carvedilol')?.dosage.value).toBe(6.25);
+
+  const procs = data.entry.filter(e => e.resource === 'Procedure');
+  const procByName = new Map(procs.map(p => [p.name.toLowerCase(), p]));
+  expect(procByName.has('intubation')).toBe(false);
+  expect(procByName.get('iv access')?.status).toBe('PERFORMED');
+  expect(procByName.get('iv access')?.details).toContain('18G');
+  expect(procByName.get('iv access')?.details).toContain('left AC');
+  expect(procByName.get('iv access')?.details).toContain('2 attempts');
+  expect(procByName.get('defibrillation')?.status).toBe('WITHHELD');
+  expect(procByName.get('defibrillation')?.details).toBeNull();
+  expect(procByName.has('i-gel')).toBe(true);
+  expect(procByName.has('suctioned')).toBe(true);
+  expect(procByName.get('cpr')?.status).toBe('NOT_ADMINISTERED');
+});
+
+test('extractOfflineNoteData expands India/US/UK brands and combos with spoken brand trail in PDF and FHIR', () => {
+  const text =
+    'Administered Calpol 650 PO, Dolo-650 PO, Augmentin 625 PO, Combiflam PO, Duolin, ' +
+    'Pan-D PO, Nitrostat 0.4 mg SL, Benadryl 25 mg PO, Pan 40. Put pan on table. ' +
+    'Epinephrine 3 mg IM, aspirin 325 mg IV.';
+  const data = extractOfflineNoteData(text);
+  const meds = data.entry.filter(e => e.resource === 'MedicationAdministration');
+
+  expect(meds.some(m => m.drug === 'paracetamol' && m.dosage.value === 650 && m.brandName === 'Calpol' && m.spokenPhrase === 'Calpol 650')).toBe(true);
+  expect(meds.some(m => m.drug === 'paracetamol' && m.dosage.value === 650 && m.brandName === 'Dolo')).toBe(true);
+  expect(meds.some(m => m.drug === 'nitroglycerin' && m.dosage.value === 0.4)).toBe(true);
+  expect(meds.some(m => m.drug === 'diphenhydramine' && m.dosage.value === 25)).toBe(true);
+  expect(meds.filter(m => m.brandName === 'Pan')).toHaveLength(1);
+
+  const aug = meds.filter(m => m.brandName === 'Augmentin');
+  expect(aug.map(m => [m.drug, m.dosage.value, m.dosage.unit])).toEqual([
+    ['amoxicillin', 500, 'mg'],
+    ['clavulanic acid', 125, 'mg'],
+  ]);
+  const combi = meds.filter(m => m.brandName === 'Combiflam');
+  expect(combi.map(m => [m.drug, m.dosage.value, m.dosage.unit])).toEqual([
+    ['ibuprofen', 400, 'mg'],
+    ['paracetamol', 325, 'mg'],
+  ]);
+  const duolin = meds.filter(m => m.brandName === 'Duolin');
+  expect(duolin.map(m => m.drug)).toEqual(['ipratropium bromide', 'levosalbutamol']);
+  expect(duolin.every(m => m.dosage.value === null && m.warnings?.includes('MISSING_DOSE'))).toBe(true);
+  const pand = meds.filter(m => m.brandName === 'Pan-D');
+  expect(pand.map(m => [m.drug, m.dosage.value])).toEqual([
+    ['pantoprazole', 40],
+    ['domperidone', 30],
+  ]);
+
+  expect(meds.some(m => m.drug === 'epinephrine' && m.warnings?.includes('DOSE_OUT_OF_RANGE'))).toBe(true);
+  expect(meds.some(m => m.drug === 'aspirin' && m.warnings?.includes('UNUSUAL_ROUTE'))).toBe(true);
+
+  const note = {
+    resourceType: 'Bundle',
+    encounterId: 'ENC-BRAND-TS',
+    auditHash: 'abcdef',
+    sealScope: 'local' as const,
+    entry: meds,
+  };
+  const pdf = buildPdfJsonFromNote(note, text, true);
+  const tables = pdf.tables as Array<{ title: string; rows: string[][] }>;
+  const medTable = tables.find(t => t.title === 'Medications');
+  expect(medTable?.rows.some(r => r[0].includes('Paracetamol') && r[0].includes('Spoken brand: "Calpol 650"'))).toBe(true);
+  expect(medTable?.rows.some(r => r[0].includes('Amoxicillin') && r[0].includes('Spoken brand: "Augmentin 625"'))).toBe(true);
+
+  const fhir = buildFhirR4Bundle(note) as { entry: Array<{ resource: { resourceType: string; medicationCodeableConcept?: { text: string } } }> };
+  expect(
+    fhir.entry.some(
+      e => e.resource.resourceType === 'MedicationAdministration' && e.resource.medicationCodeableConcept?.text.includes('Calpol 650'),
+    ),
+  ).toBe(true);
 });

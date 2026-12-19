@@ -28,3 +28,7 @@ def test_normalize_medical_itn() -> None:
     assert normalize_transcript("given two point five milligrams") == "given 2.5 mg"
     assert normalize_transcript("SpO2 ninety two") == "SpO2 92%"
     assert normalize_transcript("oxygen at four liters per minute") == "oxygen at 4 L/min"
+    assert normalize_transcript("dopamine five micrograms per kilogram per minute") == "dopamine 5 mcg/kg/min"
+    assert normalize_transcript("BP one twenty over eighty and S P O 2 94") == "BP 120/80 and SpO2 94%"
+    assert normalize_transcript("18 gauge left A C, shocked two hundred joules, 12 lead E C G") == "18G left AC, shocked 200 J, 12-lead ECG"
+    assert normalize_transcript("given Calpol six fifty, Dolo-650, Augmentin six twenty five, pan d, nitro stat") == "given Calpol 650, Dolo 650, Augmentin 625, Pan-D, Nitrostat"

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -21,6 +21,10 @@ import type {
 } from '../types';
 import Sound from 'react-native-nitro-sound';
 import { amendNote, extractNote } from '../api';
+import {
+  applyMedicalTermSuggestion,
+  findMedicalTermSuggestions,
+} from '../medicalTermCorrector';
 import { replaceLocalDraftWithSynced, saveHistoryItem } from '../storage';
 import { WARNING_LABELS } from '../utils/pdfPayload';
 import Button from '../components/Button';
@@ -97,6 +101,12 @@ export default function NoteScreen({ navigation, route }: Props) {
     verificationValid,
   );
   const startedExtractionRef = useRef(false);
+  const editedTranscriptSuggestions = useMemo(() => {
+    if (!editing || !draftNote?.transcript?.trim()) {
+      return [];
+    }
+    return findMedicalTermSuggestions(draftNote.transcript).slice(0, 5);
+  }, [draftNote?.transcript, editing]);
 
   const load = useCallback((force = false) => {
     if (savedNote) {
@@ -713,6 +723,13 @@ export default function NoteScreen({ navigation, route }: Props) {
                   ) : (
                     <>
                       <Text style={styles.eventTitle}>{entry.drug}</Text>
+                      {entry.spokenPhrase || entry.brandName ? (
+                        <Text style={styles.brandTrace}>
+                          {entry.normalizationType === 'COMBINATION_EXPANDED'
+                            ? `Expanded from brand "${entry.spokenPhrase || entry.brandName}"`
+                            : `Brand → Generic · spoken: "${entry.spokenPhrase || entry.brandName}"`}
+                        </Text>
+                      ) : null}
                       <View style={styles.eventDetails}>
                         <Text style={styles.detailLabel}>DOSE</Text>
                         <Text style={styles.detailValue}>
@@ -848,15 +865,46 @@ export default function NoteScreen({ navigation, route }: Props) {
           </TouchableOpacity>
           {showTranscript ? (
             editing && draftNote ? (
-              <TextInput
-                style={[styles.input, styles.transcriptInput]}
-                multiline
-                textAlignVertical="top"
-                value={draftNote.transcript || ''}
-                onChangeText={val =>
-                  setDraftNote(curr => (curr ? { ...curr, transcript: val } : curr))
-                }
-              />
+              <>
+                <TextInput
+                  style={[styles.input, styles.transcriptInput]}
+                  multiline
+                  textAlignVertical="top"
+                  value={draftNote.transcript || ''}
+                  onChangeText={val =>
+                    setDraftNote(curr => (curr ? { ...curr, transcript: val } : curr))
+                  }
+                />
+                {editedTranscriptSuggestions.length > 0 ? (
+                  <View style={styles.hintList}>
+                    {editedTranscriptSuggestions.map(item => (
+                      <TouchableOpacity
+                        key={item.id}
+                        style={styles.hintChip}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Replace ${item.original} with ${item.replacement}`}
+                        onPress={() =>
+                          setDraftNote(curr =>
+                            curr && curr.transcript
+                              ? {
+                                  ...curr,
+                                  transcript: applyMedicalTermSuggestion(
+                                    curr.transcript,
+                                    item,
+                                  ),
+                                }
+                              : curr,
+                          )
+                        }>
+                        <Text style={styles.hintChipText}>
+                          "{item.original}" → "{item.replacement}"
+                          {item.ambiguous ? ' (verify)' : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                ) : null}
+              </>
             ) : (
               <Text style={styles.bodyLine}>{sourceTranscript}</Text>
             )
@@ -1019,6 +1067,7 @@ const styles = StyleSheet.create({
   warningCard: { borderColor: colors.warning },
   bodyLine: { fontSize: font.body, color: colors.text, marginTop: spacing.sm, lineHeight: 24 },
   eventTitle: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text, marginTop: spacing.sm },
+  brandTrace: { fontSize: font.small, color: colors.primary, fontWeight: '700', marginTop: 2 },
   eventDetails: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginTop: spacing.sm },
   detailLabel: { minWidth: 64, color: colors.textMuted, fontSize: font.small, fontWeight: '800' },
   detailValue: { color: colors.text, fontSize: font.body, fontWeight: '800' },
@@ -1029,6 +1078,16 @@ const styles = StyleSheet.create({
   auditCardPending: { borderColor: colors.warning },
   auditCardTampered: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
   transcriptInput: { minHeight: 110, marginTop: spacing.sm },
+  hintList: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm },
+  hintChip: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.warning,
+    backgroundColor: colors.surfaceRaised,
+  },
+  hintChipText: { fontSize: font.small, color: colors.text, fontWeight: '700' },
   hashLabel: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.md, fontWeight: '800' },
   hash: { fontSize: 12, fontFamily: 'monospace', color: colors.text, marginTop: spacing.xs },
   footer: { padding: spacing.md, backgroundColor: colors.surface, borderTopWidth: 1.5, borderTopColor: colors.border, gap: spacing.sm },

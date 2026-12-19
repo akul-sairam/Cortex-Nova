@@ -59,6 +59,9 @@ export type NoteEntry =
   | {
       resource: 'MedicationAdministration';
       drug: string;
+      brandName?: string | null;
+      spokenPhrase?: string | null;
+      normalizationType?: 'BRAND_TO_GENERIC' | 'COMBINATION_EXPANDED' | 'EXACT_GENERIC' | null;
       dosage: Dosage;
       status?: string;
       reason?: string | null;

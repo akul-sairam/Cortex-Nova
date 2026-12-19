@@ -349,6 +349,29 @@ export default function RecordScreen({
     }
   };
 
+  const handleImportDemoWav = async () => {
+    if (recording || busy) {
+      return;
+    }
+    try {
+      const picker = PdfExport.pickDemoWavFile();
+      if (!picker) {
+        Alert.alert('Unavailable', 'WAV demo import is available on Android.');
+        return;
+      }
+      const picked = await picker;
+      setLiveStatus(`Imported demo audio: ${picked.fileName}`);
+      onAudioRecorded(picked.audioPath);
+    } catch (e: unknown) {
+      const code = (e as { code?: string } | null)?.code;
+      const msg = e instanceof Error ? e.message : String(e);
+      if (code === 'CANCELLED' || /cancel|no demo wav/i.test(msg)) {
+        return;
+      }
+      Alert.alert('Could not import WAV', msg);
+    }
+  };
+
   const handleExtractText = () => {
     const cleaned = typedText.trim();
     if (!cleaned) {
@@ -464,6 +487,16 @@ export default function RecordScreen({
               {liveStatus}
             </Text>
           ) : null}
+          {!recording && Platform.OS === 'android' ? (
+            <View style={styles.demoImportRow}>
+              <Button
+                title="IMPORT DEMO WAV"
+                variant="outline"
+                onPress={handleImportDemoWav}
+                disabled={busy}
+              />
+            </View>
+          ) : null}
         </Card>
 
         <Card>
@@ -555,6 +588,7 @@ const styles = StyleSheet.create({
   recordingActions: { flexDirection: 'row', gap: spacing.sm },
   recordingActionBtn: { flex: 1 },
   liveStatus: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.sm, lineHeight: 19 },
+  demoImportRow: { marginTop: spacing.sm },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.md },
   sectionTitle: { color: colors.text, fontSize: font.title, fontWeight: '900' },
   sectionHint: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.xs },

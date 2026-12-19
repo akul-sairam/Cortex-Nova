@@ -18,6 +18,7 @@ class MedicationEvent:
     segment: str
     segment_start: int
     segment_end: int
+    zone: str = ""
 
 
 _MED_BOUNDARY_RE = re.compile(r";|,(?!\d)|\b(?:and|but|then)\b", re.IGNORECASE)
@@ -148,5 +149,6 @@ def link_medication_events(
                 segment=text[context.start:context.end],
                 segment_start=context.start,
                 segment_end=context.end,
+                zone=text[zone_start:zone_end],
             ))
     return events

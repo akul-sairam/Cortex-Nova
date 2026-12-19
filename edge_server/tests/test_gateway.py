@@ -419,3 +419,53 @@ def test_record_fetch_amendment_pagination_and_api_key_auth(tmp_path: Path, monk
         assert client.get("/api/history?limit=-1", headers=headers).status_code == 422
 
 
+def test_brand_to_generic_pdf_fhir_and_transcribe_diarization(tmp_path: Path) -> None:
+    db_path = tmp_path / "brand_demo.db"
+    app = create_app(stt_pipeline=_FakeSTT(), ledger_path=db_path, use_ner=False, load_stt=False)
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/extract",
+            json={
+                "transcript": "Administered Calpol 650 PO and Augmentin 625 PO. Established IV access 18G left AC on second attempt.",
+                "encounter_id": "ENC-BRAND-1",
+            },
+        )
+        assert r.status_code == 200
+        pdf = r.json()["pdfDocument"]
+        med_table = next(t for t in pdf["tables"] if t["title"] == "Medications")
+        assert any("Paracetamol" in row[0] and 'Spoken brand: "Calpol 650"' in row[0] and "650 mg" in row[1] for row in med_table["rows"])
+        assert any("Amoxicillin" in row[0] and 'Spoken brand: "Augmentin 625"' in row[0] and "500 mg" in row[1] for row in med_table["rows"])
+        assert any("Clavulanic acid" in row[0] and "125 mg" in row[1] for row in med_table["rows"])
+        proc_table = next(t for t in pdf["tables"] if t["title"] == "Procedures")
+        assert "18G" in proc_table["rows"][0][3] and "left AC" in proc_table["rows"][0][3] and "2 attempts" in proc_table["rows"][0][3]
+
+        fhir = client.get("/api/records/ENC-BRAND-1/fhir").json()
+        med_texts = [
+            e["resource"]["medicationCodeableConcept"]["text"]
+            for e in fhir["entry"]
+            if e["resource"]["resourceType"] == "MedicationAdministration"
+        ]
+        assert any("paracetamol" in t.lower() and "Calpol 650" in t for t in med_texts)
+
+        import io
+        import wave
+        import numpy as np
+
+        buf = io.BytesIO()
+        t = np.arange(16000 * 2, dtype=np.float32) / 16000.0
+        wav_data = (0.3 * np.sin(2.0 * np.pi * 220.0 * t) * 32767.0).astype("<i2")
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(wav_data.tobytes())
+        tr = client.post(
+            "/api/transcribe",
+            files={"file": ("demo.wav", buf.getvalue(), "audio/wav")},
+            data={"isolate_voice": "true"},
+        )
+        assert tr.status_code == 200
+        assert "diarization" in tr.json()
+        assert "snr_before_db" in tr.json()["diarization"]
+
+

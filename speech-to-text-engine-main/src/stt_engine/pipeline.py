@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import queue
 import threading
 import time
@@ -35,6 +36,59 @@ class _ASRJob:
     utterance_id: int
     is_final: bool
     audio: np.ndarray
+
+
+def _butterworth_highpass(
+    samples: np.ndarray,
+    sample_rate: int = 16000,
+    cutoff_hz: float = 85.0,
+) -> np.ndarray:
+    """2nd-order Butterworth high-pass filter (-12 dB/oct) to suppress rumble/wind."""
+    if samples.size < 3 or cutoff_hz <= 0.0 or cutoff_hz >= sample_rate * 0.45:
+        return samples
+    omega = 2.0 * math.pi * cutoff_hz / float(sample_rate)
+    cos_w = math.cos(omega)
+    sin_w = math.sin(omega)
+    alpha = sin_w / math.sqrt(2.0)
+    norm = 1.0 + alpha
+    b0 = ((1.0 + cos_w) * 0.5) / norm
+    b1 = -(1.0 + cos_w) / norm
+    b2 = b0
+    a1 = (-2.0 * cos_w) / norm
+    a2 = (1.0 - alpha) / norm
+
+    out = np.empty(samples.size, dtype=np.float32)
+    x1 = x2 = y1 = y2 = 0.0
+    for i in range(samples.size):
+        x0 = float(samples[i])
+        y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        out[i] = y0
+        x2 = x1
+        x1 = x0
+        y2 = y1
+        y1 = y0
+    return out
+
+
+def _normalize_quiet_segment(samples: np.ndarray, min_rms: float = 0.004) -> np.ndarray:
+    """Robust 99.8th-percentile quiet-mic boost (click-immune, noise-floor gated)."""
+    if samples.size < 400:
+        return samples
+    rms = float(np.sqrt(np.mean(np.square(samples))))
+    if rms < min_rms:
+        return samples
+    abs_vals = np.abs(samples)
+    peak = float(np.max(abs_vals))
+    if peak <= 0.0 or peak >= 0.35:
+        return samples
+    robust_amp = float(np.percentile(abs_vals, 99.8))
+    ref = max(robust_amp, peak * 0.5)
+    if ref <= 0.0 or ref >= 0.35:
+        return samples
+    gain = min(8.0, 0.70 / ref)
+    if gain <= 1.05:
+        return samples
+    return np.clip(samples * gain, -0.99, 0.99).astype(np.float32, copy=False)
 
 
 class STTPipeline:
@@ -126,8 +180,9 @@ class STTPipeline:
                     continue
 
                 # Use beam_size=1 for fast interim partials, full beam_size for accurate finals.
+                seg_audio = _normalize_quiet_segment(job.audio) if job.is_final else job.audio
                 result = self.asr.transcribe(
-                    job.audio,
+                    seg_audio,
                     sample_rate=self.config.sample_rate,
                     beam_size=None if job.is_final else 1,
                 )
@@ -286,10 +341,11 @@ class STTPipeline:
         if samples.size == 0:
             return []
 
-        # Remove DC bias before computing silence thresholds / gain.
+        # Remove DC bias and suppress low-frequency rumble before silence/VAD gating.
         mean_val = float(np.mean(samples))
         if abs(mean_val) > 1e-6:
             samples = (samples - mean_val).astype(np.float32, copy=False)
+        samples = _butterworth_highpass(samples, sample_rate=self.config.sample_rate, cutoff_hz=85.0)
 
         rms = float(np.sqrt(np.mean(np.square(samples))))
         peak = float(np.max(np.abs(samples)))
@@ -297,10 +353,8 @@ class STTPipeline:
         if rms < 0.002 or peak < 0.015:
             return []
 
-        # Gently normalize quiet mobile/laptop microphones so Silero VAD and Whisper catch speech cleanly.
-        if peak < 0.35:
-            gain = min(10.0, 0.7 / peak)
-            samples = np.clip(samples * gain, -1.0, 1.0).astype(np.float32, copy=False)
+        # Robust percentile quiet-mic normalization so a single mic click doesn't block boosting.
+        samples = _normalize_quiet_segment(samples, min_rms=0.002)
 
         events: list[TranscriptionEvent] = []
         self.segmenter.reset()

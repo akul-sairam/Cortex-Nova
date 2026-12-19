@@ -10,6 +10,12 @@ export const WARNING_LABELS: Record<string, string> = {
   MISSING_OXYGEN_FLOW_RATE: 'Oxygen flow rate missing or unconfirmed',
   MISSING_RECORD_START_TIME: 'Record start time missing',
   AMBIGUOUS_RECORD_START_TIME: 'Multiple record start times detected',
+  ASR_FUZZY_MATCH: 'Medication recovered from possible speech typo — verify spelling',
+  ASR_TERM_NORMALIZED: 'Spoken medication variant normalized — verify spelling',
+  DOSE_OUT_OF_RANGE: 'Dose exceeds typical single-dose EMS limit — verify decimal/unit',
+  UNUSUAL_ROUTE: 'Unusual administration route for this medication — verify',
+  STRENGTH_MISMATCH: 'Spoken brand strength does not match common formulation — verify',
+  VERIFY_COMBINATION_DOSE: 'Expanded from combination brand — confirm exact formulation strength',
 };
 
 function summarizeEntries(note: ClinicalNote): string {
@@ -64,7 +70,18 @@ export function buildPdfJsonFromNote(
           ? `${doseVal} ${item.dosage.unit || ''}`.trim()
           : 'Not specified';
       const status = item.status || 'UNKNOWN';
-      const drugCell = item.reason ? `${item.drug}\nFor: ${item.reason}` : item.drug;
+      const rawDrug = String(item.drug || '');
+      const displayDrug =
+        rawDrug && rawDrug[0] === rawDrug[0].toLowerCase()
+          ? rawDrug[0].toUpperCase() + rawDrug.slice(1)
+          : rawDrug;
+      const spokenBrand = item.spokenPhrase || item.brandName;
+      const drugLines = [
+        displayDrug,
+        spokenBrand ? `Spoken brand: "${spokenBrand}"` : null,
+        item.reason ? `For: ${item.reason}` : null,
+      ].filter(Boolean);
+      const drugCell = drugLines.join('\n');
       medRows.push([
         drugCell,
         `${doseStr} / ${(item.dosage.route || 'UNSPECIFIED').toUpperCase()}`,
