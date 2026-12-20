@@ -24,12 +24,6 @@ import {
   saveMedAsrTermsAccepted,
   saveProfile,
 } from '../storage';
-import {
-  createDemoChain,
-  tamperDemoChainDose,
-  verifyDemoChain,
-  type DemoBlock,
-} from '../utils/demoTamperLedger';
 import type { LedgerVerifyResult } from '../types';
 import Button from '../components/Button';
 import Card from '../components/Card';
@@ -57,9 +51,6 @@ export default function ProfileScreen({
   const [licenseFiles, setLicenseFiles] = useState<string[]>([]);
   const [activeLicenseTitle, setActiveLicenseTitle] = useState('');
   const [activeLicenseText, setActiveLicenseText] = useState('');
-  const [showDemoTools, setShowDemoTools] = useState(false);
-  const [demoBlocks, setDemoBlocks] = useState<DemoBlock[]>(() => createDemoChain());
-  const [demoCheck, setDemoCheck] = useState<LedgerVerifyResult>(() => verifyDemoChain(createDemoChain()));
 
   const loadSettings = useCallback(async () => {
     const [profile, stats, posture, lockOn] = await Promise.all([
@@ -221,18 +212,6 @@ export default function ProfileScreen({
     );
   };
 
-  const handleSimulateTamper = () => {
-    const tampered = tamperDemoChainDose(demoBlocks);
-    setDemoBlocks(tampered);
-    setDemoCheck(verifyDemoChain(tampered));
-  };
-
-  const handleResetDemo = () => {
-    const fresh = createDemoChain();
-    setDemoBlocks(fresh);
-    setDemoCheck(verifyDemoChain(fresh));
-  };
-
   return (
     <KeyboardAvoidingView
       style={styles.container}
@@ -357,63 +336,13 @@ export default function ProfileScreen({
           ) : null}
         </Card>
 
-        <Card style={showDemoTools && !demoCheck.valid ? styles.demoAlertCard : undefined}>
-          <TouchableOpacity
-            style={styles.expandRow}
-            onPress={() => setShowDemoTools(v => !v)}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: showDemoTools }}>
-            <Text style={styles.sectionTitle}>DEMO TOOLS · TAMPER TEST</Text>
-            <Text style={styles.expandLabel}>{showDemoTools ? 'HIDE −' : 'SHOW +'}</Text>
-          </TouchableOpacity>
-          {showDemoTools ? (
-            <View style={styles.demoBody}>
-              <Text style={styles.bodyText}>
-                Isolated 3-block sample chain (never modifies your real records). Mutate a dose in block #2 to demonstrate instant SHA-256 tamper detection offline.
-              </Text>
-              <StatusBadge
-                label={demoCheck.valid ? 'DEMO CHAIN INTACT' : 'TAMPER DETECTED'}
-                tone={demoCheck.valid ? 'success' : 'danger'}
-              />
-              {demoBlocks.map(block => {
-                const bad = !demoCheck.valid && demoCheck.invalid_blocks?.includes(block.id);
-                return (
-                  <View key={block.id} style={[styles.demoBlock, bad && styles.demoBlockBad]}>
-                    <Text style={styles.demoBlockTitle}>
-                      #{block.id} · {block.encounterId} · {block.doseSummary}
-                    </Text>
-                    <Text style={styles.hash}>
-                      hash: {block.blockHash.slice(0, 18)}…  prev: {block.previousHash.slice(0, 10)}…
-                    </Text>
-                    {bad ? <Text style={styles.errorText}>MISMATCH: Dose modified after seal</Text> : null}
-                  </View>
-                );
-              })}
-              {demoCheck.reason ? <Text style={styles.errorText}>{demoCheck.reason}</Text> : null}
-              <View style={styles.demoActions}>
-                <View style={styles.demoBtn}>
-                  <Button
-                    title="SIMULATE DOSE TAMPER"
-                    variant="secondary"
-                    onPress={handleSimulateTamper}
-                    disabled={!demoCheck.valid}
-                  />
-                </View>
-                <View style={styles.demoBtn}>
-                  <Button title="RESET DEMO" variant="outline" onPress={handleResetDemo} />
-                </View>
-              </View>
-            </View>
-          ) : null}
-        </Card>
-
         <Card>
           <Text style={styles.sectionTitle}>APP DATA & NOTICES</Text>
           <Text style={styles.bodyText}>
             On-device ASR: Quantized MedASR Conformer CTC (subject to Google HAI-DEF Terms & Prohibited Use Policy). Full notices are bundled under app assets/licenses/.
           </Text>
           <Text style={styles.bodyText}>
-            Educational/demo app — verify every transcript, dose, route, and time before clinical handover.
+            Verify every transcript, dose, route, and time before clinical handover. Not a certified medical device or clinical decision-support system.
           </Text>
           {storageStats ? (
             <Text style={styles.bodyText}>
@@ -440,7 +369,7 @@ export default function ProfileScreen({
           />
           <View style={styles.gap} />
           <Button
-            title="CLEAR LOCAL CACHE & DRAFTS"
+            title="DELETE ALL LOCAL RECORDS"
             variant="outline"
             onPress={handleClearLocal}
           />
@@ -508,15 +437,6 @@ const styles = StyleSheet.create({
   telemetry: { marginTop: spacing.md, gap: spacing.xs },
   hash: { fontSize: 12, fontFamily: 'monospace', color: colors.textMuted, marginTop: spacing.xs },
   auditCard: { borderColor: colors.border },
-  expandRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, minHeight: 40 },
-  expandLabel: { fontSize: font.small, color: colors.primary, fontWeight: '900' },
-  demoBody: { marginTop: spacing.sm, gap: spacing.sm },
-  demoAlertCard: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
-  demoBlock: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, padding: spacing.sm, backgroundColor: colors.surfaceRaised },
-  demoBlockBad: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
-  demoBlockTitle: { color: colors.text, fontSize: font.small, fontWeight: '800' },
-  demoActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
-  demoBtn: { flex: 1 },
   gap: { height: spacing.sm },
   syncButton: { marginTop: spacing.sm },
   modalContainer: { flex: 1, backgroundColor: colors.background, padding: spacing.md, gap: spacing.sm },

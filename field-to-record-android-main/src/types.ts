@@ -143,7 +143,7 @@ export type HistoryItem = {
   id: string;
   title: string;
   time: string;
-  status: 'sample' | 'local' | 'unverified' | 'pending';
+  status: 'local' | 'unverified' | 'pending';
   transcript?: string;
   audioPath?: string;
   audioSha256?: string;

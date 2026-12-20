@@ -38,7 +38,6 @@ type Props = {
 };
 
 const badges = {
-  sample: { label: 'Sample', tone: 'warning' },
   local: { label: 'Local Seal', tone: 'success' },
   pending: { label: 'Draft', tone: 'warning' },
   unverified: { label: 'Tamper Alert', tone: 'danger' },
@@ -458,7 +457,7 @@ export default function HistoryScreen({
               {loading
                 ? 'Loading records…'
                 : loadError
-                  ? 'Try refreshing when your connection is available.'
+                  ? 'Tap Refresh to try loading local records again.'
                   : query || filter !== 'all'
                     ? 'No records match this search or filter.'
                     : 'No records yet. Start a dictation from Record.'}

@@ -25,7 +25,7 @@ function compactNotePayload(note: ClinicalNote): ClinicalNote {
 }
 
 function normalizeStatus(status: unknown): HistoryItem['status'] {
-  if (status === 'pending' || status === 'unverified' || status === 'sample' || status === 'local') {
+  if (status === 'pending' || status === 'unverified' || status === 'local') {
     return status;
   }
   // Legacy records written with 'verified' are honestly represented as on-device 'local'.

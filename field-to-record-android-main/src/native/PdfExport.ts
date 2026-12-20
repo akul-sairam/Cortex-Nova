@@ -63,11 +63,6 @@ export type MedAsrDetailedResult = {
   dspMetrics?: MedAsrDspMetrics | null;
 };
 
-export type DemoWavSelection = {
-  audioPath: string;
-  fileName: string;
-};
-
 export type PersistedAudioResult = {
   audioPath: string;
   audioSha256: string;
@@ -118,8 +113,6 @@ type PdfExportNativeModule = {
   confirmDeviceCredential?(title: string, description: string): Promise<boolean>;
   compressQrPayload?(rawJson: string): Promise<string>;
   decompressQrPayload?(payload: string): Promise<string>;
-  listBundledDemoWavs?(): Promise<string[]>;
-  loadBundledDemoWav?(assetName: string): Promise<DemoWavSelection>;
   deleteLocalFile(filePath: string): Promise<boolean>;
   startLiveAudioCapture?(): Promise<string>;
   stopLiveAudioCapture?(): Promise<LiveAudioRecording>;
@@ -127,7 +120,6 @@ type PdfExportNativeModule = {
   resumeLiveAudioCapture?(): Promise<boolean>;
   transcribeMedicalAudio?(audioPath: string): Promise<string>;
   transcribeMedicalAudioDetailed?(audioPath: string): Promise<MedAsrDetailedResult>;
-  pickDemoWavFile?(): Promise<DemoWavSelection>;
   cancelMedicalTranscription?(): Promise<boolean>;
   persistAudioFile?(audioPath: string, targetId: string): Promise<PersistedAudioResult>;
   addListener(eventName: string): void;
@@ -200,13 +192,6 @@ export const PdfExport = {
       return null;
     }
     return plain.then(text => ({ text, nBest: [], uncertainWords: [] }));
-  },
-  pickDemoWavFile(): Promise<DemoWavSelection> | null {
-    if (Platform.OS !== 'android') {
-      return null;
-    }
-    const mod = requireModule();
-    return mod.pickDemoWavFile?.() ?? null;
   },
   cancelMedicalTranscription(): Promise<boolean> {
     if (Platform.OS !== 'android') {
@@ -388,19 +373,5 @@ export const PdfExport = {
     }
     const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
     return mod?.decompressQrPayload ? mod.decompressQrPayload(payload) : Promise.resolve(payload);
-  },
-  listBundledDemoWavs(): Promise<string[]> {
-    if (Platform.OS !== 'android') {
-      return Promise.resolve([]);
-    }
-    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
-    return mod?.listBundledDemoWavs ? mod.listBundledDemoWavs() : Promise.resolve([]);
-  },
-  loadBundledDemoWav(assetName: string): Promise<DemoWavSelection> | null {
-    if (Platform.OS !== 'android') {
-      return null;
-    }
-    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
-    return mod?.loadBundledDemoWav ? mod.loadBundledDemoWav(assetName) : null;
   },
 };

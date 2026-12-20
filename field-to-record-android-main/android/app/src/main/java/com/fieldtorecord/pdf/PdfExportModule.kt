@@ -20,7 +20,6 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
-import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.ActivityEventListener
@@ -66,7 +65,6 @@ class PdfExportModule(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val liveCaptureLock = Any()
     private val medAsrSessionLock = Any()
-    @Volatile private var pendingDemoWavPromise: Promise? = null
     @Volatile private var pendingAuthPromise: Promise? = null
     @Volatile private var liveCapture: LiveAudioCapture? = null
     @Volatile private var melFilters: Array<SparseMelFilter>? = null
@@ -137,8 +135,6 @@ class PdfExportModule(
             }
         }
         synchronized(liveCaptureLock) { liveCapture = null }
-        pendingDemoWavPromise?.reject("MODULE_INVALIDATED", "App reloaded before file was selected")
-        pendingDemoWavPromise = null
         pendingAuthPromise?.reject("MODULE_INVALIDATED", "App reloaded before authentication finished")
         pendingAuthPromise = null
         reactContext.removeActivityEventListener(this)
@@ -156,84 +152,6 @@ class PdfExportModule(
             val authPromise = pendingAuthPromise ?: return
             pendingAuthPromise = null
             authPromise.resolve(resultCode == Activity.RESULT_OK)
-            return
-        }
-        if (requestCode != DEMO_WAV_PICK_REQUEST_CODE) {
-            return
-        }
-        val promise = pendingDemoWavPromise ?: return
-        pendingDemoWavPromise = null
-        if (resultCode != Activity.RESULT_OK || data?.data == null) {
-            promise.reject("CANCELLED", "No demo WAV file selected")
-            return
-        }
-        val uri = data.data!!
-        scope.launch {
-            try {
-                var displayName = "demo.wav"
-                reactContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { displayName = it }
-                    }
-                }
-                val dest = File(reactContext.cacheDir, "live-demo-${UUID.randomUUID()}.wav")
-                var totalCopied = 0L
-                val inputStream = reactContext.contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("Could not open the selected audio file")
-                inputStream.use { input ->
-                    FileOutputStream(dest).use { output ->
-                        val buf = ByteArray(16384)
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            totalCopied += read
-                            check(totalCopied <= MAX_DEMO_WAV_BYTES) {
-                                "Selected audio file is too large (max ~50 MB)"
-                            }
-                            output.write(buf, 0, read)
-                        }
-                    }
-                }
-                check(totalCopied > 44L) { "Selected audio file is empty or invalid" }
-                withContext(Dispatchers.Main) {
-                    promise.resolve(Arguments.createMap().apply {
-                        putString("audioPath", dest.absolutePath)
-                        putString("fileName", displayName)
-                    })
-                }
-            } catch (t: Throwable) {
-                withContext(Dispatchers.Main) {
-                    promise.reject("DEMO_WAV_ERROR", t.message ?: "Could not import demo WAV file", t)
-                }
-            }
-        }
-    }
-
-    @ReactMethod
-    fun pickDemoWavFile(promise: Promise) {
-        val activity = reactContext.currentActivity
-        if (activity == null) {
-            promise.reject("NO_ACTIVITY", "Cannot open file picker without an active Activity")
-            return
-        }
-        if (pendingDemoWavPromise != null) {
-            promise.reject("BUSY", "File picker is already open")
-            return
-        }
-        try {
-            pendingDemoWavPromise = promise
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "audio/*"
-                putExtra(
-                    Intent.EXTRA_MIME_TYPES,
-                    arrayOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"),
-                )
-            }
-            activity.startActivityForResult(intent, DEMO_WAV_PICK_REQUEST_CODE)
-        } catch (t: Throwable) {
-            pendingDemoWavPromise = null
-            promise.reject("PICKER_ERROR", t.message ?: "Could not open file picker", t)
         }
     }
 
@@ -825,7 +743,7 @@ class PdfExportModule(
                 check(mono.size >= MIN_AUDIO_SAMPLES) { "Recording is too short to transcribe" }
                 return mono
             }
-            // Linear resampling to 16 kHz allows imported 44.1/48 kHz demo WAVs to work cleanly.
+            // Linear resampling to 16 kHz allows 44.1/48 kHz WAV inputs to work cleanly.
             val outLen = ((mono.size.toLong() * SAMPLE_RATE.toLong()) / sampleRate.toLong()).toInt()
             check(outLen >= MIN_AUDIO_SAMPLES) { "Recording is too short to transcribe" }
             val step = sampleRate.toDouble() / SAMPLE_RATE.toDouble()
@@ -1532,49 +1450,6 @@ class PdfExportModule(
     }
 
     @ReactMethod
-    fun listBundledDemoWavs(promise: Promise) {
-        scope.launch {
-            try {
-                val files = reactContext.assets.list("demo")
-                    ?.filter { it.endsWith(".wav", ignoreCase = true) }
-                    ?.sorted()
-                    ?: emptyList()
-                val arr = Arguments.createArray()
-                for (name in files) arr.pushString(name)
-                withContext(Dispatchers.Main) { promise.resolve(arr) }
-            } catch (t: Throwable) {
-                withContext(Dispatchers.Main) {
-                    promise.reject("DEMO_LIST_ERROR", t.message ?: "Could not list demo audio", t)
-                }
-            }
-        }
-    }
-
-    @ReactMethod
-    fun loadBundledDemoWav(assetName: String, promise: Promise) {
-        scope.launch {
-            try {
-                val safeName = File(assetName).name
-                require(safeName.endsWith(".wav", ignoreCase = true)) { "Unsupported demo file" }
-                val dest = File(reactContext.cacheDir, "live-bundled-${UUID.randomUUID()}.wav")
-                reactContext.assets.open("demo/$safeName").use { input ->
-                    FileOutputStream(dest).use { output -> input.copyTo(output) }
-                }
-                withContext(Dispatchers.Main) {
-                    promise.resolve(Arguments.createMap().apply {
-                        putString("audioPath", dest.absolutePath)
-                        putString("fileName", safeName)
-                    })
-                }
-            } catch (t: Throwable) {
-                withContext(Dispatchers.Main) {
-                    promise.reject("DEMO_LOAD_ERROR", t.message ?: "Could not load bundled demo WAV", t)
-                }
-            }
-        }
-    }
-
-    @ReactMethod
     fun listBundledLicenses(promise: Promise) {
         scope.launch {
             try {
@@ -1675,8 +1550,6 @@ class PdfExportModule(
         const val MIN_AUDIO_SAMPLES = MedAsrAudioPreprocessor.MIN_AUDIO_SAMPLES
         const val MIN_FREE_DISK_BYTES = 5L * 1024L * 1024L
         const val MAX_WAV_DATA_BYTES = 16000L * 2L * 1800L
-        const val MAX_DEMO_WAV_BYTES = 50L * 1024L * 1024L
-        const val DEMO_WAV_PICK_REQUEST_CODE = 4207
         const val DEVICE_CREDENTIAL_REQUEST_CODE = 4208
         const val STALE_RECORDING_MAX_AGE_MS = 24L * 60L * 60L * 1000L
         const val FFT_SIZE = 512

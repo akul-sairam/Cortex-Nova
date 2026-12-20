@@ -17,11 +17,6 @@ import {
   verifyLocalLedger,
 } from '../src/localLedger';
 import { extractOfflineNoteData } from '../src/offlineExtraction';
-import {
-  createDemoChain,
-  tamperDemoChainDose,
-  verifyDemoChain,
-} from '../src/utils/demoTamperLedger';
 import { buildFhirR4Bundle } from '../src/utils/fhirExport';
 import { buildPdfJsonFromNote } from '../src/utils/pdfPayload';
 import {
@@ -140,16 +135,6 @@ test('standalone extractNote seals on-device, amends #v2, detects tampering, and
 
   await clearLocalLedger();
   expect((await verifyLocalLedger()).block_count).toBe(0);
-});
-
-test('demo tamper ledger detects dose mutation without touching AsyncStorage', () => {
-  const intact = createDemoChain();
-  expect(verifyDemoChain(intact).valid).toBe(true);
-  const tampered = tamperDemoChainDose(intact);
-  const check = verifyDemoChain(tampered);
-  expect(check.valid).toBe(false);
-  expect(check.invalid_blocks).toEqual([2]);
-  expect(mockStore['local-ledger-blocks-v1']).toBeUndefined();
 });
 
 test('localLedger uses v2 canonical hash format matching spec vector', async () => {

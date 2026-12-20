@@ -181,7 +181,7 @@ export default function NoteScreen({ navigation, route }: Props) {
       })
       .catch(e => {
         startedExtractionRef.current = false;
-        setError(e?.message ?? 'Could not reach the backend.');
+        setError(e?.message ?? 'Could not extract the handover note on-device.');
       });
   }, [audioPath, audioSha256, draftId, savedNote, transcript, verificationValid]);
 

@@ -27,9 +27,6 @@ type Props = {
   onPendingUpdated: () => void;
 };
 
-const SAMPLE_CLINICAL_NOTE =
-  'At 10:48 AM, administered morphine 4 mg IV for severe chest pain. Started continuous cardiac monitoring and obtained 12-lead ECG. Patient denies shortness of breath.';
-
 const formatTime = (total: number) => {
   const m = Math.floor(total / 60).toString().padStart(2, '0');
   const s = (total % 60).toString().padStart(2, '0');
@@ -349,47 +346,6 @@ export default function RecordScreen({
     }
   };
 
-  const handleLoadBundledDemo = async (assetName: string, label: string) => {
-    if (recording || busy) {
-      return;
-    }
-    try {
-      const loader = PdfExport.loadBundledDemoWav(assetName);
-      if (!loader) {
-        Alert.alert('Unavailable', 'Bundled demo audio is available on Android.');
-        return;
-      }
-      const loaded = await loader;
-      setLiveStatus(`Loaded demo sample: ${label}`);
-      onAudioRecorded(loaded.audioPath);
-    } catch (e: unknown) {
-      Alert.alert('Demo sample error', e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const handleImportDemoWav = async () => {
-    if (recording || busy) {
-      return;
-    }
-    try {
-      const picker = PdfExport.pickDemoWavFile();
-      if (!picker) {
-        Alert.alert('Unavailable', 'WAV demo import is available on Android.');
-        return;
-      }
-      const picked = await picker;
-      setLiveStatus(`Imported demo audio: ${picked.fileName}`);
-      onAudioRecorded(picked.audioPath);
-    } catch (e: unknown) {
-      const code = (e as { code?: string } | null)?.code;
-      const msg = e instanceof Error ? e.message : String(e);
-      if (code === 'CANCELLED' || /cancel|no demo wav/i.test(msg)) {
-        return;
-      }
-      Alert.alert('Could not import WAV', msg);
-    }
-  };
-
   const handleExtractText = () => {
     const cleaned = typedText.trim();
     if (!cleaned) {
@@ -505,41 +461,6 @@ export default function RecordScreen({
               {liveStatus}
             </Text>
           ) : null}
-          {!recording && Platform.OS === 'android' ? (
-            <View style={styles.demoImportCol}>
-              <Text style={styles.demoLabel}>LIVE DEMO AUDIO (WORKS WITH MIC LOCKED)</Text>
-              <View style={styles.demoBtnRow}>
-                <View style={styles.recordingActionBtn}>
-                  <Button
-                    title="DEMO: SIREN + CALPOL"
-                    compact
-                    variant="secondary"
-                    onPress={() =>
-                      handleLoadBundledDemo('demo_noisy_siren_calpol.wav', 'Siren + Calpol 650')
-                    }
-                    disabled={busy}
-                  />
-                </View>
-                <View style={styles.recordingActionBtn}>
-                  <Button
-                    title="DEMO: ALLERGY"
-                    compact
-                    variant="secondary"
-                    onPress={() =>
-                      handleLoadBundledDemo('demo_allergy_conflict_augmentin.wav', 'Penicillin + Augmentin')
-                    }
-                    disabled={busy}
-                  />
-                </View>
-              </View>
-              <Button
-                title="IMPORT DEMO WAV"
-                variant="outline"
-                onPress={handleImportDemoWav}
-                disabled={busy}
-              />
-            </View>
-          ) : null}
         </Card>
 
         <Card>
@@ -548,13 +469,6 @@ export default function RecordScreen({
               <Text style={styles.sectionTitle}>TYPED NOTES</Text>
               <Text style={styles.sectionHint}>For text dictation or a quick correction</Text>
             </View>
-            <TouchableOpacity
-              style={styles.sampleButton}
-              onPress={() => setTypedText(SAMPLE_CLINICAL_NOTE)}
-              accessibilityRole="button"
-              accessibilityLabel="Load sample note">
-              <Text style={styles.sampleText}>SAMPLE</Text>
-            </TouchableOpacity>
           </View>
           <TextInput
             style={styles.input}
@@ -631,23 +545,9 @@ const styles = StyleSheet.create({
   recordingActions: { flexDirection: 'row', gap: spacing.sm },
   recordingActionBtn: { flex: 1 },
   liveStatus: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.sm, lineHeight: 19 },
-  demoImportCol: { marginTop: spacing.md, gap: spacing.xs },
-  demoLabel: { fontSize: 11, fontWeight: '800', color: colors.textMuted, letterSpacing: 0.5 },
-  demoBtnRow: { flexDirection: 'row', gap: spacing.xs },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.md },
   sectionTitle: { color: colors.text, fontSize: font.title, fontWeight: '900' },
   sectionHint: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.xs },
-  sampleButton: {
-    minHeight: 44,
-    minWidth: 88,
-    borderRadius: radius.sm,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.sm,
-  },
-  sampleText: { color: colors.primary, fontSize: font.small, fontWeight: '900', letterSpacing: 0.3 },
   input: {
     minHeight: 132,
     borderWidth: 1.5,

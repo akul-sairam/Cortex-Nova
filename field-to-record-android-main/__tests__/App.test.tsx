@@ -113,6 +113,8 @@ test('renders standalone Cortex Nova 3-tab layout cleanly', async () => {
   expect(serialized).toContain('TAP TO RECORD');
   expect(serialized).toContain('TYPED NOTES');
   expect(serialized).toContain('EXTRACT JSON');
+  expect(serialized).not.toContain('DEMO');
+  expect(serialized).not.toContain('SAMPLE');
   await ReactTestRenderer.act(async () => {
     tree?.unmount();
   });

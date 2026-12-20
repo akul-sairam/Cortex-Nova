@@ -155,7 +155,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
     }
     Alert.alert(
       'MedASR model terms',
-      'By continuing, you agree to comply with Google’s HAI-DEF Terms and Prohibited Use Policy. Do not use this demo for clinical decisions or unlicensed medical practice, in a way that could make Google a medical-device manufacturer, or in violation of applicable law. Obtain any required health regulatory authorization. Verify every transcript; the model can make serious errors. The full terms and policy are included with the app.',
+      'By continuing, you agree to comply with Google’s HAI-DEF Terms and Prohibited Use Policy. Do not use this app for clinical decisions or unlicensed medical practice, in a way that could make Google a medical-device manufacturer, or in violation of applicable law. Obtain any required health regulatory authorization. Verify every transcript; the model can make serious errors. The full terms and policy are included with the app.',
       [
         {
           text: 'Cancel',
@@ -357,7 +357,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
               No speech was detected in this recording. Check microphone access or enter the dictation below.
             </Text>
             <Text style={styles.note}>
-              On an emulator, enable its microphone and select the host audio input.
+              Check that your device microphone is enabled and not muted, then try again.
             </Text>
           </Card>
         ) : null}
