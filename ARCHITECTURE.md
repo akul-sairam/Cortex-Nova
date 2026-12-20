@@ -8,9 +8,8 @@
 
 ```mermaid
 flowchart TD
-  subgraph Capture["Audio Capture & Demo Input (16 kHz Mono PCM)"]
+  subgraph Capture["Audio Capture (16 kHz Mono PCM)"]
     MIC["Live Microphone (AudioRecord)"]
-    DEMO["Bundled Demo WAV / IMPORT DEMO WAV"]
   end
 
   subgraph DSP["Pure-Kotlin Audio Conditioning (0 MB Extra ML)"]
@@ -42,7 +41,6 @@ flowchart TD
   end
 
   MIC --> HPF
-  DEMO --> HPF
   HPF --> DEN
   DEN --> PRX
   PRX --> ORT
@@ -93,7 +91,6 @@ flowchart LR
 - **Release Zero-Network Guarantee:** Verified via `aapt dump permissions` — the release APK requests only `RECORD_AUDIO` (plus AndroidX's non-exported dynamic receiver permission).
 - **At-Rest Local Encryption:** `src/utils/secureStorage.ts` encrypts `notes-index-v3`, `note-payload-v3:*`, and `local-ledger-blocks-v1` through `SecureKeystoreCrypto.kt` before writing to `AsyncStorage`.
 - **Append-Only Amendments:** Sign-off, safety-interlock acknowledgements, and clinician-added prior history/home meds create immutable `#v2`, `#v3`, ... blocks chained to the prior SHA-256 hash.
-- **Sandboxed Tamper Demo:** `PROFILE → DEMO TOOLS · TAMPER TEST` runs on an isolated in-memory 3-block chain so judges can watch `INTACT → TAMPER DETECTED` live without touching real clinical records.
 
 ---
 
@@ -139,6 +136,6 @@ flowchart LR
 | `field-to-record-android-main/` | React Native `0.88.2` UI + Kotlin native bridge (`MedAsrDecoder`, `MedAsrDenoiser`, `SecureKeystoreCrypto`, `PdfExportModule`) | **Yes (primary)** |
 | `json_to_pdf/pdfexport/` | Native Kotlin Android `:pdfexport` library (`JsonToPdfMapper`, `NativePdfRenderer`, `QrCodeEncoder`, `PdfExportManager`, `PdfFileWriter`) | **Yes (linked Gradle module)** |
 | `field-to-record-android-main/src/data/med_lexicon.json` | Single shared India + US/UK brand/combo/safety catalog (byte-identical to `shared/med_lexicon.json`) | **Yes (bundled)** |
-| `edge_server/` | Optional Python FastAPI gateway, SQLite WAL ledger, `demo_noisy_pipeline.py` benchmark CLI | Reference / future sync only |
+| `edge_server/` | Optional Python FastAPI gateway and SQLite WAL ledger | Reference / future sync only |
 | `speech-to-text-engine-main/` | Optional Python `faster-whisper` + Silero VAD v5 + `isolation.py` evaluation engine | Reference / benchmark only |
 | `Field-to-Record-main/` | Optional Python clinical NLP engine + schema & `pytest` regression suite | Reference / parity suite only |

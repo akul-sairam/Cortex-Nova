@@ -1,7 +1,7 @@
 # Implementation Plan: Cortex Nova — Completed Build & Follow-Up Roadmap
 
 **Updated:** 2026-12-20  
-**Release APK:** `field-to-record-android-main/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk` (**158.23 MB**, zero network permissions)  
+**Release APK:** `field-to-record-android-main/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk` (**156.46 MB**, zero network permissions, demo assets removed)  
 **Docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [BENCHMARKS.md](BENCHMARKS.md) · [docs/PITCH_AND_FAQ.md](docs/PITCH_AND_FAQ.md)
 
 ---
@@ -17,7 +17,7 @@
 - Added `SecureKeystoreCrypto.kt` (`AES/GCM/NoPadding` 256-bit hardware-bound Android Keystore key with StrongBox preference + TEE fallback, random 12B IV, 128-bit tag) and `src/utils/secureStorage.ts` wrapping `storage.ts` & `localLedger.ts`.
 - Fixed `localLedger.ts` `'v2'` canonical JSON array hash format & eliminated legacy fake `'verified'` status paths.
 - Added optional non-blocking Device Lock (`KeyguardManager` PIN/pattern/biometric) for **History & Audit** (never blocking instant **Record** access).
-- Added Security Posture Summary Card + isolated in-memory **Demo Tools · Tamper Test** in `ProfileScreen.tsx`.
+- Added Security Posture Summary Card in `ProfileScreen.tsx` (in-app Demo Tools tamper test removed in commit `7121be4`).
 - Added active Genesis-to-Tip SHA-256 verification before PDF generation in `PdfScreen.tsx`.
 
 ### Clinical Precision, Brand-to-Generic & Prior History
@@ -26,10 +26,10 @@
 - Added **relative time resolution** (`"5 mins ago (~HH:MM)"`), **vital severities (`CRIT`/`HIGH`/`LOW`/`NORMAL`)**, and **expanded home-medication / prior-condition extraction** (`"known diabetic on metformin 500 mg daily"`).
 - Rendered red Allergy–Drug Conflict Banner, structured allergies, full `SAMPLE`/`MIST`, **Safety Interlock Modal** on `APPROVE & SIGN OFF`, and **Quick-Add Prior Conditions & Home Meds** 2-tap chips on `NoteScreen.tsx`.
 
-### Pure-Kotlin DSP Noise Filtering & Live Demo Superpower
+### Pure-Kotlin DSP Noise Filtering
 - Implemented `MedAsrDenoiser.kt` (0 MB extra ML models): exact-COLA 512-pt sqrt-Hann FFT spectral gate (`minGain = 0.22`) + narrow-band siren/tonality gate + SNR telemetry + collapsible Filtered Noise/Siren Log in `TranscriptScreen.tsx`.
-- Generated & bundled 2 real spoken noisy emergency demo WAVs in `assets/demo/` (`demo_noisy_siren_calpol.wav`, `demo_allergy_conflict_augmentin.wav`) with 1-tap buttons on `RecordScreen.tsx`.
-- Fixed `speech-to-text-engine-main/src/stt_engine/asr.py` prompt/hotword overflow (`RTF = 0.054–0.058`, full-sentence recovery verified via `demo_noisy_pipeline.py`).
+- Removed bundled demo WAVs and 1-tap demo import buttons from `field-to-record-android-main/` (commit `7121be4`).
+- Fixed `speech-to-text-engine-main/src/stt_engine/asr.py` prompt/hotword overflow (`RTF = 0.054–0.058`).
 
 ### Hospital-Grade PDF, Air-Gapped QR & UI Polish
 - Rebranded app & PDFs to **`Cortex Nova`** with night-ambulance matte palette (`#0D1117` / `#161B22` / `#1F2630` / `#2D3643`, `#2563EB` primary, `#DC2626` critical/MIC, `#D97706` warning, `#16A34A` verified, `tabular-nums`, `>= 52dp` buttons, `72dp` bottom dock).

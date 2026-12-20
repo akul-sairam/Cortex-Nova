@@ -9,18 +9,16 @@ All numbers below were measured directly in this workspace on **2026-12-20** (ze
 | Artifact / Entry | Size | Notes |
 | :--- | :--- | :--- |
 | Prior debug APK (`arm64-v8a`) | **162.62 MB** | Pre-R8 debug build (baseline) |
-| **Final release APK (`app-arm64-v8a-release.apk`)** | **158.23 MB** (`165,921,042 B`) | R8-minified + resource-shrunk, **incl. 1.77 MB demo WAVs** |
+| **Final release APK (`app-arm64-v8a-release.apk`)** | **156.46 MB** (`164,059,556 B`) | R8-minified + resource-shrunk, **demo assets removed** |
 | `assets/medasr/medasr_int8.onnx` | **101.60 MB** | Uncompressed (`noCompress += ["onnx"]`) for fast streaming copy |
 | `lib/arm64-v8a/libonnxruntime.so` | **34.63 MB** | Standard ONNX Runtime Android `1.32.0` |
 | `lib/arm64-v8a/libreactnative.so` | **6.72 MB** | React Native `0.88.2` |
-| `classes.dex` | **3.09 MB raw / 1.45 MB zip** | R8-minified Kotlin/Java bytecode |
+| `classes.dex` | **3.08 MB raw / 1.44 MB zip** | R8-minified Kotlin/Java bytecode |
 | `lib/arm64-v8a/libhermesvm.so` | **2.58 MB** | Hermes VM runtime |
 | `assets/index.android.bundle` | **1.65 MB** | Embedded JS bundle (zero Metro required) |
-| `assets/demo/demo_noisy_siren_calpol.wav` | **1.08 MB** (`1,101.6 KB`) | 35.25 s, 16 kHz mono noisy emergency demo |
-| `assets/demo/demo_allergy_conflict_augmentin.wav` | **0.69 MB** (`706.8 KB`) | 22.62 s, 16 kHz mono allergy/combo demo |
 | Added DSP / Crypto / QR ML models | **0.00 MB** | Pure Kotlin (`MedAsrDenoiser`, `SecureKeystoreCrypto`, `QrCodeEncoder`) |
 
-- **Release APK SHA-256:** `94221C232F31C094867E4CBD8B69165707B1AD07AF67562FEFF3C2FFEB2882BD`
+- **Release APK SHA-256:** `6AB4EAE08DAF13AD4F84432FC51FE42A071EA7CDD81EF79CDD4F3D2EC97BD773`
 - **Signing note:** Built with `-PallowDebugSign` for local sideload testing; supply `keystore.properties` or `KEYSTORE_*` env vars for store/production signing.
 - **Merged Release Permissions (`aapt dump permissions`):**
   - `android.permission.RECORD_AUDIO`
@@ -31,7 +29,7 @@ All numbers below were measured directly in this workspace on **2026-12-20** (ze
 
 ## 2. Speech Recognition, Noise Isolation & VAD Latency (Reference CPU Benchmarks)
 
-Measured on this Windows host using `evaluate_edge_tradeoff.py`, `demo_noisy_pipeline.py`, and direct `OfflineASR.transcribe()` (post-`asr.py` prompt/timestamp fix):
+Measured historically on this Windows host using `evaluate_edge_tradeoff.py`, the prior `demo_noisy_pipeline.py` script (since removed), and direct `OfflineASR.transcribe()` (post-`asr.py` prompt/timestamp fix):
 
 | Benchmark | Result | Details |
 | :--- | :--- | :--- |
@@ -42,7 +40,7 @@ Measured on this Windows host using `evaluate_edge_tradeoff.py`, `demo_noisy_pip
 | `demo_allergy_conflict_augmentin.wav` full clip (22.61 s) | **1,225 ms (`RTF = 0.054`)** | ~18.5× faster than real-time; post-isolation SNR **26.29 → 34.58 dB (+8.3 dB)** |
 | Short 3.0 s synthetic clip (`evaluate_edge_tradeoff.py`) | **951.5 ms (`RTF = 0.317`)** | Peak Python traced RAM: **8.9 MB** |
 
-### Real Demo-WAV Extraction Results (`demo_noisy_pipeline.py`)
+### Historical Demo-WAV Extraction Results (prior `demo_noisy_pipeline.py`, since removed)
 
 - **`demo_noisy_siren_calpol.wav`:**
   - Dropped narrow-band siren window (`22.35s – 22.94s`, `siren_tone_gate`), kept `29.52s` of `35.25s`.
@@ -87,4 +85,4 @@ Measured on this Windows host using `evaluate_edge_tradeoff.py`, `demo_noisy_pip
 Attach a physical `arm64-v8a` Android phone to capture:
 1. On-device **MedASR INT8** RTF & cold-start load time (`10s`, `30s`, `60s` clips).
 2. On-device **`NativePdfRenderer`** latency (ms) and exported PDF file size (KB) for 1-page and multi-page handovers.
-3. Live `adb logcat` smoke test confirming zero crashes across **Record → Demo WAV → DSP Filter → Allergy Interlock → PDF → QR Scan → Tamper Demo**.
+3. Live `adb logcat` smoke test confirming zero crashes across **Record → DSP Filter → Allergy Interlock → PDF → QR Scan → Local Ledger Check**.
