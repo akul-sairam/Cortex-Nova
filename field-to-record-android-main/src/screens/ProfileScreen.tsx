@@ -11,22 +11,26 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { checkBackend, extractNote, getBaseUrl, setBaseUrl, verifyAuditLedger, verifyLocalChain } from '../api';
-import { PdfExport, type LocalStorageStats } from '../native/PdfExport';
+import { extractNote, verifyLocalChain } from '../api';
+import { PdfExport, type LocalStorageStats, type SecurityPosture } from '../native/PdfExport';
 import {
   clearAllLocalRecords,
   exportLocalBackupJson,
-  loadApiKey,
   loadHistory,
+  loadHistoryLockEnabled,
   loadProfile,
-  loadStandaloneMode,
-  replaceLocalDraftWithSynced,
-  saveApiKey,
+  replaceLocalDraft,
+  saveHistoryLockEnabled,
   saveMedAsrTermsAccepted,
   saveProfile,
-  saveStandaloneMode,
 } from '../storage';
-import type { HealthStatus, LedgerVerifyResult } from '../types';
+import {
+  createDemoChain,
+  tamperDemoChainDose,
+  verifyDemoChain,
+  type DemoBlock,
+} from '../utils/demoTamperLedger';
+import type { LedgerVerifyResult } from '../types';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import StatusBadge from '../components/StatusBadge';
@@ -34,62 +38,71 @@ import { colors, font, radius, spacing } from '../theme';
 
 type Props = {
   pendingCount: number;
-  initialHealth?: HealthStatus | null;
   onStatusRefresh: () => Promise<void>;
 };
 
-const VALID_URL_RE = /^https?:\/\/[^/\s]+(:\d+)?(\/.*)?$/i;
-
 export default function ProfileScreen({
   pendingCount,
-  initialHealth = null,
   onStatusRefresh,
 }: Props) {
   const [clinicianName, setClinicianName] = useState('Field Paramedic');
   const [unitCallSign, setUnitCallSign] = useState('Medic 1');
-  const [backendUrl, setBackendUrl] = useState('');
-  const [apiKey, setApiKey] = useState('');
-  const [backendHealth, setBackendHealth] = useState<HealthStatus | null>(initialHealth);
-  const [connectionError, setConnectionError] = useState<string | null>(null);
-  const [testingConnection, setTestingConnection] = useState(false);
   const [verifying, setVerifying] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [standaloneMode, setStandaloneMode] = useState(true);
-  const [ledgerCheck, setLedgerCheck] = useState<LedgerVerifyResult | null>(null);
+  const [sealingDrafts, setSealingDrafts] = useState(false);
   const [localLedgerCheck, setLocalLedgerCheck] = useState<LedgerVerifyResult | null>(null);
   const [storageStats, setStorageStats] = useState<LocalStorageStats | null>(null);
+  const [securityPosture, setSecurityPosture] = useState<SecurityPosture | null>(null);
+  const [historyLock, setHistoryLock] = useState(false);
   const [licenseModalVisible, setLicenseModalVisible] = useState(false);
   const [licenseFiles, setLicenseFiles] = useState<string[]>([]);
   const [activeLicenseTitle, setActiveLicenseTitle] = useState('');
   const [activeLicenseText, setActiveLicenseText] = useState('');
-
-  useEffect(() => {
-    if (initialHealth && !backendHealth && !connectionError) {
-      setBackendHealth(initialHealth);
-    }
-  }, [backendHealth, connectionError, initialHealth]);
+  const [showDemoTools, setShowDemoTools] = useState(false);
+  const [demoBlocks, setDemoBlocks] = useState<DemoBlock[]>(() => createDemoChain());
+  const [demoCheck, setDemoCheck] = useState<LedgerVerifyResult>(() => verifyDemoChain(createDemoChain()));
 
   const loadSettings = useCallback(async () => {
-    const [profile, savedUrl, savedKey, stats, standalone] = await Promise.all([
+    const [profile, stats, posture, lockOn] = await Promise.all([
       loadProfile(),
-      getBaseUrl(),
-      loadApiKey(),
       PdfExport.getLocalStorageStats().catch(() => null),
-      loadStandaloneMode(),
+      PdfExport.getSecurityPosture().catch(() => null),
+      loadHistoryLockEnabled(),
     ]);
     setClinicianName(profile.clinicianName);
     setUnitCallSign(profile.unitCallSign);
-    setBackendUrl(savedUrl);
-    setApiKey(savedKey);
     setStorageStats(stats);
-    setStandaloneMode(standalone);
+    setSecurityPosture(posture);
+    setHistoryLock(lockOn);
   }, []);
 
-  const handleToggleStandalone = async () => {
-    const next = !standaloneMode;
-    setStandaloneMode(next);
-    await saveStandaloneMode(next);
-    await onStatusRefresh();
+  const handleToggleHistoryLock = async () => {
+    const next = !historyLock;
+    if (next) {
+      const ok = await PdfExport.confirmDeviceCredential(
+        'Enable History Lock',
+        'Verify your device PIN, pattern, or biometric to protect saved patient records.',
+      ).catch(() => false);
+      if (!ok) {
+        return;
+      }
+    }
+    setHistoryLock(next);
+    await saveHistoryLockEnabled(next);
+  };
+
+  useEffect(() => {
+    loadSettings().catch(e => Alert.alert('Could not load settings', String(e)));
+  }, [loadSettings]);
+
+  const handleSaveProfile = async () => {
+    try {
+      const saved = await saveProfile({ clinicianName, unitCallSign });
+      setClinicianName(saved.clinicianName);
+      setUnitCallSign(saved.unitCallSign);
+      Alert.alert('Saved', `Updated ${saved.clinicianName} (${saved.unitCallSign}).`);
+    } catch (e) {
+      Alert.alert('Could not save profile', String(e));
+    }
   };
 
   const handleVerifyLocalLedger = async () => {
@@ -103,11 +116,57 @@ export default function ProfileScreen({
     }
   };
 
+  const handleSealPendingDrafts = async () => {
+    setSealingDrafts(true);
+    try {
+      const list = await loadHistory();
+      const drafts = list.filter(i => i.status === 'pending' && i.transcript);
+      if (drafts.length === 0) {
+        Alert.alert('All caught up', 'No unsealed drafts waiting.');
+        return;
+      }
+      let sealed = 0;
+      let failed = 0;
+      for (const draft of drafts) {
+        try {
+          const extracted = await extractNote(draft.transcript!, draft.id);
+          await replaceLocalDraft(draft.id, {
+            id: extracted.encounterId || draft.id,
+            title: extracted.title || draft.title,
+            time: extracted.timestamp || new Date().toISOString(),
+            status: 'local',
+            transcript: draft.transcript,
+            audioPath: draft.audioPath,
+            audioSha256: draft.audioSha256,
+            hasNote: true,
+            note: {
+              ...extracted,
+              audioPath: extracted.audioPath ?? draft.audioPath,
+              audioSha256: extracted.audioSha256 ?? draft.audioSha256,
+            },
+          });
+          sealed++;
+        } catch {
+          failed++;
+        }
+      }
+      await onStatusRefresh();
+      Alert.alert(
+        sealed > 0 ? 'On-device seal complete' : 'Seal incomplete',
+        `Sealed on-device: ${sealed}\nErrors: ${failed}`,
+      );
+    } catch (e: unknown) {
+      Alert.alert('Seal failed', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSealingDrafts(false);
+    }
+  };
+
   const handleOpenLicenses = async () => {
     try {
       const files = await PdfExport.listBundledLicenses();
       if (files.length === 0) {
-        Alert.alert('Licenses', 'No bundled license files found on this platform.');
+        Alert.alert('Licenses', 'No bundled license files found.');
         return;
       }
       setLicenseFiles(files);
@@ -131,121 +190,9 @@ export default function ProfileScreen({
   const handleExportBackup = async () => {
     try {
       const json = await exportLocalBackupJson();
-      await PdfExport.shareTextContent(json, 'FieldToRecord_Backup.json', 'application/json');
+      await PdfExport.shareTextContent(json, 'CortexNova_Backup.json', 'application/json');
     } catch (e) {
       Alert.alert('Backup export failed', String(e));
-    }
-  };
-
-  useEffect(() => {
-    loadSettings().catch(e => Alert.alert('Could not load settings', String(e)));
-  }, [loadSettings]);
-
-  const handleSaveProfile = async () => {
-    try {
-      const saved = await saveProfile({ clinicianName, unitCallSign });
-      await saveApiKey(apiKey);
-      setClinicianName(saved.clinicianName);
-      setUnitCallSign(saved.unitCallSign);
-      Alert.alert('Saved', `Updated ${saved.clinicianName} (${saved.unitCallSign}).`);
-    } catch (e) {
-      Alert.alert('Could not save profile', String(e));
-    }
-  };
-
-  const handleTestConnection = async () => {
-    const trimmedUrl = backendUrl.trim().replace(/\/+$/, '');
-    if (!trimmedUrl || !VALID_URL_RE.test(trimmedUrl)) {
-      setBackendHealth(null);
-      setConnectionError('Enter a valid address including http:// or https:// and host/port.');
-      return;
-    }
-    setTestingConnection(true);
-    setConnectionError(null);
-    setBackendHealth(null);
-    try {
-      const health = await checkBackend(trimmedUrl);
-      if (!health) {
-        setConnectionError('No response from this address. Check the server and network.');
-        return;
-      }
-      const savedUrl = await setBaseUrl(trimmedUrl);
-      setBackendUrl(savedUrl);
-      setBackendHealth(health);
-      await onStatusRefresh();
-    } catch (e) {
-      setConnectionError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setTestingConnection(false);
-    }
-  };
-
-  const handlePresetUrl = (url: string) => {
-    setBackendUrl(url);
-    setBackendHealth(null);
-    setConnectionError(null);
-  };
-
-  const handleVerifyLedger = async () => {
-    setVerifying(true);
-    try {
-      const result = await verifyAuditLedger();
-      setLedgerCheck(result);
-    } catch (e: unknown) {
-      Alert.alert(
-        'Ledger unavailable',
-        e instanceof Error ? e.message : 'Cannot verify ledger while offline.',
-      );
-    } finally {
-      setVerifying(false);
-    }
-  };
-
-  const handleSyncPending = async () => {
-    setSyncing(true);
-    try {
-      const list = await loadHistory();
-      const drafts = list.filter(i => i.status === 'pending' && i.transcript);
-      if (drafts.length === 0) {
-        Alert.alert('All caught up', 'No offline drafts waiting for sync.');
-        return;
-      }
-      let synced = 0;
-      let offline = 0;
-      let failed = 0;
-      for (const draft of drafts) {
-        try {
-          const extracted = await extractNote(draft.transcript!, draft.id, { forceServer: true });
-          if (
-            !extracted.auditHash ||
-            extracted.auditHash === 'UNSEALED-OFFLINE' ||
-            extracted.sealScope === 'local'
-          ) {
-            offline++;
-            continue;
-          }
-          await replaceLocalDraftWithSynced(draft.id, {
-            id: extracted.encounterId || draft.id,
-            title: extracted.title || draft.title,
-            time: extracted.timestamp || new Date().toISOString(),
-            status: 'verified',
-            transcript: draft.transcript,
-            note: extracted,
-          });
-          synced++;
-        } catch {
-          failed++;
-        }
-      }
-      await onStatusRefresh();
-      Alert.alert(
-        synced > 0 ? 'Sync summary' : 'Sync incomplete',
-        `Sealed: ${synced}\nStill offline: ${offline}\nErrors: ${failed}`,
-      );
-    } catch (e: unknown) {
-      Alert.alert('Sync failed', e instanceof Error ? e.message : 'Edge backend unreachable.');
-    } finally {
-      setSyncing(false);
     }
   };
 
@@ -257,7 +204,7 @@ export default function ProfileScreen({
   const handleClearLocal = () => {
     Alert.alert(
       'Delete all local records?',
-      'This deletes all cached history and unsynced offline drafts from this device. Sealed records on the edge server are unaffected.',
+      'This permanently deletes all saved notes, drafts, and the on-device audit chain from this phone.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -265,38 +212,63 @@ export default function ProfileScreen({
           style: 'destructive',
           onPress: async () => {
             await clearAllLocalRecords();
+            setLocalLedgerCheck(null);
             await onStatusRefresh();
-            Alert.alert('Cleared', 'All local records removed from this device.');
+            Alert.alert('Cleared', 'All local records removed from this phone.');
           },
         },
       ],
     );
   };
 
-  const connectionTone = backendHealth
-    ? backendHealth.nlp_ready && (backendHealth.stt_ready || Platform.OS === 'android')
-      ? 'success'
-      : 'warning'
-    : connectionError
-    ? 'danger'
-    : 'warning';
-  const connectionLabel = backendHealth
-    ? backendHealth.stt_ready && backendHealth.nlp_ready
-      ? 'CONNECTED · READY'
-      : backendHealth.nlp_ready
-      ? 'CONNECTED · LOCAL STT'
-      : 'CONNECTED · CHECK MODELS'
-    : connectionError
-    ? 'UNREACHABLE'
-    : 'NOT TESTED';
+  const handleSimulateTamper = () => {
+    const tampered = tamperDemoChainDose(demoBlocks);
+    setDemoBlocks(tampered);
+    setDemoCheck(verifyDemoChain(tampered));
+  };
+
+  const handleResetDemo = () => {
+    const fresh = createDemoChain();
+    setDemoBlocks(fresh);
+    setDemoCheck(verifyDemoChain(fresh));
+  };
 
   return (
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.kicker}>FIELD SETTINGS</Text>
-        <Text style={styles.title}>Profile & connectivity</Text>
+        <Text style={styles.kicker}>CORTEX NOVA · STANDALONE</Text>
+        <Text style={styles.title}>Profile & audit</Text>
+
+        <Card style={styles.privacyCard}>
+          <StatusBadge label="SECURITY ARCHITECTURE · ACTIVE" tone="success" />
+          <Text style={styles.secLine}>
+            At-Rest Encryption · {securityPosture?.encryptionAlgorithm || 'AES-256-GCM'} ({securityPosture?.keyBacking || 'Android Keystore'})
+          </Text>
+          <Text style={styles.secLine}>
+            Tamper Audit · {securityPosture?.auditAlgorithm || 'SHA-256 Hash Chain v2'}
+          </Text>
+          <Text style={styles.secLine}>
+            Network Permission · {securityPosture?.internetPermissionDeclared ? 'Debug build (Metro only)' : 'Removed (OS Zero-Network)'}
+          </Text>
+          <Text style={styles.secLine}>
+            Screen Capture · {securityPosture?.flagSecureEnabled ? 'FLAG_SECURE Enforced' : 'Debug build'}
+          </Text>
+          <Text style={styles.bodyText}>
+            All clinical records, drafts, and audit ledger blocks are encrypted locally before writing to storage. Temporary recordings are wiped automatically.
+          </Text>
+          <View style={styles.gap} />
+          <Button
+            title={
+              historyLock
+                ? 'HISTORY & AUDIT LOCK: ON (RECORD STAYS INSTANT)'
+                : 'ENABLE PIN / BIOMETRIC LOCK FOR HISTORY'
+            }
+            variant={historyLock ? 'secondary' : 'outline'}
+            onPress={handleToggleHistoryLock}
+          />
+        </Card>
 
         <Card>
           <Text style={styles.sectionTitle}>CLINICIAN & UNIT</Text>
@@ -318,95 +290,15 @@ export default function ProfileScreen({
             placeholderTextColor={colors.textMuted}
             accessibilityLabel="Unit call sign"
           />
-          <Text style={styles.fieldLabel}>OPTIONAL EDGE API KEY</Text>
-          <TextInput
-            style={styles.input}
-            value={apiKey}
-            onChangeText={setApiKey}
-            placeholder="Leave blank if server auth is off"
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            secureTextEntry
-            accessibilityLabel="Optional edge API key"
-          />
           <View style={styles.gap} />
           <Button title="SAVE PROFILE" onPress={handleSaveProfile} />
         </Card>
 
-        <Card>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>EDGE SERVER</Text>
-            <StatusBadge label={connectionLabel} tone={connectionTone} />
-          </View>
-          <Text style={styles.fieldLabel}>BACKEND ADDRESS</Text>
-          <TextInput
-            style={styles.input}
-            value={backendUrl}
-            onChangeText={value => {
-              setBackendUrl(value);
-              setBackendHealth(null);
-              setConnectionError(null);
-            }}
-            placeholder="http://192.168.1.20:8000"
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            accessibilityLabel="Backend server URL"
-          />
-          <View style={styles.presets}>
-            <TouchableOpacity
-              style={styles.preset}
-              onPress={() => handlePresetUrl('http://10.0.2.2:8000')}
-              accessibilityRole="button"
-              accessibilityHint="Use Android emulator loopback address">
-              <Text style={styles.presetText}>ANDROID EMULATOR</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.preset}
-              onPress={() => handlePresetUrl('http://127.0.0.1:8000')}
-              accessibilityRole="button"
-              accessibilityHint="Use USB adb reverse localhost address">
-              <Text style={styles.presetText}>ADB REVERSE</Text>
-            </TouchableOpacity>
-          </View>
-          {backendHealth ? (
-            <View style={styles.connectionDetails}>
-              <Text style={styles.bodyText}>Address  ·  {backendUrl}</Text>
-              <Text style={styles.bodyText}>Speech model  ·  {backendHealth.asr_model}</Text>
-              <Text style={styles.bodyText}>
-                Server STT  ·  {backendHealth.stt_ready ? 'READY' : 'NOT READY'}
-              </Text>
-              <Text style={styles.bodyText}>
-                Note extraction  ·  {backendHealth.nlp_ready ? 'READY' : 'NOT READY'}
-              </Text>
-              <Text style={styles.bodyText}>
-                Biomedical NER  ·  {backendHealth.ner_enabled ? 'ENABLED' : 'RULES ONLY'}
-              </Text>
-              <Text style={styles.bodyText}>
-                Ledger blocks  ·  {backendHealth.ledger_blocks}
-              </Text>
-              {backendHealth.stt_error ? (
-                <Text style={styles.errorText}>STT error: {backendHealth.stt_error}</Text>
-              ) : null}
-            </View>
-          ) : null}
-          {connectionError ? <Text style={styles.errorText}>{connectionError}</Text> : null}
-          <View style={styles.gap} />
-          <Button
-            title={testingConnection ? 'TESTING CONNECTION…' : 'TEST CONNECTION'}
-            onPress={handleTestConnection}
-            loading={testingConnection}
-            disabled={testingConnection}
-          />
-        </Card>
-
         <Card style={styles.auditCard}>
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>AUDIT & SYNC QUEUE</Text>
+            <Text style={styles.sectionTitle}>ON-DEVICE AUDIT CHAIN</Text>
             <StatusBadge
-              label={pendingCount > 0 ? `${pendingCount} PENDING` : 'QUEUE CLEAR'}
+              label={pendingCount > 0 ? `${pendingCount} UNSEALED` : 'ALL SEALED'}
               tone={pendingCount > 0 ? 'warning' : 'success'}
             />
           </View>
@@ -414,46 +306,37 @@ export default function ProfileScreen({
             <View
               style={[
                 styles.chainMark,
-                !ledgerCheck && styles.chainMarkNeutral,
-                ledgerCheck?.valid === false && styles.chainMarkError,
+                !localLedgerCheck && styles.chainMarkNeutral,
+                localLedgerCheck?.valid === false && styles.chainMarkError,
               ]}
             />
             <View style={styles.chainCopy}>
               <Text style={styles.chainTitle}>
-                {ledgerCheck
-                  ? ledgerCheck.valid
-                    ? 'Audit chain verified'
+                {localLedgerCheck
+                  ? localLedgerCheck.valid
+                    ? 'On-device chain intact'
                     : 'Integrity check failed'
-                  : 'SHA-256 audit chain'}
+                  : 'SHA-256 v2 hash chain'}
               </Text>
               <Text style={styles.chainBody}>
-                {ledgerCheck
-                  ? `${ledgerCheck.block_count} blocks checked`
-                  : 'Tap Verify to check the sealed record sequence.'}
+                {localLedgerCheck
+                  ? `${localLedgerCheck.block_count} sealed block(s) verified`
+                  : 'Tap Verify to audit every sealed note on this phone.'}
               </Text>
             </View>
           </View>
-          {ledgerCheck ? (
+          {localLedgerCheck ? (
             <View style={styles.telemetry}>
               <StatusBadge
-                label={ledgerCheck.valid ? 'CHAIN INTACT' : 'TAMPER DETECTED'}
-                tone={ledgerCheck.valid ? 'success' : 'danger'}
+                label={localLedgerCheck.valid ? 'LOCAL CHAIN INTACT' : 'TAMPER DETECTED'}
+                tone={localLedgerCheck.valid ? 'success' : 'danger'}
               />
-              <Text selectable style={styles.hash}>HEAD  ·  {ledgerCheck.head_hash}</Text>
-              {ledgerCheck.invalid_block_id ? (
-                <Text style={styles.errorText}>
-                  Invalid block #{ledgerCheck.invalid_block_id}
-                </Text>
+              <Text selectable style={styles.hash}>HEAD · {localLedgerCheck.head_hash}</Text>
+              {localLedgerCheck.reason ? (
+                <Text style={styles.errorText}>{localLedgerCheck.reason}</Text>
               ) : null}
-              {ledgerCheck.reason ? <Text style={styles.errorText}>{ledgerCheck.reason}</Text> : null}
             </View>
           ) : null}
-          <View style={styles.gap} />
-          <Button
-            title={standaloneMode ? 'MODE: STANDALONE ON-DEVICE (ON)' : 'MODE: EDGE SERVER SYNC (ON)'}
-            variant={standaloneMode ? 'secondary' : 'outline'}
-            onPress={handleToggleStandalone}
-          />
           <View style={styles.gap} />
           <Button
             title={verifying ? 'VERIFYING…' : 'VERIFY ON-DEVICE CHAIN'}
@@ -462,32 +345,64 @@ export default function ProfileScreen({
             disabled={verifying}
             onPress={handleVerifyLocalLedger}
           />
-          {localLedgerCheck ? (
-            <View style={styles.telemetry}>
-              <StatusBadge
-                label={localLedgerCheck.valid ? 'LOCAL CHAIN INTACT' : 'LOCAL TAMPER DETECTED'}
-                tone={localLedgerCheck.valid ? 'success' : 'danger'}
-              />
-              <Text style={styles.bodyText}>{localLedgerCheck.block_count} on-device sealed block(s)</Text>
-              <Text selectable style={styles.hash}>LOCAL HEAD · {localLedgerCheck.head_hash}</Text>
-            </View>
-          ) : null}
-          <View style={styles.gap} />
-          <Button
-            title={verifying ? 'VERIFYING…' : 'VERIFY EDGE SERVER CHAIN'}
-            variant="outline"
-            loading={verifying}
-            disabled={verifying}
-            onPress={handleVerifyLedger}
-          />
           {pendingCount > 0 ? (
             <View style={styles.syncButton}>
               <Button
-                title={syncing ? 'SYNCING…' : `SYNC ${pendingCount} OFFLINE DRAFT(S)`}
-                loading={syncing}
-                disabled={syncing}
-                onPress={handleSyncPending}
+                title={sealingDrafts ? 'SEALING…' : `SEAL ${pendingCount} DRAFT(S) ON-DEVICE`}
+                loading={sealingDrafts}
+                disabled={sealingDrafts}
+                onPress={handleSealPendingDrafts}
               />
+            </View>
+          ) : null}
+        </Card>
+
+        <Card style={showDemoTools && !demoCheck.valid ? styles.demoAlertCard : undefined}>
+          <TouchableOpacity
+            style={styles.expandRow}
+            onPress={() => setShowDemoTools(v => !v)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showDemoTools }}>
+            <Text style={styles.sectionTitle}>DEMO TOOLS · TAMPER TEST</Text>
+            <Text style={styles.expandLabel}>{showDemoTools ? 'HIDE −' : 'SHOW +'}</Text>
+          </TouchableOpacity>
+          {showDemoTools ? (
+            <View style={styles.demoBody}>
+              <Text style={styles.bodyText}>
+                Isolated 3-block sample chain (never modifies your real records). Mutate a dose in block #2 to demonstrate instant SHA-256 tamper detection offline.
+              </Text>
+              <StatusBadge
+                label={demoCheck.valid ? 'DEMO CHAIN INTACT' : 'TAMPER DETECTED'}
+                tone={demoCheck.valid ? 'success' : 'danger'}
+              />
+              {demoBlocks.map(block => {
+                const bad = !demoCheck.valid && demoCheck.invalid_blocks?.includes(block.id);
+                return (
+                  <View key={block.id} style={[styles.demoBlock, bad && styles.demoBlockBad]}>
+                    <Text style={styles.demoBlockTitle}>
+                      #{block.id} · {block.encounterId} · {block.doseSummary}
+                    </Text>
+                    <Text style={styles.hash}>
+                      hash: {block.blockHash.slice(0, 18)}…  prev: {block.previousHash.slice(0, 10)}…
+                    </Text>
+                    {bad ? <Text style={styles.errorText}>MISMATCH: Dose modified after seal</Text> : null}
+                  </View>
+                );
+              })}
+              {demoCheck.reason ? <Text style={styles.errorText}>{demoCheck.reason}</Text> : null}
+              <View style={styles.demoActions}>
+                <View style={styles.demoBtn}>
+                  <Button
+                    title="SIMULATE DOSE TAMPER"
+                    variant="secondary"
+                    onPress={handleSimulateTamper}
+                    disabled={!demoCheck.valid}
+                  />
+                </View>
+                <View style={styles.demoBtn}>
+                  <Button title="RESET DEMO" variant="outline" onPress={handleResetDemo} />
+                </View>
+              </View>
             </View>
           ) : null}
         </Card>
@@ -565,6 +480,7 @@ const styles = StyleSheet.create({
   content: { padding: spacing.md, paddingBottom: spacing.xl },
   kicker: { fontSize: font.small, color: colors.primary, fontWeight: '900', letterSpacing: 0.8 },
   title: { fontSize: font.heading, lineHeight: 34, fontWeight: '900', color: colors.text, marginVertical: spacing.sm },
+  privacyCard: { borderColor: colors.success, backgroundColor: colors.successBg },
   sectionTitle: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text, flexShrink: 1 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.sm },
   fieldLabel: { fontSize: font.small, fontWeight: '900', color: colors.textMuted, marginTop: spacing.md, marginBottom: spacing.xs, letterSpacing: 0.4 },
@@ -579,12 +495,9 @@ const styles = StyleSheet.create({
     fontSize: font.body,
     color: colors.text,
   },
-  presets: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },
-  preset: { flex: 1, minHeight: 46, borderWidth: 1.5, borderColor: colors.border, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xs },
-  presetText: { color: colors.primary, fontSize: 11, fontWeight: '900', textAlign: 'center' },
-  connectionDetails: { marginTop: spacing.md, gap: spacing.xs },
   bodyText: { color: colors.text, fontSize: font.small, lineHeight: 20, marginTop: spacing.xs },
-  errorText: { color: colors.danger, fontSize: font.small, lineHeight: 20, marginTop: spacing.sm },
+  secLine: { color: colors.text, fontSize: font.small, fontWeight: '800', marginTop: spacing.xs, fontVariant: ['tabular-nums'] },
+  errorText: { color: colors.danger, fontSize: font.small, lineHeight: 20, marginTop: spacing.xs },
   chainStatus: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, marginTop: spacing.sm, borderRadius: radius.sm, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border },
   chainMark: { width: 18, height: 18, borderRadius: 9, backgroundColor: colors.success, borderWidth: 4, borderColor: colors.successBg },
   chainMarkNeutral: { backgroundColor: colors.textMuted, borderColor: colors.border },
@@ -595,6 +508,15 @@ const styles = StyleSheet.create({
   telemetry: { marginTop: spacing.md, gap: spacing.xs },
   hash: { fontSize: 12, fontFamily: 'monospace', color: colors.textMuted, marginTop: spacing.xs },
   auditCard: { borderColor: colors.border },
+  expandRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, minHeight: 40 },
+  expandLabel: { fontSize: font.small, color: colors.primary, fontWeight: '900' },
+  demoBody: { marginTop: spacing.sm, gap: spacing.sm },
+  demoAlertCard: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
+  demoBlock: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, padding: spacing.sm, backgroundColor: colors.surfaceRaised },
+  demoBlockBad: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
+  demoBlockTitle: { color: colors.text, fontSize: font.small, fontWeight: '800' },
+  demoActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
+  demoBtn: { flex: 1 },
   gap: { height: spacing.sm },
   syncButton: { marginTop: spacing.sm },
   modalContainer: { flex: 1, backgroundColor: colors.background, padding: spacing.md, gap: spacing.sm },

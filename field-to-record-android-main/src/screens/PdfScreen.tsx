@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Platform,
@@ -11,11 +11,14 @@ import {
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { RootStackParamList } from '../types';
+import { verifyLocalChain } from '../api';
 import { PdfExport, type PdfExportOutput } from '../native/PdfExport';
 import { buildFhirR4Bundle } from '../utils/fhirExport';
 import { buildPdfJsonFromNote } from '../utils/pdfPayload';
+import { buildHandoverQrPayload } from '../utils/qrCode';
 import Button from '../components/Button';
 import Card from '../components/Card';
+import QrCodeMatrix from '../components/QrCodeMatrix';
 import StatusBadge from '../components/StatusBadge';
 import { colors, font, radius, spacing } from '../theme';
 
@@ -23,14 +26,55 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Pdf'>;
 type BusyAction = 'preview' | 'save' | 'share' | 'print' | null;
 
 export default function PdfScreen({ route }: Props) {
-  const { note, transcript, verificationValid } = route.params;
+  const { note, transcript, verificationValid: initialVerificationValid } = route.params;
   const insets = useSafeAreaInsets();
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [pageSize, setPageSize] = useState<'LETTER' | 'A4'>('LETTER');
   const [includeTranscript, setIncludeTranscript] = useState(true);
   const [lastOutput, setLastOutput] = useState<PdfExportOutput | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [showQr, setShowQr] = useState(true);
+  const [verificationValid, setVerificationValid] = useState<boolean | null | undefined>(
+    initialVerificationValid,
+  );
   const cacheRef = useRef<{ key: string; output: PdfExportOutput } | null>(null);
+  const rawQrPayload = useMemo(() => buildHandoverQrPayload(note), [note]);
+  const [qrPayload, setQrPayload] = useState(rawQrPayload);
+  const [qrCompressed, setQrCompressed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const hasHash = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
+    if (hasHash) {
+      verifyLocalChain()
+        .then(res => {
+          if (active && res.block_count > 0) {
+            setVerificationValid(res.valid);
+          }
+        })
+        .catch(() => {});
+    }
+    // Use native zlib Deflater (0 KB APK bloat) when compression fits inside QR capacity.
+    PdfExport.compressQrPayload(rawQrPayload)
+      .then(compressed => {
+        if (active && compressed && compressed.length < rawQrPayload.length && compressed.length <= 270) {
+          setQrPayload(compressed);
+          setQrCompressed(true);
+        } else if (active) {
+          setQrPayload(rawQrPayload);
+          setQrCompressed(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setQrPayload(rawQrPayload);
+          setQrCompressed(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [note.auditHash, rawQrPayload]);
 
   const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
   const isLocalSeal = hasSeal && note.sealScope === 'local';
@@ -194,7 +238,7 @@ export default function PdfScreen({ route }: Props) {
         <Card style={styles.previewCard}>
           <View style={styles.previewHeader}>
             <View>
-              <Text style={styles.previewEyebrow}>FIELD TO RECORD</Text>
+              <Text style={styles.previewEyebrow}>CORTEX NOVA</Text>
               <Text style={styles.previewTitle}>PATIENT HANDOVER</Text>
             </View>
             <StatusBadge label={badgeLabel} tone={badgeTone} />
@@ -290,6 +334,34 @@ export default function PdfScreen({ route }: Props) {
           </Text>
         </Card>
 
+        {showQr ? (
+          <Card style={styles.qrCard}>
+            <View style={styles.previewHeader}>
+              <View>
+                <Text style={styles.previewEyebrow}>ZERO-NETWORK TRANSFER</Text>
+                <Text style={styles.previewTitle}>OFFLINE QR HANDOVER</Text>
+              </View>
+              <TouchableOpacity
+                style={styles.optionChip}
+                onPress={() => setShowQr(false)}
+                accessibilityRole="button">
+                <Text style={styles.optionChipText}>HIDE</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.qrWrap}>
+              <QrCodeMatrix value={qrPayload} size={188} />
+            </View>
+            <Text style={styles.previewNote}>
+              {qrCompressed
+                ? `zlib-compressed (${qrPayload.length} chars) · `
+                : `Compact JSON (${qrPayload.length} chars) · `}
+              Scan offline to transfer encounter ID, allergies, meds, vitals & SHA-256 seal.
+            </Text>
+          </Card>
+        ) : (
+          <Button title="SHOW OFFLINE QR HANDOVER" variant="outline" onPress={() => setShowQr(true)} />
+        )}
+
         {lastOutput ? (
           <Card>
             <StatusBadge label="PDF READY" tone="success" />
@@ -366,6 +438,8 @@ const styles = StyleSheet.create({
   metricValue: { color: colors.text, fontSize: font.title, fontWeight: '900', fontVariant: ['tabular-nums'] },
   metricLabel: { color: colors.textMuted, fontSize: 10, fontWeight: '800', marginTop: spacing.xs, letterSpacing: 0.3 },
   previewNote: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.sm, textAlign: 'center' },
+  qrCard: { borderWidth: 1.5, borderColor: colors.primary },
+  qrWrap: { marginTop: spacing.md, marginBottom: spacing.xs, alignItems: 'center' },
   optionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm },
   optionChip: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
   optionChipActive: { borderColor: colors.primary, backgroundColor: colors.primary },

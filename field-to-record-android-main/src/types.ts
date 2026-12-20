@@ -94,6 +94,7 @@ export type VitalEntry = {
   value: string;
   unit: string;
   abnormal: boolean;
+  severity?: 'NORMAL' | 'LOW' | 'HIGH' | 'CRIT';
   time?: string | null;
 };
 
@@ -120,7 +121,7 @@ export type ClinicalNote = {
   chiefComplaint?: string | null;
   disposition?: string | null;
   recordMetadata?: RecordMetadata | null;
-  sealScope?: 'local' | 'server' | null;
+  sealScope?: 'local' | null;
   auditHash: string;
   payloadHash?: string;
   previousHash?: string;
@@ -142,7 +143,7 @@ export type HistoryItem = {
   id: string;
   title: string;
   time: string;
-  status: 'sample' | 'verified' | 'local' | 'unverified' | 'pending';
+  status: 'sample' | 'local' | 'unverified' | 'pending';
   transcript?: string;
   audioPath?: string;
   audioSha256?: string;
@@ -153,18 +154,6 @@ export type HistoryItem = {
 export type ClinicianProfile = {
   clinicianName: string;
   unitCallSign: string;
-};
-
-export type HealthStatus = {
-  status: string;
-  offline: boolean;
-  asr_model: string;
-  stt_ready: boolean;
-  stt_error?: string | null;
-  nlp_ready: boolean;
-  ner_enabled: boolean;
-  auth_required?: boolean;
-  ledger_blocks: number;
 };
 
 export type LedgerVerifyResult = {

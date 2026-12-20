@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -25,7 +26,7 @@ import {
   applyMedicalTermSuggestion,
   findMedicalTermSuggestions,
 } from '../medicalTermCorrector';
-import { replaceLocalDraftWithSynced, saveHistoryItem } from '../storage';
+import { replaceLocalDraft, saveHistoryItem } from '../storage';
 import { WARNING_LABELS } from '../utils/pdfPayload';
 import Button from '../components/Button';
 import Card from '../components/Card';
@@ -97,6 +98,9 @@ export default function NoteScreen({ navigation, route }: Props) {
   const [sealing, setSealing] = useState(false);
   const [draftNote, setDraftNote] = useState<ClinicalNote | null>(null);
   const [amendmentText, setAmendmentText] = useState('');
+  const [safetyModalVisible, setSafetyModalVisible] = useState(false);
+  const [safetyAckChecked, setSafetyAckChecked] = useState(false);
+  const [quickHistoryText, setQuickHistoryText] = useState('');
   const [currentVerificationValid, setCurrentVerificationValid] = useState<boolean | null | undefined>(
     verificationValid,
   );
@@ -107,6 +111,35 @@ export default function NoteScreen({ navigation, route }: Props) {
     }
     return findMedicalTermSuggestions(draftNote.transcript).slice(0, 5);
   }, [draftNote?.transcript, editing]);
+
+  const criticalHazards = useMemo(() => {
+    const source = editing && draftNote ? draftNote : note;
+    if (!source) {
+      return [];
+    }
+    const hazards: string[] = [];
+    for (const conflict of source.allergyMedicationConflicts ?? []) {
+      hazards.push(
+        `ALLERGY CONFLICT (${conflict.severity}): ${conflict.medication} conflicts with ${conflict.allergen} allergy`,
+      );
+    }
+    const highRiskCodes = new Set([
+      'DOSE_OUT_OF_RANGE',
+      'STRENGTH_MISMATCH',
+      'UNUSUAL_ROUTE',
+      'VERIFY_COMBINATION_DOSE',
+    ]);
+    for (const entry of source.entry) {
+      if (entry.resource === 'MedicationAdministration') {
+        for (const w of entry.warnings ?? []) {
+          if (highRiskCodes.has(w)) {
+            hazards.push(`${entry.drug}: ${WARNING_LABELS[w] || w}`);
+          }
+        }
+      }
+    }
+    return Array.from(new Set(hazards));
+  }, [draftNote, editing, note]);
 
   const load = useCallback((force = false) => {
     if (savedNote) {
@@ -130,14 +163,13 @@ export default function NoteScreen({ navigation, route }: Props) {
         };
         setNote(enriched);
         const isOffline = !enriched.auditHash || enriched.auditHash === 'UNSEALED-OFFLINE';
-        const isLocalSeal = !isOffline && enriched.sealScope === 'local';
         setCurrentVerificationValid(isOffline ? null : true);
         try {
           await saveHistoryItem({
             id: enriched.encounterId || draftId || `LOC-${Date.now()}`,
             title: summarize(enriched),
             time: enriched.timestamp || new Date().toISOString(),
-            status: isOffline ? 'pending' : isLocalSeal ? 'local' : 'verified',
+            status: isOffline ? 'pending' : 'local',
             transcript: enriched.transcript || transcript,
             audioPath: enriched.audioPath,
             audioSha256: enriched.audioSha256,
@@ -173,7 +205,7 @@ export default function NoteScreen({ navigation, route }: Props) {
         status: 'pending',
         transcript,
       });
-      Alert.alert('Saved locally', 'Transcript queued offline for extraction when the server reconnects.');
+      Alert.alert('Saved locally', 'Draft saved locally. Open History to seal on-device.');
       navigation.popToTop();
     } catch (e) {
       Alert.alert('Could not save draft', String(e));
@@ -189,17 +221,13 @@ export default function NoteScreen({ navigation, route }: Props) {
       const targetTranscript = note.transcript || transcript;
       const oldId = note.encounterId || draftId || '';
       const sealed = await extractNote(targetTranscript, oldId || undefined);
-      if (!sealed.auditHash || sealed.auditHash === 'UNSEALED-OFFLINE') {
-        Alert.alert('Still offline', 'Edge server is unreachable. Note remains saved as an unsealed offline draft.');
-        return;
-      }
       setNote(sealed);
       setCurrentVerificationValid(true);
-      await replaceLocalDraftWithSynced(oldId, {
+      await replaceLocalDraft(oldId, {
         id: sealed.encounterId || oldId,
         title: summarize(sealed),
         time: sealed.timestamp || new Date().toISOString(),
-        status: 'verified',
+        status: 'local',
         transcript: targetTranscript,
         audioPath: note?.audioPath ?? audioPath,
         audioSha256: note?.audioSha256 ?? audioSha256,
@@ -209,7 +237,7 @@ export default function NoteScreen({ navigation, route }: Props) {
           audioSha256: note?.audioSha256 ?? audioSha256,
         },
       });
-      Alert.alert('Sealed', `Record sealed to ledger as ${sealed.encounterId}.`);
+      Alert.alert('Sealed on-device', `Record sealed in local SHA-256 ledger as ${sealed.encounterId}.`);
     } catch (e) {
       Alert.alert('Seal failed', e instanceof Error ? e.message : String(e));
     } finally {
@@ -247,17 +275,22 @@ export default function NoteScreen({ navigation, route }: Props) {
     });
   };
 
-  const persistUpdate = async (target: ClinicalNote, reviewStatus: 'EDITED' | 'APPROVED') => {
+  const persistUpdate = async (
+    target: ClinicalNote,
+    reviewStatus: 'EDITED' | 'APPROVED',
+    overrideAmendmentNote?: string,
+  ) => {
     setSaving(true);
     try {
       const sealed = Boolean(target.auditHash?.trim()) && target.auditHash !== 'UNSEALED-OFFLINE';
+      const finalAmendmentNote = (overrideAmendmentNote ?? amendmentText).trim() || undefined;
       let updated: ClinicalNote;
       if (sealed && target.encounterId) {
         updated = await amendNote(
           target.encounterId,
           {
             reviewStatus,
-            amendmentNote: amendmentText.trim() || undefined,
+            amendmentNote: finalAmendmentNote,
             transcript: target.transcript,
             title: summarize(target),
             entry: target.entry,
@@ -276,7 +309,7 @@ export default function NoteScreen({ navigation, route }: Props) {
         updated = {
           ...target,
           reviewStatus,
-          amendmentNote: amendmentText.trim() || null,
+          amendmentNote: finalAmendmentNote || null,
           title: summarize(target),
         };
       }
@@ -287,12 +320,7 @@ export default function NoteScreen({ navigation, route }: Props) {
         id: updated.encounterId || `LOC-${Date.now()}`,
         title: summarize(updated),
         time: updated.timestamp || new Date().toISOString(),
-        status:
-          updated.auditHash === 'UNSEALED-OFFLINE'
-            ? 'pending'
-            : updated.sealScope === 'local'
-            ? 'local'
-            : 'verified',
+        status: updated.auditHash === 'UNSEALED-OFFLINE' ? 'pending' : 'local',
         transcript: updated.transcript || transcript,
         audioPath: note?.audioPath ?? audioPath,
         audioSha256: note?.audioSha256 ?? audioSha256,
@@ -322,7 +350,7 @@ export default function NoteScreen({ navigation, route }: Props) {
           <ErrorState
             title="Extraction failed"
             message={error}
-            hint="Check the edge server response or save the transcript locally as an offline draft."
+            hint="Could not extract this note on-device. Try again or save the transcript locally as a draft."
             onRetry={() => load(true)}
           />
           <Button title="SAVE OFFLINE DRAFT" variant="outline" onPress={handleSaveDraft} />
@@ -370,6 +398,34 @@ export default function NoteScreen({ navigation, route }: Props) {
     ? `${note.auditHash.slice(0, 20)}${note.auditHash.length > 32 ? `…${note.auditHash.slice(-10)}` : ''}`
     : 'UNSEALED-OFFLINE';
   const patientSummary = formatPatientSummary(activeNote.patient);
+
+  const handleAddPriorHistory = async (rawValue: string) => {
+    const cleaned = rawValue.trim();
+    if (!cleaned || !note) {
+      return;
+    }
+    const existing = note.historicalContext ?? [];
+    if (existing.some(x => x.toLowerCase() === cleaned.toLowerCase())) {
+      setQuickHistoryText('');
+      return;
+    }
+    const nextHist = [...existing, cleaned];
+    setQuickHistoryText('');
+    await persistUpdate(
+      { ...note, historicalContext: nextHist },
+      'EDITED',
+      `Added prior history / home med: ${cleaned}`,
+    );
+  };
+
+  const handleApprovePress = () => {
+    if (criticalHazards.length > 0) {
+      setSafetyAckChecked(false);
+      setSafetyModalVisible(true);
+      return;
+    }
+    persistUpdate(note, 'APPROVED');
+  };
 
   return (
     <KeyboardAvoidingView
@@ -594,6 +650,32 @@ export default function NoteScreen({ navigation, route }: Props) {
           </Card>
         ) : null}
 
+        {activeNote.allergyMedicationConflicts && activeNote.allergyMedicationConflicts.length > 0 ? (
+          <Card style={styles.conflictCard}>
+            <StatusBadge label="CRITICAL ALLERGY–DRUG CONFLICT" tone="danger" />
+            {activeNote.allergyMedicationConflicts.map((c, idx) => (
+              <Text key={`${c.medication}-${c.allergen}-${idx}`} style={styles.conflictLine}>
+                !! {c.medication.toUpperCase()} conflicts with reported {c.allergen.toUpperCase()} allergy ({c.severity})
+              </Text>
+            ))}
+            <Text style={styles.conflictHint}>
+              Sign-off is locked until you explicitly review and acknowledge this safety alert.
+            </Text>
+          </Card>
+        ) : null}
+
+        {activeNote.allergiesStructured && activeNote.allergiesStructured.length > 0 ? (
+          <Card style={styles.alertCard}>
+            <StatusBadge label="REPORTED ALLERGIES" tone="danger" />
+            {activeNote.allergiesStructured.map((alg, idx) => (
+              <Text key={`${alg.allergen}-${idx}`} style={styles.alertLine}>
+                • {alg.allergen}
+                {alg.reaction ? ` — ${alg.reaction}` : ''} ({alg.severity})
+              </Text>
+            ))}
+          </Card>
+        ) : null}
+
         {activeNote.alerts && activeNote.alerts.length > 0 ? (
           <Card style={styles.alertCard}>
             <StatusBadge label="CRITICAL ALERTS / ALLERGIES" tone="danger" />
@@ -614,13 +696,37 @@ export default function NoteScreen({ navigation, route }: Props) {
             </View>
             <View style={styles.vitalsGrid}>
               {activeNote.vitals.map((v, idx) => (
-                <View key={`${v.label}-${v.value}-${idx}`} style={[styles.vitalTile, v.abnormal && styles.vitalTileAbnormal]}>
+                <View
+                  key={`${v.label}-${v.value}-${idx}`}
+                  style={[
+                    styles.vitalTile,
+                    v.severity === 'CRIT'
+                      ? styles.vitalTileAbnormal
+                      : v.abnormal
+                      ? styles.vitalTileWarn
+                      : undefined,
+                  ]}>
                   <Text style={styles.vitalLabel}>{v.label}</Text>
-                  <Text style={[styles.vitalValue, v.abnormal && styles.vitalValueAbnormal]}>
+                  <Text
+                    style={[
+                      styles.vitalValue,
+                      v.severity === 'CRIT'
+                        ? styles.vitalValueAbnormal
+                        : v.abnormal
+                        ? styles.vitalValueWarn
+                        : undefined,
+                    ]}>
                     {v.value} {v.unit}
                   </Text>
                   {v.time ? <Text style={styles.vitalTime}>{v.time}</Text> : null}
-                  {v.abnormal ? <Text style={styles.abnormalFlag}>OUT OF RANGE</Text> : null}
+                  {v.abnormal ? (
+                    <Text
+                      style={
+                        v.severity === 'CRIT' ? styles.abnormalFlag : styles.warnFlag
+                      }>
+                      {v.severity || 'OUT OF RANGE'}
+                    </Text>
+                  ) : null}
                 </View>
               ))}
             </View>
@@ -836,22 +942,77 @@ export default function NoteScreen({ navigation, route }: Props) {
                 L: {activeNote.handoverSummary.SAMPLE.last_oral_intake}
               </Text>
             ) : null}
+            {activeNote.handoverSummary.SAMPLE.events_leading_up ? (
+              <Text style={styles.bodyLine}>
+                E: {activeNote.handoverSummary.SAMPLE.events_leading_up}
+              </Text>
+            ) : null}
             {activeNote.handoverSummary.MIST.mechanism ? (
               <Text style={styles.bodyLine}>
-                Mechanism: {activeNote.handoverSummary.MIST.mechanism}
+                M (Mechanism): {activeNote.handoverSummary.MIST.mechanism}
+              </Text>
+            ) : null}
+            {activeNote.handoverSummary.MIST.injuries_or_illness.length > 0 ? (
+              <Text style={styles.bodyLine}>
+                I (Injuries/Illness): {activeNote.handoverSummary.MIST.injuries_or_illness.join(', ')}
+              </Text>
+            ) : null}
+            {activeNote.handoverSummary.MIST.signs_vitals.length > 0 ? (
+              <Text style={styles.bodyLine}>
+                S (Signs/Vitals): {activeNote.handoverSummary.MIST.signs_vitals.join(', ')}
+              </Text>
+            ) : null}
+            {activeNote.handoverSummary.MIST.treatments.length > 0 ? (
+              <Text style={styles.bodyLine}>
+                T (Treatments): {activeNote.handoverSummary.MIST.treatments.join(', ')}
               </Text>
             ) : null}
           </Card>
         ) : null}
 
-        {activeNote.historicalContext && activeNote.historicalContext.length > 0 ? (
-          <Card>
-            <Text style={styles.sectionTitle}>HISTORY & HOME MEDICATIONS</Text>
-            {activeNote.historicalContext.map(item => (
+        <Card>
+          <Text style={styles.sectionTitle}>PRIOR CONDITIONS & HOME MEDS</Text>
+          {(activeNote.historicalContext?.length ?? 0) > 0 ? (
+            activeNote.historicalContext!.map(item => (
               <Text key={item} style={styles.bodyLine}>• {item}</Text>
+            ))
+          ) : (
+            <Text style={styles.quickHint}>
+              None captured yet. Add conditions or daily meds provided by relatives/bystanders:
+            </Text>
+          )}
+          <View style={styles.quickChipRow}>
+            {['Diabetes', 'Hypertension', 'Asthma', 'Cardiac Hx', 'Metformin 500 mg daily', 'Ecosprin 75 mg daily'].map(chip => (
+              <TouchableOpacity
+                key={chip}
+                style={styles.quickChip}
+                disabled={saving}
+                onPress={() => handleAddPriorHistory(chip)}
+                accessibilityRole="button"
+                accessibilityLabel={`Add ${chip}`}>
+                <Text style={styles.quickChipText}>+ {chip}</Text>
+              </TouchableOpacity>
             ))}
-          </Card>
-        ) : null}
+          </View>
+          <View style={styles.quickAddRow}>
+            <TextInput
+              style={[styles.input, styles.quickInput]}
+              value={quickHistoryText}
+              onChangeText={setQuickHistoryText}
+              placeholder="e.g. Metformin 500 mg BID, post-PCI 2022"
+              placeholderTextColor={colors.textMuted}
+              accessibilityLabel="Add prior condition or home medication"
+            />
+            <TouchableOpacity
+              style={[styles.quickAddBtn, (!quickHistoryText.trim() || saving) && styles.quickAddBtnDisabled]}
+              disabled={!quickHistoryText.trim() || saving}
+              onPress={() => handleAddPriorHistory(quickHistoryText)}
+              accessibilityRole="button"
+              accessibilityLabel="Save prior condition or home medication">
+              <Text style={styles.quickAddBtnText}>ADD</Text>
+            </TouchableOpacity>
+          </View>
+        </Card>
 
         <Card>
           <TouchableOpacity
@@ -924,12 +1085,10 @@ export default function NoteScreen({ navigation, route }: Props) {
               isTampered
                 ? 'TAMPER DETECTED · CHAIN MISMATCH'
                 : isVerifiedSeal
-                ? note.sealScope === 'local'
-                  ? 'LOCAL SEAL VERIFIED · ON-DEVICE SHA-256'
-                  : 'AUDIT CHAIN VERIFIED · SHA-256'
+                ? 'LOCAL SEAL VERIFIED · ON-DEVICE SHA-256'
                 : hasSeal
-                ? 'SEALED · VERIFICATION UNAVAILABLE'
-                : 'UNSEALED OFFLINE DRAFT'
+                ? 'LOCAL SEAL · VERIFICATION UNAVAILABLE'
+                : 'UNSEALED DRAFT'
             }
             tone={isTampered ? 'danger' : isVerifiedSeal ? 'success' : 'warning'}
           />
@@ -979,7 +1138,7 @@ export default function NoteScreen({ navigation, route }: Props) {
           <>
             {!hasSeal ? (
               <Button
-                title={sealing ? 'SEALING TO LEDGER…' : 'SEAL TO EDGE SERVER'}
+                title={sealing ? 'SEALING ON-DEVICE…' : 'SEAL ON-DEVICE'}
                 variant="secondary"
                 loading={sealing}
                 disabled={sealing}
@@ -987,11 +1146,17 @@ export default function NoteScreen({ navigation, route }: Props) {
               />
             ) : note.reviewStatus !== 'APPROVED' ? (
               <Button
-                title={saving ? 'SIGNING OFF…' : 'APPROVE & SIGN OFF'}
+                title={
+                  saving
+                    ? 'SIGNING OFF…'
+                    : criticalHazards.length > 0
+                    ? `REVIEW ${criticalHazards.length} SAFETY FLAG(S) & SIGN`
+                    : 'APPROVE & SIGN OFF'
+                }
                 variant="secondary"
                 loading={saving}
                 disabled={saving}
-                onPress={() => persistUpdate(note, 'APPROVED')}
+                onPress={handleApprovePress}
               />
             ) : null}
             <Button
@@ -1008,6 +1173,59 @@ export default function NoteScreen({ navigation, route }: Props) {
           </>
         )}
       </View>
+
+      <Modal
+        visible={safetyModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSafetyModalVisible(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalBox}>
+            <StatusBadge label="SAFETY INTERLOCK · REVIEW REQUIRED" tone="danger" />
+            <Text style={styles.modalTitle}>High-risk clinical flags detected</Text>
+            <ScrollView style={styles.modalList}>
+              {criticalHazards.map((h, i) => (
+                <Text key={`${i}-${h}`} style={styles.conflictLine}>
+                  • {h}
+                </Text>
+              ))}
+            </ScrollView>
+            <TouchableOpacity
+              style={styles.ackRow}
+              onPress={() => setSafetyAckChecked(v => !v)}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: safetyAckChecked }}>
+              <View style={[styles.checkbox, safetyAckChecked && styles.checkboxChecked]}>
+                {safetyAckChecked ? <Text style={styles.checkmark}>✓</Text> : null}
+              </View>
+              <Text style={styles.ackText}>
+                I have manually verified the flagged medication(s), dose(s), route(s), and allergies. Record this acknowledgement in the immutable SHA-256 ledger.
+              </Text>
+            </TouchableOpacity>
+            <View style={styles.footerRow}>
+              <View style={styles.halfButton}>
+                <Button
+                  title="CANCEL"
+                  variant="outline"
+                  onPress={() => setSafetyModalVisible(false)}
+                />
+              </View>
+              <View style={styles.halfButton}>
+                <Button
+                  title="ACKNOWLEDGE & SIGN"
+                  disabled={!safetyAckChecked || saving}
+                  loading={saving}
+                  onPress={() => {
+                    setSafetyModalVisible(false);
+                    const noteText = `Safety hazards acknowledged (${criticalHazards.length}): ${criticalHazards.join(' | ')}`;
+                    persistUpdate(note, 'APPROVED', noteText);
+                  }}
+                />
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -1045,6 +1263,18 @@ const styles = StyleSheet.create({
   identityValue: { color: colors.text, fontSize: font.small, fontWeight: '700', textAlign: 'right', flexShrink: 1 },
   alertCard: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
   alertLine: { fontSize: font.body, fontWeight: '800', color: colors.danger, marginTop: spacing.sm, lineHeight: 23 },
+  conflictCard: { borderWidth: 2, borderColor: colors.danger, backgroundColor: colors.dangerBg },
+  conflictLine: { fontSize: font.body, fontWeight: '900', color: colors.danger, marginTop: spacing.xs, lineHeight: 22 },
+  conflictHint: { fontSize: font.small, color: colors.text, marginTop: spacing.sm, lineHeight: 18 },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'center', padding: spacing.md },
+  modalBox: { backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 2, borderColor: colors.danger, padding: spacing.md, gap: spacing.sm, maxHeight: '85%' },
+  modalTitle: { fontSize: font.title, fontWeight: '900', color: colors.text },
+  modalList: { maxHeight: 200 },
+  ackRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, paddingVertical: spacing.xs },
+  checkbox: { width: 24, height: 24, borderRadius: 4, borderWidth: 2, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', marginTop: 2 },
+  checkboxChecked: { backgroundColor: colors.danger, borderColor: colors.danger },
+  checkmark: { color: '#FFFFFF', fontWeight: '900', fontSize: 15 },
+  ackText: { flex: 1, color: colors.text, fontSize: font.small, lineHeight: 19 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
   sectionTitle: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text },
   vitalsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md },
@@ -1059,11 +1289,23 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceRaised,
   },
   vitalTileAbnormal: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
+  vitalTileWarn: { borderColor: colors.warning, backgroundColor: colors.warningBg },
   vitalLabel: { fontSize: font.small, fontWeight: '800', color: colors.textMuted },
   vitalValue: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text, fontVariant: ['tabular-nums'], marginTop: spacing.xs },
   vitalValueAbnormal: { color: colors.danger },
+  vitalValueWarn: { color: colors.warning },
   vitalTime: { fontSize: 11, color: colors.textMuted, marginTop: 2 },
   abnormalFlag: { color: colors.danger, fontSize: 11, fontWeight: '900', marginTop: spacing.xs },
+  warnFlag: { color: colors.warning, fontSize: 11, fontWeight: '900', marginTop: spacing.xs },
+  quickHint: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs, lineHeight: 19 },
+  quickChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm },
+  quickChip: { paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
+  quickChipText: { color: colors.text, fontSize: 12, fontWeight: '700' },
+  quickAddRow: { flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm, alignItems: 'center' },
+  quickInput: { flex: 1, minHeight: 52 },
+  quickAddBtn: { minHeight: 52, paddingHorizontal: spacing.md, borderRadius: radius.sm, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
+  quickAddBtnDisabled: { opacity: 0.45 },
+  quickAddBtnText: { color: '#FFFFFF', fontSize: font.small, fontWeight: '900' },
   warningCard: { borderColor: colors.warning },
   bodyLine: { fontSize: font.body, color: colors.text, marginTop: spacing.sm, lineHeight: 24 },
   eventTitle: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text, marginTop: spacing.sm },

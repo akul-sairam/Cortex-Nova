@@ -2,18 +2,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearLocalLedger } from './localLedger';
 import { PdfExport } from './native/PdfExport';
 import type { ClinicalNote, ClinicianProfile, HistoryItem } from './types';
+import { secureGetItem, secureRemoveItem, secureSetItem } from './utils/secureStorage';
 
 const INDEX_KEY = 'notes-index-v3';
 const LEGACY_HISTORY_KEY = 'notes-history-v2';
 const NOTE_PREFIX = 'note-payload-v3:';
-const BASE_URL_KEY = 'edge-server-url-v1';
 const PROFILE_KEY = 'clinician-profile-v1';
-const API_KEY_STORAGE_KEY = 'edge-api-key-v1';
 const MEDASR_TERMS_KEY = 'medasr-terms-accepted-v1';
-const STANDALONE_MODE_KEY = 'standalone-mode-v1';
+const HISTORY_LOCK_KEY = 'history-device-lock-v1';
 const MAX_HISTORY_ITEMS = 1000;
-
-export const DEFAULT_BASE_URL = 'http://10.0.2.2:8000';
 
 export const DEFAULT_PROFILE: ClinicianProfile = {
   clinicianName: 'Field Paramedic',
@@ -21,10 +18,21 @@ export const DEFAULT_PROFILE: ClinicianProfile = {
 };
 
 function compactNotePayload(note: ClinicalNote): ClinicalNote {
-  // Drop redundant pdfDocument blob because buildPdfJsonFromNote() reconstructs it offline on demand.
+  // Drop redundant pdfDocument blob because buildPdfJsonFromNote() reconstructs it on demand.
   const compact: ClinicalNote = { ...note };
   delete compact.pdfDocument;
   return compact;
+}
+
+function normalizeStatus(status: unknown): HistoryItem['status'] {
+  if (status === 'pending' || status === 'unverified' || status === 'sample' || status === 'local') {
+    return status;
+  }
+  // Legacy records written with 'verified' are honestly represented as on-device 'local'.
+  if (status === 'verified') {
+    return 'local';
+  }
+  return 'pending';
 }
 
 function toIndexEntry(item: HistoryItem): HistoryItem {
@@ -32,7 +40,7 @@ function toIndexEntry(item: HistoryItem): HistoryItem {
     id: item.id,
     title: item.title,
     time: item.time,
-    status: item.status,
+    status: normalizeStatus(item.status),
     transcript: item.transcript,
     audioPath: item.audioPath,
     audioSha256: item.audioSha256,
@@ -41,12 +49,13 @@ function toIndexEntry(item: HistoryItem): HistoryItem {
 }
 
 async function readIndexOrMigrate(): Promise<HistoryItem[]> {
-  const rawIndex = await AsyncStorage.getItem(INDEX_KEY);
+  const rawIndex = await secureGetItem(INDEX_KEY);
   if (rawIndex) {
-    return JSON.parse(rawIndex) as HistoryItem[];
+    const parsed = JSON.parse(rawIndex) as HistoryItem[];
+    return Array.isArray(parsed) ? parsed.map(toIndexEntry) : [];
   }
 
-  const rawLegacy = await AsyncStorage.getItem(LEGACY_HISTORY_KEY);
+  const rawLegacy = await secureGetItem(LEGACY_HISTORY_KEY);
   if (!rawLegacy) {
     return [];
   }
@@ -55,15 +64,15 @@ async function readIndexOrMigrate(): Promise<HistoryItem[]> {
   for (const item of legacyItems) {
     indexEntries.push(toIndexEntry(item));
     if (item.note) {
-      await AsyncStorage.setItem(
+      await secureSetItem(
         `${NOTE_PREFIX}${item.id}`,
         JSON.stringify(compactNotePayload(item.note)),
       );
     }
   }
-  await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(indexEntries));
+  await secureSetItem(INDEX_KEY, JSON.stringify(indexEntries));
   // Remove legacy duplicate PHI after successful migration.
-  await AsyncStorage.removeItem(LEGACY_HISTORY_KEY);
+  await secureRemoveItem(LEGACY_HISTORY_KEY);
   return indexEntries;
 }
 
@@ -77,7 +86,7 @@ export async function loadHistory(): Promise<HistoryItem[]> {
 
 export async function loadHistoryNote(id: string): Promise<ClinicalNote | null> {
   try {
-    const raw = await AsyncStorage.getItem(`${NOTE_PREFIX}${id}`);
+    const raw = await secureGetItem(`${NOTE_PREFIX}${id}`);
     return raw ? (JSON.parse(raw) as ClinicalNote) : null;
   } catch {
     return null;
@@ -100,7 +109,7 @@ export async function saveHistoryItem(item: HistoryItem): Promise<void> {
   const filtered = list.filter(existing => existing.id !== item.id);
   const updated = [toIndexEntry(item), ...filtered];
 
-  // Never evict pending unsynced drafts; only trim oldest synced records past soft limit.
+  // Never evict pending unsynced drafts; only trim oldest sealed records past soft limit.
   const kept: HistoryItem[] = [];
   const dropped: HistoryItem[] = [];
   for (const entry of updated) {
@@ -111,63 +120,33 @@ export async function saveHistoryItem(item: HistoryItem): Promise<void> {
     }
   }
 
-  await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(kept));
+  await secureSetItem(INDEX_KEY, JSON.stringify(kept));
   if (item.note) {
-    await AsyncStorage.setItem(
+    await secureSetItem(
       `${NOTE_PREFIX}${item.id}`,
       JSON.stringify(compactNotePayload(item.note)),
     );
   }
   for (const stale of dropped) {
-    await AsyncStorage.removeItem(`${NOTE_PREFIX}${stale.id}`);
+    await secureRemoveItem(`${NOTE_PREFIX}${stale.id}`);
   }
 }
 
-export async function cacheRemoteHistory(remoteItems: HistoryItem[]): Promise<void> {
-  if (remoteItems.length === 0) {
-    return;
-  }
-  try {
-    const localList = await loadHistory();
-    const byId = new Map<string, HistoryItem>();
-    for (const item of remoteItems) {
-      byId.set(item.id, toIndexEntry(item));
-    }
-    for (const item of localList) {
-      if (!byId.has(item.id) || item.status === 'pending') {
-        byId.set(item.id, toIndexEntry(item));
-      }
-    }
-    const merged = Array.from(byId.values()).sort((a, b) =>
-      String(b.time || '').localeCompare(String(a.time || '')),
-    );
-    await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(merged));
-    for (const item of remoteItems) {
-      if (item.note) {
-        await AsyncStorage.setItem(
-          `${NOTE_PREFIX}${item.id}`,
-          JSON.stringify(compactNotePayload(item.note)),
-        );
-      }
-    }
-  } catch {
-    // Non-fatal cache failure; online view still renders fetched records.
-  }
-}
-
-export async function replaceLocalDraftWithSynced(
+export async function replaceLocalDraft(
   draftId: string,
-  syncedItem: HistoryItem,
+  sealedItem: HistoryItem,
 ): Promise<void> {
   const list = await loadHistory();
-  const filtered = list.filter(item => item.id !== draftId && item.id !== syncedItem.id);
-  const kept = [toIndexEntry(syncedItem), ...filtered];
-  await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(kept));
-  await AsyncStorage.removeItem(`${NOTE_PREFIX}${draftId}`);
-  if (syncedItem.note) {
-    await AsyncStorage.setItem(
-      `${NOTE_PREFIX}${syncedItem.id}`,
-      JSON.stringify(compactNotePayload(syncedItem.note)),
+  const filtered = list.filter(item => item.id !== draftId && item.id !== sealedItem.id);
+  const kept = [toIndexEntry(sealedItem), ...filtered];
+  await secureSetItem(INDEX_KEY, JSON.stringify(kept));
+  if (draftId !== sealedItem.id) {
+    await secureRemoveItem(`${NOTE_PREFIX}${draftId}`);
+  }
+  if (sealedItem.note) {
+    await secureSetItem(
+      `${NOTE_PREFIX}${sealedItem.id}`,
+      JSON.stringify(compactNotePayload(sealedItem.note)),
     );
   }
 }
@@ -176,8 +155,8 @@ export async function deleteHistoryItem(id: string): Promise<void> {
   const list = await loadHistory();
   const target = list.find(item => item.id === id);
   const next = list.filter(item => item.id !== id);
-  await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(next));
-  await AsyncStorage.removeItem(`${NOTE_PREFIX}${id}`);
+  await secureSetItem(INDEX_KEY, JSON.stringify(next));
+  await secureRemoveItem(`${NOTE_PREFIX}${id}`);
   if (target?.audioPath) {
     await PdfExport.deleteLocalFile(target.audioPath).catch(() => {});
   }
@@ -186,13 +165,13 @@ export async function deleteHistoryItem(id: string): Promise<void> {
 export async function clearAllLocalRecords(): Promise<void> {
   const list = await loadHistory();
   for (const item of list) {
-    await AsyncStorage.removeItem(`${NOTE_PREFIX}${item.id}`);
+    await secureRemoveItem(`${NOTE_PREFIX}${item.id}`);
     if (item.audioPath) {
       await PdfExport.deleteLocalFile(item.audioPath).catch(() => {});
     }
   }
-  await AsyncStorage.removeItem(INDEX_KEY);
-  await AsyncStorage.removeItem(LEGACY_HISTORY_KEY);
+  await secureRemoveItem(INDEX_KEY);
+  await secureRemoveItem(LEGACY_HISTORY_KEY);
   await clearLocalLedger();
 }
 
@@ -205,6 +184,7 @@ export async function exportLocalBackupJson(): Promise<string> {
   }
   return JSON.stringify(
     {
+      app: 'Cortex Nova',
       exportedAt: new Date().toISOString(),
       count: records.length,
       records,
@@ -212,22 +192,6 @@ export async function exportLocalBackupJson(): Promise<string> {
     null,
     2,
   );
-}
-
-export async function loadBaseUrl(): Promise<string> {
-  try {
-    const raw = await AsyncStorage.getItem(BASE_URL_KEY);
-    const cleaned = raw?.trim().replace(/\/+$/, '');
-    return cleaned || DEFAULT_BASE_URL;
-  } catch {
-    return DEFAULT_BASE_URL;
-  }
-}
-
-export async function saveBaseUrl(url: string): Promise<string> {
-  const cleaned = url.trim().replace(/\/+$/, '') || DEFAULT_BASE_URL;
-  await AsyncStorage.setItem(BASE_URL_KEY, cleaned);
-  return cleaned;
 }
 
 export async function loadProfile(): Promise<ClinicianProfile> {
@@ -255,24 +219,6 @@ export async function saveProfile(profile: ClinicianProfile): Promise<ClinicianP
   return normalized;
 }
 
-export async function loadApiKey(): Promise<string> {
-  try {
-    return (await AsyncStorage.getItem(API_KEY_STORAGE_KEY))?.trim() || '';
-  } catch {
-    return '';
-  }
-}
-
-export async function saveApiKey(key: string): Promise<string> {
-  const trimmed = key.trim();
-  if (!trimmed) {
-    await AsyncStorage.removeItem(API_KEY_STORAGE_KEY);
-    return '';
-  }
-  await AsyncStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
-  return trimmed;
-}
-
 export async function loadMedAsrTermsAccepted(): Promise<boolean> {
   try {
     return (await AsyncStorage.getItem(MEDASR_TERMS_KEY)) === 'true';
@@ -289,19 +235,18 @@ export async function saveMedAsrTermsAccepted(accepted: boolean): Promise<void> 
   }
 }
 
-export async function loadStandaloneMode(): Promise<boolean> {
+export async function loadHistoryLockEnabled(): Promise<boolean> {
   try {
-    const raw = await AsyncStorage.getItem(STANDALONE_MODE_KEY);
-    // Default to 100% standalone on-device mode (no laptop server required in the field).
-    if (raw === null) {
-      return true;
-    }
-    return raw === 'true';
+    return (await AsyncStorage.getItem(HISTORY_LOCK_KEY)) === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
-export async function saveStandaloneMode(enabled: boolean): Promise<void> {
-  await AsyncStorage.setItem(STANDALONE_MODE_KEY, enabled ? 'true' : 'false');
+export async function saveHistoryLockEnabled(enabled: boolean): Promise<void> {
+  if (enabled) {
+    await AsyncStorage.setItem(HISTORY_LOCK_KEY, 'true');
+  } else {
+    await AsyncStorage.removeItem(HISTORY_LOCK_KEY);
+  }
 }

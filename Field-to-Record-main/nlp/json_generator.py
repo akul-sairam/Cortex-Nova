@@ -335,7 +335,21 @@ def _extract_structured_allergies(alerts: list[str], events: list[dict[str, Any]
             continue
         for item in structured:
             alg = item["allergen"].lower()
-            if alg and (alg == med_name or alg in med_name or med_name in alg):
+            matched = bool(alg and (alg == med_name or alg in med_name or med_name in alg))
+            if not matched and alg:
+                cross_groups = (
+                    (("penicillin", "penicillins", "beta-lactam", "beta lactam", "amox"), ("amoxicillin", "ampicillin", "piperacillin", "penicillin", "augmentin")),
+                    (("nsaid", "nsaids", "nonsteroidal", "anti-inflammatory"), ("ibuprofen", "aspirin", "diclofenac", "ketorolac", "mefenamic acid", "naproxen")),
+                    (("salicylate", "salicylates"), ("aspirin",)),
+                    (("opioid", "opioids", "opiate", "opiates", "narcotic"), ("morphine", "fentanyl", "hydromorphone", "codeine", "tramadol", "sufentanil", "alfentanil")),
+                    (("cephalosporin", "cephalosporins"), ("ceftriaxone", "cefepime", "cefazolin")),
+                    (("sulfa", "sulfonamide", "sulfonamides"), ("furosemide", "sulfamethoxazole")),
+                )
+                for alg_keys, drug_keys in cross_groups:
+                    if any(k in alg for k in alg_keys) and any(d in med_name for d in drug_keys):
+                        matched = True
+                        break
+            if matched:
                 conflicts.append({
                     "medication": med_name,
                     "allergen": item["allergen"],

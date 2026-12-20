@@ -54,7 +54,7 @@ export default function BottomNavBar({ activeTab, onSelect, pendingCount = 0 }: 
             activeOpacity={0.78}
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
-            accessibilityLabel={showBadge ? `${tab.label}, ${pendingCount} pending sync` : tab.label}
+            accessibilityLabel={showBadge ? `${tab.label}, ${pendingCount} draft${pendingCount === 1 ? '' : 's'}` : tab.label}
             testID={`tab-${tab.key}`}>
             {active ? <View style={styles.activeIndicator} /> : null}
             <View style={styles.iconWrap}>
@@ -79,7 +79,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderTopWidth: 1.5,
     borderTopColor: colors.border,
-    minHeight: 76,
+    minHeight: 72,
     paddingHorizontal: spacing.xs,
     paddingTop: spacing.xs,
   },

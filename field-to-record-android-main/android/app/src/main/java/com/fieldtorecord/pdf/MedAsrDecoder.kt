@@ -91,7 +91,7 @@ object MedAsrAudioPreprocessor {
      * Gentle, non-destructive proximity expander for Android (0 KB extra ML models).
      * Slightly attenuates distant low-energy frames (floor 0.35x, never hard-zeroed)
      * with smooth attack/release so close-mic paramedic speech stands out while raw
-     * 16 kHz WAV on disk remains completely untouched for optional edge-server Whisper/VAD.
+     * 16 kHz WAV on disk stays untouched for faithful clinical replay.
      */
     fun applyGentleProximityGate(
         samples: FloatArray,
@@ -679,6 +679,7 @@ data class MedAsrDecodeResult(
     val text: String,
     val nBest: List<MedAsrAlternative>,
     val uncertainWords: List<MedAsrUncertainSpan>,
+    val dspMetrics: DspDenoiseResult? = null,
 )
 
 /**

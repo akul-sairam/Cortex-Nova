@@ -368,23 +368,107 @@ object NativePdfRenderer {
         paints: RenderPaintCache,
     ) {
         val titlePaint = paints.textPaint(9f, true, config.textColor)
+        val qrPayload = buildSealQrPayload(block)
+        val qrMatrix = runCatching { QrCodeEncoder.encode(qrPayload) }.getOrNull()
+        val qrBoxSize = if (qrMatrix != null) 78f else 0f
+        val textWidth = if (qrMatrix != null) (width - qrBoxSize - 14f).coerceAtLeast(120f) else width
+
         val layouts = block.entries.map { (key, value) ->
-            staticLayout("$key: $value", width, false, 7f, config.mutedTextColor, paints, true)
+            staticLayout("$key: $value", textWidth, false, 7f, config.mutedTextColor, paints, true)
         }
-        val firstEntryHeight = (layouts.firstOrNull()?.height ?: 0) + 4f
-        if (builder.remaining() < 22f + firstEntryHeight) {
+        val entriesHeight = layouts.sumOf { (it.height + 4).toDouble() }.toFloat()
+        val sectionHeight = maxOf(entriesHeight, qrBoxSize) + 28f
+        val sigHeight = 56f
+        if (builder.remaining() < sectionHeight + sigHeight) {
             builder.startNewPageIfUsed()
         }
-        builder.emit(20f) { canvas, top ->
-            canvas.drawText(block.title, config.marginPt, top + 12f, titlePaint)
-        }
-        layouts.forEach { layout ->
-            val h = layout.height + 4f
-            builder.emit(h) { canvas, top ->
+        builder.emit(sectionHeight) { canvas, top ->
+            val cardTop = top
+            val cardBottom = top + sectionHeight - 6f
+            val bgPaint = Paint().apply {
+                color = 0xFFF8FAFC.toInt()
+                style = Paint.Style.FILL
+            }
+            val borderPaint = Paint().apply {
+                color = config.borderColor
+                style = Paint.Style.STROKE
+                strokeWidth = 0.8f
+            }
+            canvas.drawRect(config.marginPt, cardTop, config.marginPt + width, cardBottom, bgPaint)
+            canvas.drawRect(config.marginPt, cardTop, config.marginPt + width, cardBottom, borderPaint)
+
+            canvas.drawText(block.title, config.marginPt + 8f, cardTop + 14f, titlePaint)
+            var cursor = cardTop + 22f
+            layouts.forEach { layout ->
                 canvas.save()
-                canvas.translate(config.marginPt, top)
+                canvas.translate(config.marginPt + 8f, cursor)
                 layout.draw(canvas)
                 canvas.restore()
+                cursor += layout.height + 4f
+            }
+            if (qrMatrix != null) {
+                drawQrOnCanvas(
+                    canvas = canvas,
+                    matrix = qrMatrix,
+                    left = config.marginPt + width - qrBoxSize - 8f,
+                    top = cardTop + 8f,
+                    size = qrBoxSize,
+                )
+            }
+        }
+        // Dedicated clinician sign-off & receiving nurse handover lines.
+        builder.emit(sigHeight) { canvas, top ->
+            val labelPaint = paints.textPaint(7f, true, config.mutedTextColor)
+            val linePaint = paints.rowBorderPaint
+            val colGap = 24f
+            val colW = (width - colGap) / 2f
+            val lineY = top + 34f
+            canvas.drawText("HANDOVER SIGN-OFF · CLINICIAN", config.marginPt, top + 12f, labelPaint)
+            canvas.drawLine(config.marginPt, lineY, config.marginPt + colW, lineY, linePaint)
+            canvas.drawText("Name / Signature / Time", config.marginPt, lineY + 11f, paints.textPaint(6.5f, false, config.mutedTextColor))
+
+            val rightX = config.marginPt + colW + colGap
+            canvas.drawText("RECEIVED BY · TRIAGE / ED RN", rightX, top + 12f, labelPaint)
+            canvas.drawLine(rightX, lineY, rightX + colW, lineY, linePaint)
+            canvas.drawText("Name / Signature / Time", rightX, lineY + 11f, paints.textPaint(6.5f, false, config.mutedTextColor))
+        }
+    }
+
+    private fun buildSealQrPayload(block: SealBlock): String {
+        val entries = block.entries.toMap()
+        val hash = entries.entries.firstOrNull { it.key.contains("Block Hash", ignoreCase = true) }?.value ?: ""
+        val status = entries.entries.firstOrNull { it.key.contains("Status", ignoreCase = true) }?.value ?: ""
+        return "CORTEX_NOVA|${hash.take(32)}|${status.take(40)}"
+    }
+
+    private fun drawQrOnCanvas(
+        canvas: Canvas,
+        matrix: Array<BooleanArray>,
+        left: Float,
+        top: Float,
+        size: Float,
+    ) {
+        val whitePaint = Paint().apply {
+            color = 0xFFFFFFFF.toInt()
+            style = Paint.Style.FILL
+        }
+        val darkPaint = Paint().apply {
+            color = 0xFF000000.toInt()
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(left, top, left + size, top + size, whitePaint)
+        val n = matrix.size
+        val quiet = 2f
+        val moduleSize = size / (n + quiet * 2f)
+        val startX = left + quiet * moduleSize
+        val startY = top + quiet * moduleSize
+        for (r in 0 until n) {
+            for (c in 0 until n) {
+                if (matrix[r][c]) {
+                    val x = startX + c * moduleSize
+                    val y = startY + r * moduleSize
+                    canvas.drawRect(x, y, x + moduleSize + 0.1f, y + moduleSize + 0.1f, darkPaint)
+                }
             }
         }
     }
@@ -418,9 +502,10 @@ object NativePdfRenderer {
         paints: RenderPaintCache,
     ) {
         val header = blocks.filterIsInstance<HeaderBannerBlock>().firstOrNull()
-        val title = header?.title ?: "Document"
+        val title = header?.title ?: "Cortex Nova Document"
+        val displayTitle = if (title.contains("Cortex Nova", ignoreCase = true)) title else "Cortex Nova · $title"
         val titlePaint = paints.textPaint(8f, true, config.textColor)
-        canvas.drawText(title.take(70), config.marginPt, config.marginPt + 8f, titlePaint)
+        canvas.drawText(displayTitle.take(78), config.marginPt, config.marginPt + 8f, titlePaint)
         val statusAccent = when (header?.statusSeverity) {
             PdfStatusSeverity.CRITICAL -> config.criticalColor
             PdfStatusSeverity.WARNING -> config.warningColor
@@ -454,7 +539,7 @@ object NativePdfRenderer {
         val y = config.pageSize.pointsHeight - config.marginPt + 4f
         val paint = paints.textPaint(7f, false, config.mutedTextColor)
         canvas.drawText(
-            "$documentId | $generatedAt | Page $pageNumber of $totalPages",
+            "Cortex Nova | $documentId | $generatedAt | Page $pageNumber of $totalPages",
             config.marginPt,
             y,
             paint,
@@ -471,20 +556,37 @@ object NativePdfRenderer {
         val accent = when (block.statusSeverity) {
             PdfStatusSeverity.CRITICAL -> config.criticalColor
             PdfStatusSeverity.WARNING -> config.warningColor
-            PdfStatusSeverity.NORMAL -> config.textColor
+            PdfStatusSeverity.NORMAL -> 0xFF059669.toInt()
         }
-        val paint = paints.textPaint(16f, true, config.textColor)
-        canvas.drawText(block.title.take(90), config.marginPt, startY + 18f, paint)
+        val bannerW = config.pageSize.pointsWidth - config.marginPt * 2f
+        val barPaint = Paint().apply {
+            color = accent
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(config.marginPt, startY, config.marginPt + 5f, startY + 68f, barPaint)
+        val tintPaint = Paint().apply {
+            color = when (block.statusSeverity) {
+                PdfStatusSeverity.CRITICAL -> 0xFFFEF2F2.toInt()
+                PdfStatusSeverity.WARNING -> 0xFFFFFBEB.toInt()
+                PdfStatusSeverity.NORMAL -> 0xFFECFDF5.toInt()
+            }
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(config.marginPt + 5f, startY, config.marginPt + bannerW, startY + 68f, tintPaint)
+
+        val textX = config.marginPt + 12f
+        val paint = paints.textPaint(15f, true, config.textColor)
+        canvas.drawText(block.title.take(72), textX, startY + 20f, paint)
         var cursorY = startY + 34f
         if (block.subtitle.isNotBlank()) {
             val subtitlePaint = paints.textPaint(8f, false, config.mutedTextColor)
-            canvas.drawText(block.subtitle.take(110), config.marginPt, cursorY, subtitlePaint)
-            cursorY += 14f
+            canvas.drawText(block.subtitle.take(100), textX, cursorY, subtitlePaint)
+            cursorY += 13f
         }
         val meta = paints.textPaint(8f, false, config.mutedTextColor)
-        canvas.drawText("${block.documentId} | ${block.generatedAt}", config.marginPt, cursorY, meta)
+        canvas.drawText("${block.documentId} | ${block.generatedAt}", textX, cursorY, meta)
         val status = paints.textPaint(8f, true, accent)
-        canvas.drawText(block.statusTag.take(40), config.marginPt, cursorY + 18f, status)
+        canvas.drawText(block.statusTag.take(40), textX, cursorY + 15f, status)
     }
 
     private fun measureTableRow(

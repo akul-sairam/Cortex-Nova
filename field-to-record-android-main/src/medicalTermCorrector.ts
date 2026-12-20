@@ -1,3 +1,5 @@
+import medLexicon from './data/med_lexicon.json';
+
 /**
  * Lightweight, safe post-ASR medical term suggestion engine (< 15 KB, zero deps).
  *
@@ -143,6 +145,44 @@ const KNOWN_TYPOS: Record<string, string> = {
   hyperglecemia: 'hyperglycemia',
   dyspnoea: 'dyspnea',
 };
+
+const PHONETIC_BRAND_PHRASES: Record<string, string> = {};
+for (const [phrase, canonical] of Object.entries(medLexicon.phonetic_brand_phrases ?? {})) {
+  PHONETIC_BRAND_PHRASES[phrase.toLowerCase()] = canonical;
+}
+
+const LEXICON_TERMS = new Set<string>();
+for (const entry of medLexicon.single_brands ?? []) {
+  const skipBare = Boolean((entry as { require_strength_or_cue?: boolean }).require_strength_or_cue);
+  if (!skipBare) {
+    LEXICON_TERMS.add(entry.brand.toLowerCase());
+  }
+  LEXICON_TERMS.add(entry.generic.toLowerCase());
+  for (const alias of entry.aliases ?? []) {
+    const clean = alias.toLowerCase().trim();
+    if (!clean) continue;
+    if (clean.includes(' ')) {
+      PHONETIC_BRAND_PHRASES[clean] = entry.display;
+    } else if (!KNOWN_TYPOS[clean] && !clean.includes('-') && !/\d/.test(clean)) {
+      KNOWN_TYPOS[clean] = entry.display;
+    }
+  }
+}
+for (const entry of medLexicon.combination_brands ?? []) {
+  LEXICON_TERMS.add(entry.brand.toLowerCase());
+  for (const ing of entry.default_ingredients ?? []) {
+    LEXICON_TERMS.add(ing.generic.toLowerCase());
+  }
+  for (const alias of entry.aliases ?? []) {
+    const clean = alias.toLowerCase().trim();
+    if (!clean) continue;
+    if (clean.includes(' ')) {
+      PHONETIC_BRAND_PHRASES[clean] = entry.display;
+    } else if (!KNOWN_TYPOS[clean] && !clean.includes('-') && !/\d/.test(clean)) {
+      KNOWN_TYPOS[clean] = entry.display;
+    }
+  }
+}
 
 const FUSED_PREFIXES = [
   'administered', 'administer', 'gave', 'given', 'give', 'started', 'start',
@@ -349,8 +389,10 @@ function buildLexiconEntry(term: string): LexiconEntry {
   };
 }
 
-const LEXICON: LexiconEntry[] = MEDICAL_TERMS.map(buildLexiconEntry);
-const EXACT_TERMS = new Set(MEDICAL_TERMS.map(t => t.toLowerCase()));
+const LEXICON: LexiconEntry[] = Array.from(
+  new Set([...MEDICAL_TERMS, ...LEXICON_TERMS]),
+).map(buildLexiconEntry);
+const EXACT_TERMS = new Set([...MEDICAL_TERMS, ...LEXICON_TERMS].map(t => t.toLowerCase()));
 
 type WordToken = {
   raw: string;
@@ -473,6 +515,21 @@ export function findMedicalTermSuggestions(
 
       const phrase = slice.map(t => t.lower).join(' ');
       if (exactTerms.has(phrase)) {
+        occupied.push([start, end]);
+        continue;
+      }
+      const mappedPhrase = PHONETIC_BRAND_PHRASES[phrase];
+      if (mappedPhrase) {
+        const original = text.slice(start, end);
+        suggestions.push({
+          id: `${start}-${end}-brand-${mappedPhrase.toLowerCase()}`,
+          start,
+          end,
+          original,
+          replacement: preserveLeadCase(original, mappedPhrase),
+          ambiguous: false,
+          reason: 'phonetic',
+        });
         occupied.push([start, end]);
         continue;
       }

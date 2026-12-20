@@ -362,7 +362,45 @@ const getStatus = (text: string): string => {
   return ACTION_PATTERNS.find(([pattern]) => pattern.test(text))?.[1] ?? 'NEEDS_REVIEW';
 };
 
-const getTime = (text: string): string => text.match(TIME_PATTERN)?.[0]?.trim() ?? 'Unspecified';
+const RELATIVE_TIME_RE =
+  /\b(?:just\s+now|half\s+an\s+hour\s+ago|(\d{1,3})\s*(min(?:ute)?s?|hrs?|hours?)\s+ago)\b/i;
+
+const formatClockHm = (date: Date): string => {
+  const h = String(date.getHours()).padStart(2, '0');
+  const m = String(date.getMinutes()).padStart(2, '0');
+  return `${h}:${m}`;
+};
+
+const getTime = (text: string, referenceNow: Date = new Date()): string => {
+  const abs = text.match(TIME_PATTERN)?.[0]?.trim();
+  if (abs) {
+    return abs;
+  }
+  const rel = text.match(RELATIVE_TIME_RE);
+  if (rel) {
+    const phrase = rel[0].trim();
+    const resolved = new Date(referenceNow.getTime());
+    if (/just\s+now/i.test(phrase)) {
+      return `Just now (~${formatClockHm(resolved)})`;
+    }
+    if (/half\s+an\s+hour/i.test(phrase)) {
+      resolved.setMinutes(resolved.getMinutes() - 30);
+      return `${phrase} (~${formatClockHm(resolved)})`;
+    }
+    const amt = Number(rel[1]);
+    const unit = (rel[2] || '').toLowerCase();
+    if (Number.isFinite(amt) && amt >= 0 && amt <= 720) {
+      if (unit.startsWith('h')) {
+        resolved.setHours(resolved.getHours() - amt);
+      } else {
+        resolved.setMinutes(resolved.getMinutes() - amt);
+      }
+      return `${phrase} (~${formatClockHm(resolved)})`;
+    }
+    return phrase;
+  }
+  return 'Unspecified';
+};
 
 const extractReason = (text: string): string | null => {
   const m = text.match(/\b(?:due\s+to|because\s+of|for)\s+([^,.;!?]+)/i);
@@ -504,6 +542,52 @@ const extractIncident = (text: string): IncidentInfo => {
   };
 };
 
+const ALLERGY_CLASS_MAP: Array<{ allergyKeywords: string[]; drugs: string[] }> = [
+  {
+    allergyKeywords: ['penicillin', 'penicillins', 'beta-lactam', 'beta lactam', 'amox'],
+    drugs: ['amoxicillin', 'ampicillin', 'piperacillin', 'penicillin', 'augmentin'],
+  },
+  {
+    allergyKeywords: ['nsaid', 'nsaids', 'nonsteroidal', 'anti-inflammatory'],
+    drugs: ['ibuprofen', 'aspirin', 'diclofenac', 'ketorolac', 'mefenamic acid', 'naproxen'],
+  },
+  {
+    allergyKeywords: ['salicylate', 'salicylates'],
+    drugs: ['aspirin'],
+  },
+  {
+    allergyKeywords: ['opioid', 'opioids', 'opiate', 'opiates', 'narcotic'],
+    drugs: ['morphine', 'fentanyl', 'hydromorphone', 'codeine', 'tramadol', 'sufentanil', 'alfentanil'],
+  },
+  {
+    allergyKeywords: ['cephalosporin', 'cephalosporins'],
+    drugs: ['ceftriaxone', 'cefepime', 'cefazolin'],
+  },
+  {
+    allergyKeywords: ['sulfa', 'sulfonamide', 'sulfonamides'],
+    drugs: ['furosemide', 'sulfamethoxazole'],
+  },
+];
+
+const checkAllergyDrugConflict = (allergenRaw: string, medRaw: string): boolean => {
+  const algName = allergenRaw.toLowerCase();
+  const medName = medRaw.toLowerCase();
+  if (!algName || !medName) {
+    return false;
+  }
+  if (algName === medName || algName.includes(medName) || medName.includes(algName)) {
+    return true;
+  }
+  for (const group of ALLERGY_CLASS_MAP) {
+    const algHits = group.allergyKeywords.some(k => algName.includes(k));
+    const medHits = group.drugs.some(d => medName.includes(d));
+    if (algHits && medHits) {
+      return true;
+    }
+  }
+  return false;
+};
+
 const extractStructuredAllergies = (
   alerts: string[],
   entry: NoteEntry[],
@@ -537,11 +621,14 @@ const extractStructuredAllergies = (
     if (e.status === 'NOT_ADMINISTERED' || e.status === 'WITHHELD') {
       continue;
     }
-    const medName = e.drug.toLowerCase();
     for (const alg of structured) {
-      const algName = alg.allergen.toLowerCase();
-      if (algName && (algName === medName || algName.includes(medName) || medName.includes(algName))) {
-        conflicts.push({ medication: e.drug, allergen: alg.allergen, severity: alg.severity });
+      if (checkAllergyDrugConflict(alg.allergen, e.drug)) {
+        const dup = conflicts.some(
+          c => c.medication.toLowerCase() === e.drug.toLowerCase() && c.allergen.toLowerCase() === alg.allergen.toLowerCase(),
+        );
+        if (!dup) {
+          conflicts.push({ medication: e.drug, allergen: alg.allergen, severity: alg.severity });
+        }
       }
     }
   }
@@ -558,7 +645,7 @@ const ORDINAL_ATTEMPT_MAP: Record<string, number> = {
 const PROC_PAST_HISTORY_RE =
   /\b(?:history\s+of|prior|previous|pmh\b|last\s+(?:week|month|year))\s*(?:(?!\b(?:and|but|then|however)\b)[^,.;!?]){0,24}$/i;
 const ALLERGY_OR_HISTORY_PREFIX_RE =
-  /\b(?:allergic\s+to|allergy\s*(?:to|:)|history\s+of|pmh\b|home\s+med(?:ication)?s?[:\s]|takes)\s*(?:(?!\b(?:and|but|then|however)\b)[^,.;!?])*$/i;
+  /\b(?:allergic\s+to|allergy\s*(?:to|:)|history\s+of|pmh\b|home\s+med(?:ication)?s?[:\s]|daily\s+med(?:ication)?s?[:\s]|known\s+(?:diabetic|hypertensive)\s+on|takes|regularly\s+takes)\s*(?:(?!\b(?:and|but|then|however)\b)[^,.;!?])*$/i;
 
 const extractProcedureDetailsText = (sentence: string): string | null => {
   const parts: string[] = [];
@@ -650,31 +737,41 @@ const extractVitals = (transcript: string): VitalEntry[] => {
     const sys = Number(bp[1]);
     const dia = Number(bp[2]);
     if (sys >= 30 && sys <= 300 && dia >= 20 && dia <= 200 && sys > dia) {
+      const severity: VitalEntry['severity'] =
+        sys >= 180 || dia >= 120 || sys < 80
+          ? 'CRIT'
+          : sys >= 140 || dia >= 90
+          ? 'HIGH'
+          : sys <= 90 || dia <= 60
+          ? 'LOW'
+          : 'NORMAL';
       found.push({
         pos: bp.index ?? 0,
         entry: {
           label: 'BP',
           value: `${sys}/${dia}`,
           unit: 'mmHg',
-          abnormal: sys >= 140 || sys <= 90 || dia >= 90 || dia <= 60,
+          abnormal: severity !== 'NORMAL',
+          severity,
         },
       });
     }
   }
-  const rules: Array<{ label: string; unit: string; re: RegExp; valid: (v: number) => boolean; abnormal: (v: number) => boolean }> = [
-    { label: 'HR', unit: 'bpm', re: /\b(?:HR|heart\s*rate|pulse)\s*(?:is|of|:)?\s*(\d{2,3})\b/gi, valid: v => v >= 20 && v <= 300, abnormal: v => v >= 100 || v <= 50 },
-    { label: 'SpO2', unit: '%', re: /\b(?:SpO2|sp02|oxygen\s+saturation|O2\s+sats?|sats?)\s*(?:is|of|:)?\s*(\d{2,3})\s*%?/gi, valid: v => v >= 30 && v <= 100, abnormal: v => v < 94 },
-    { label: 'RR', unit: '/min', re: /\b(?:RR|respiratory\s+rate|respirations)\s*(?:is|of|:)?\s*(\d{1,2})\b/gi, valid: v => v >= 4 && v <= 80, abnormal: v => v >= 22 || v <= 10 },
-    { label: 'GCS', unit: '/15', re: /\b(?:GCS|Glasgow(?:\s+Coma\s+Scale)?)\s*(?:is|of|:)?\s*(\d{1,2})\b/gi, valid: v => v >= 3 && v <= 15, abnormal: v => v < 15 },
-    { label: 'EtCO2', unit: 'mmHg', re: /\b(?:EtCO2|end[-\s]?tidal\s+CO2)\s*(?:is|of|:)?\s*(\d{1,3})\b/gi, valid: v => v >= 5 && v <= 120, abnormal: v => v < 35 || v > 45 },
+  const rules: Array<{ label: string; unit: string; re: RegExp; valid: (v: number) => boolean; classify: (v: number) => NonNullable<VitalEntry['severity']> }> = [
+    { label: 'HR', unit: 'bpm', re: /\b(?:HR|heart\s*rate|pulse)\s*(?:is|of|:)?\s*(\d{2,3})\b/gi, valid: v => v >= 20 && v <= 300, classify: v => v >= 140 || v < 40 ? 'CRIT' : v >= 100 ? 'HIGH' : v <= 50 ? 'LOW' : 'NORMAL' },
+    { label: 'SpO2', unit: '%', re: /\b(?:SpO2|sp02|oxygen\s+saturation|O2\s+sats?|sats?)\s*(?:is|of|:)?\s*(\d{2,3})\s*%?/gi, valid: v => v >= 30 && v <= 100, classify: v => v < 90 ? 'CRIT' : v < 94 ? 'LOW' : 'NORMAL' },
+    { label: 'RR', unit: '/min', re: /\b(?:RR|respiratory\s+rate|respirations)\s*(?:is|of|:)?\s*(\d{1,2})\b/gi, valid: v => v >= 4 && v <= 80, classify: v => v >= 30 || v <= 8 ? 'CRIT' : v >= 22 ? 'HIGH' : v <= 10 ? 'LOW' : 'NORMAL' },
+    { label: 'GCS', unit: '/15', re: /\b(?:GCS|Glasgow(?:\s+Coma\s+Scale)?)\s*(?:is|of|:)?\s*(\d{1,2})\b/gi, valid: v => v >= 3 && v <= 15, classify: v => v <= 8 ? 'CRIT' : v < 15 ? 'LOW' : 'NORMAL' },
+    { label: 'EtCO2', unit: 'mmHg', re: /\b(?:EtCO2|end[-\s]?tidal\s+CO2)\s*(?:is|of|:)?\s*(\d{1,3})\b/gi, valid: v => v >= 5 && v <= 120, classify: v => v > 55 || v < 25 ? 'CRIT' : v > 45 ? 'HIGH' : v < 35 ? 'LOW' : 'NORMAL' },
   ];
   for (const r of rules) {
     for (const m of transcript.matchAll(r.re)) {
       const val = Number(m[1]);
       if (r.valid(val)) {
+        const severity = r.classify(val);
         found.push({
           pos: m.index ?? 0,
-          entry: { label: r.label, value: String(val), unit: r.unit, abnormal: r.abnormal(val) },
+          entry: { label: r.label, value: String(val), unit: r.unit, abnormal: severity !== 'NORMAL', severity },
         });
       }
     }
@@ -683,13 +780,17 @@ const extractVitals = (transcript: string): VitalEntry[] => {
     const val = Number(m[1]);
     const scale = m[2].toUpperCase();
     if ((scale === 'C' && val >= 25 && val <= 45) || (scale === 'F' && val >= 77 && val <= 113)) {
+      const cVal = scale === 'C' ? val : (val - 32) * (5 / 9);
+      const severity: VitalEntry['severity'] =
+        cVal >= 40 || cVal < 35 ? 'CRIT' : cVal >= 38 ? 'HIGH' : cVal < 36 ? 'LOW' : 'NORMAL';
       found.push({
         pos: m.index ?? 0,
         entry: {
           label: 'Temp',
           value: String(val),
           unit: `°${scale}`,
-          abnormal: scale === 'C' ? val >= 38 || val < 36 : val >= 100.4 || val < 96.8,
+          abnormal: severity !== 'NORMAL',
+          severity,
         },
       });
     }
@@ -699,13 +800,17 @@ const extractVitals = (transcript: string): VitalEntry[] => {
     const rawUnit = (m[2] || '').toLowerCase();
     const isMmol = rawUnit.startsWith('mmol') || (m[1].includes('.') && val < 40 && !rawUnit);
     if (isMmol ? val >= 0.5 && val <= 55 : val >= 10 && val <= 1000) {
+      const severity: VitalEntry['severity'] = isMmol
+        ? val < 3.0 || val > 22.0 ? 'CRIT' : val < 3.9 ? 'LOW' : val > 11.1 ? 'HIGH' : 'NORMAL'
+        : val < 54 || val > 400 ? 'CRIT' : val < 70 ? 'LOW' : val > 200 ? 'HIGH' : 'NORMAL';
       found.push({
         pos: m.index ?? 0,
         entry: {
           label: 'Glucose',
           value: String(val),
           unit: isMmol ? 'mmol/L' : 'mg/dL',
-          abnormal: isMmol ? val < 3.9 || val > 11.1 : val < 70 || val > 200,
+          abnormal: severity !== 'NORMAL',
+          severity,
         },
       });
     }
@@ -713,9 +818,10 @@ const extractVitals = (transcript: string): VitalEntry[] => {
   for (const m of transcript.matchAll(/\bpain(?:\s+score|\s+level)?\s*(?:is|of|:)?\s*(\d{1,2})\s*(?:\/|out\s+of)\s*10\b/gi)) {
     const score = Number(m[1]);
     if (score >= 0 && score <= 10) {
+      const severity: VitalEntry['severity'] = score >= 9 ? 'CRIT' : score >= 7 ? 'HIGH' : 'NORMAL';
       found.push({
         pos: m.index ?? 0,
-        entry: { label: 'Pain', value: `${score}/10`, unit: 'NRS', abnormal: score >= 7 },
+        entry: { label: 'Pain', value: `${score}/10`, unit: 'NRS', abnormal: severity !== 'NORMAL', severity },
       });
     }
   }
@@ -766,13 +872,44 @@ const extractAlerts = (transcript: string): string[] => {
 const extractHistoricalContext = (transcript: string): string[] => {
   const items: string[] = [];
   const stopRe = /\b(?:given|administered|gave|allergic|allergy|started|performed|bp|hr|spo2|rr|gcs|temp)\b/i;
-  for (const m of transcript.matchAll(/\b(?:past\s+medical\s+history\s*(?:of|:)?|history\s+of|PMH\s*:?|home\s+med(?:ication)?s?\s*:?|takes)\s*([^.;!?\n]+)/gi)) {
+  const pushClean = (val: string) => {
+    const cleaned = val.trim().replace(/^[ ,]+|[ ,]+$/g, '');
+    if (cleaned && !items.some(existing => existing.toLowerCase() === cleaned.toLowerCase())) {
+      items.push(cleaned);
+    }
+  };
+  for (const m of transcript.matchAll(/\b(?:past\s+medical\s+history\s*(?:of|:)?|history\s+of|PMH\s*:?|home\s+med(?:ication)?s?\s*:?|daily\s+med(?:ication)?s?\s*:?|regularly\s+takes|takes|known\s+(?:case\s+of|diabetic|hypertensive|asthmatic|cardiac))\s*([^.;!?\n]*)/gi)) {
     const prefix = transcript.slice(Math.max(0, (m.index ?? 0) - 28), m.index ?? 0);
     if (/\b(?:no|not|den(?:y|ies|ied)|negative\s+for|without)\s*$/i.test(prefix)) {
       continue;
     }
-    const raw = m[1].trim();
-    if (/^takes/i.test(m[0]) && /^\d+\s*(?:min|sec|hr|hour|day)|^(?:effect|place|care|time)\b/i.test(raw)) {
+    const lead = m[0].trim();
+    const raw = (m[1] || '').trim();
+    if (/^takes/i.test(lead) && /^\d+\s*(?:min|sec|hr|hour|day)|^(?:effect|place|care|time)\b/i.test(raw)) {
+      continue;
+    }
+    if (/^known\s+diabetic/i.test(lead)) {
+      pushClean('Diabetes');
+      const onMed = raw.match(/^\s*on\s+([^,.;!?\n]+)/i);
+      if (onMed && !stopRe.test(onMed[1])) {
+        pushClean(`Home med: ${onMed[1].trim()}`);
+      }
+      continue;
+    }
+    if (/^known\s+hypertensive/i.test(lead)) {
+      pushClean('Hypertension');
+      const onMed = raw.match(/^\s*on\s+([^,.;!?\n]+)/i);
+      if (onMed && !stopRe.test(onMed[1])) {
+        pushClean(`Home med: ${onMed[1].trim()}`);
+      }
+      continue;
+    }
+    if (/^known\s+asthmatic/i.test(lead)) {
+      pushClean('Asthma');
+      continue;
+    }
+    if (/^known\s+cardiac/i.test(lead)) {
+      pushClean('Cardiac history');
       continue;
     }
     for (const part of raw.split(/,\s*|\band\b\s+/i)) {
@@ -780,9 +917,7 @@ const extractHistoricalContext = (transcript: string): string[] => {
       if (!cleaned || stopRe.test(cleaned)) {
         break;
       }
-      if (!items.includes(cleaned)) {
-        items.push(cleaned);
-      }
+      pushClean(cleaned);
     }
   }
   return items;

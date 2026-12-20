@@ -9,11 +9,6 @@ export type PdfExportOutput = {
   durationMs: number;
 };
 
-export type NativeUploadResponse = {
-  status: number;
-  body: string;
-};
-
 export type LiveAudioRecording = {
   audioPath: string;
 };
@@ -45,10 +40,27 @@ export type MedAsrUncertainSpan = {
   confidence: number;
 };
 
+export type MedAsrDspMetrics = {
+  snrBeforeDb: number;
+  snrAfterDb: number;
+  snrGainDb: number;
+  rawDurationS: number;
+  keptDurationS: number;
+  filteredDurationS: number;
+  filteredSegments: Array<{
+    startS: number;
+    endS: number;
+    reason: string;
+    rms: number;
+    peakRatio: number;
+  }>;
+};
+
 export type MedAsrDetailedResult = {
   text: string;
   nBest: MedAsrAlternative[];
   uncertainWords: MedAsrUncertainSpan[];
+  dspMetrics?: MedAsrDspMetrics | null;
 };
 
 export type DemoWavSelection = {
@@ -66,6 +78,16 @@ export type LocalStorageStats = {
   modelBytes: number;
   audioBytes: number;
   cacheBytes: number;
+};
+
+export type SecurityPosture = {
+  encryptionAlgorithm: string;
+  keyBacking: string;
+  strongBox: boolean;
+  deviceLockConfigured: boolean;
+  internetPermissionDeclared: boolean;
+  flagSecureEnabled: boolean;
+  auditAlgorithm: string;
 };
 
 type PdfExportNativeModule = {
@@ -90,15 +112,15 @@ type PdfExportNativeModule = {
   listBundledLicenses?(): Promise<string[]>;
   getBundledLicenseText?(fileName: string): Promise<string>;
   getLocalStorageStats?(): Promise<LocalStorageStats>;
+  encryptSensitiveText?(plainText: string): Promise<string>;
+  decryptSensitiveText?(envelope: string): Promise<string>;
+  getSecurityPosture?(): Promise<SecurityPosture>;
+  confirmDeviceCredential?(title: string, description: string): Promise<boolean>;
+  compressQrPayload?(rawJson: string): Promise<string>;
+  decompressQrPayload?(payload: string): Promise<string>;
+  listBundledDemoWavs?(): Promise<string[]>;
+  loadBundledDemoWav?(assetName: string): Promise<DemoWavSelection>;
   deleteLocalFile(filePath: string): Promise<boolean>;
-  uploadMultipartFile?(
-    urlString: string,
-    filePath: string,
-    fieldName: string,
-    fileName: string,
-    mimeType: string,
-    timeoutMs: number,
-  ): Promise<NativeUploadResponse>;
   startLiveAudioCapture?(): Promise<string>;
   stopLiveAudioCapture?(): Promise<LiveAudioRecording>;
   pauseLiveAudioCapture?(): Promise<boolean>;
@@ -323,18 +345,62 @@ export const PdfExport = {
     const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
     return mod?.deleteLocalFile ? mod.deleteLocalFile(filePath) : Promise.resolve(false);
   },
-  uploadMultipartFile(
-    urlString: string,
-    filePath: string,
-    fieldName: string,
-    fileName: string,
-    mimeType: string,
-    timeoutMs: number,
-  ): Promise<NativeUploadResponse> | null {
-    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
-    if (mod?.uploadMultipartFile) {
-      return mod.uploadMultipartFile(urlString, filePath, fieldName, fileName, mimeType, timeoutMs);
+  encryptSensitiveText(plainText: string): Promise<string> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(plainText);
     }
-    return null;
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.encryptSensitiveText ? mod.encryptSensitiveText(plainText) : Promise.resolve(plainText);
+  },
+  decryptSensitiveText(envelope: string): Promise<string> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(envelope);
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.decryptSensitiveText ? mod.decryptSensitiveText(envelope) : Promise.resolve(envelope);
+  },
+  getSecurityPosture(): Promise<SecurityPosture | null> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(null);
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.getSecurityPosture ? mod.getSecurityPosture() : Promise.resolve(null);
+  },
+  confirmDeviceCredential(title: string, description: string): Promise<boolean> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(true);
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.confirmDeviceCredential
+      ? mod.confirmDeviceCredential(title, description)
+      : Promise.resolve(true);
+  },
+  compressQrPayload(rawJson: string): Promise<string> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(rawJson);
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.compressQrPayload ? mod.compressQrPayload(rawJson) : Promise.resolve(rawJson);
+  },
+  decompressQrPayload(payload: string): Promise<string> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(payload);
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.decompressQrPayload ? mod.decompressQrPayload(payload) : Promise.resolve(payload);
+  },
+  listBundledDemoWavs(): Promise<string[]> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve([]);
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.listBundledDemoWavs ? mod.listBundledDemoWavs() : Promise.resolve([]);
+  },
+  loadBundledDemoWav(assetName: string): Promise<DemoWavSelection> | null {
+    if (Platform.OS !== 'android') {
+      return null;
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.loadBundledDemoWav ? mod.loadBundledDemoWav(assetName) : null;
   },
 };

@@ -1,7 +1,9 @@
-# MedicScribe EMS • Offline Edge Clinical Handover System
-### Voice-to-Text, Clinical Text-to-JSON, On-Device PDF Export & Android Field App
+# Cortex Nova • Offline Edge Clinical Handover System
+### Voice-to-Text, Clinical Text-to-JSON, AES-256-GCM + SHA-256 Audit, On-Device PDF & Air-Gapped QR
 
-An offline, edge-deployed clinical dictation and handover system linking four modular components with zero cloud dependency:
+> **Docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [BENCHMARKS.md](BENCHMARKS.md) · [docs/PITCH_AND_FAQ.md](docs/PITCH_AND_FAQ.md) · [implementation_plan.md](implementation_plan.md) · Build release APK: `.\scripts\build_release_apk.ps1 -AllowDebugSign`
+
+An offline, edge-deployed clinical dictation and handover system linking four modular components with zero cloud dependency (the Android release APK removes `INTERNET`, `ACCESS_NETWORK_STATE`, and `ACCESS_WIFI_STATE` permissions completely):
 
 1. **Voice-to-Text (`speech-to-text-engine-main/`)** — Silero VAD v5 ONNX (`silero_vad.onnx`) + `faster-whisper` (`Systran/faster-whisper-base.en` INT8, `HF_HUB_OFFLINE=1`) + clinical ITN post-processing + in-memory `wave` and PyAV container decoding (`.wav`, `.mp4`, `.m4a`, `.aac`, `.ogg`, `.webm`) with anti-hallucination thresholds and silence gating. The standalone Android app records 16 kHz mono WAV directly (with a live level meter) and runs a bundled INT8 MedASR model with audio conditioning, pause-aware chunking, EMS hotword-biased CTC prefix beam search, and flagged post-ASR medical term suggestions.
 2. **Text-to-JSON (`Field-to-Record-main/`)** — Deterministic clinical NLP pipeline (`event_segmenter.py`, `rule_extractor.py`, `negation_detector.py`, `normalizer.py`, `entity_linker.py`) + optional offline biomedical NER (`d4data/biomedical-ner-all`) producing structured JSON conforming to `clinical_event_schema.json`.

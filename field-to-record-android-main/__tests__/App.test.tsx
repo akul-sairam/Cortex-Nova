@@ -54,9 +54,7 @@ jest.mock('react-native-safe-area-context', () => {
 });
 
 import App from '../App';
-import { checkBackend, extractNote, transcribeAudio } from '../src/api';
-import { connectLiveTranscription } from '../src/liveTranscription';
-import { NativeModules } from 'react-native';
+import { extractNote } from '../src/api';
 import {
   countPendingDrafts,
   loadHistory,
@@ -70,25 +68,13 @@ beforeEach(() => {
   for (const key of Object.keys(mockStore)) {
     delete mockStore[key];
   }
-  (globalThis as { fetch?: unknown }).fetch = jest.fn().mockResolvedValue({
-    ok: true,
-    json: async () => ({
-      status: 'ok',
-      offline: true,
-      asr_model: 'base.en',
-      stt_ready: true,
-      nlp_ready: true,
-      ner_enabled: false,
-      ledger_blocks: 0,
-    }),
-  });
 });
 
 afterEach(() => {
   jest.useRealTimers();
 });
 
-test('renders main 3-tab layout cleanly', async () => {
+test('renders standalone Cortex Nova 3-tab layout cleanly', async () => {
   let tree: ReactTestRenderer.ReactTestRenderer | undefined;
   await ReactTestRenderer.act(async () => {
     tree = ReactTestRenderer.create(<App />);
@@ -119,6 +105,8 @@ test('renders main 3-tab layout cleanly', async () => {
   const textParts: string[] = [];
   collectText(tree?.toJSON() ?? null, textParts);
   const serialized = textParts.join(' ');
+  expect(serialized).toContain('CORTEX NOVA');
+  expect(serialized).toContain('ON-DEVICE');
   expect(serialized).toContain('RECORD');
   expect(serialized).toContain('HISTORY');
   expect(serialized).toContain('PROFILE');
@@ -130,7 +118,7 @@ test('renders main 3-tab layout cleanly', async () => {
   });
 });
 
-test('buildPdfJsonFromNote produces JsonToPdfMapper schema fallback', () => {
+test('buildPdfJsonFromNote produces Cortex Nova JsonToPdfMapper schema with vital trends', () => {
   const payload = buildPdfJsonFromNote({
     resourceType: 'Bundle',
     encounterId: 'ENC-42',
@@ -153,14 +141,20 @@ test('buildPdfJsonFromNote produces JsonToPdfMapper schema fallback', () => {
         details: 'Flow rate: 4 L/min',
       },
     ],
+    vitals: [
+      { label: 'HR', value: '110', unit: 'bpm', abnormal: true },
+      { label: 'HR', value: '96', unit: 'bpm', abnormal: false },
+    ],
     warnings: ['MISSING_EVENT_TIME'],
   });
+  expect(payload.documentTitle).toBe('Cortex Nova · Emergency Handover');
   expect(payload.documentId).toBe('ENC-42');
   expect(payload.statusTag).toBe('NEEDS REVIEW');
-  expect(Array.isArray(payload.tables)).toBe(true);
   const tables = payload.tables as Array<{ title: string; rows: string[][] }>;
   const procedureTable = tables.find(table => table.title === 'Procedures');
   expect(procedureTable?.rows[0][3]).toBe('Flow rate: 4 L/min');
+  const vitalTable = tables.find(table => table.title === 'Vital Signs');
+  expect(vitalTable?.rows[1][1]).toContain('↓');
 
   const unsealedPayload = buildPdfJsonFromNote({
     resourceType: 'Bundle',
@@ -180,7 +174,7 @@ test('split storage indexes metadata separately from compact clinical payload', 
     id: 'ENC-99',
     title: 'Morphine 4 mg IV',
     time: '2026-12-16T10:00:00Z',
-    status: 'verified',
+    status: 'local',
     transcript: 'Administered morphine 4 mg IV.',
     note: {
       resourceType: 'Bundle',
@@ -211,39 +205,17 @@ test('split storage indexes metadata separately from compact clinical payload', 
   expect(loadedNote?.pdfDocument).toBeUndefined();
 });
 
-test('checkBackend probes local endpoints concurrently and caches responsive URL', async () => {
-  (globalThis as { fetch?: unknown }).fetch = jest.fn(async (url: string) => {
-    if (url.startsWith('http://10.0.2.2:8000')) {
-      throw new Error('emulator unreachable');
-    }
-    return {
-      ok: true,
-      json: async () => ({
-        status: 'ok',
-        offline: true,
-        asr_model: 'base.en',
-        stt_ready: true,
-        nlp_ready: true,
-        ner_enabled: false,
-        ledger_blocks: 0,
-      }),
-    };
+test('extractNote runs purely on-device with zero fetch calls and seals with SHA-256', async () => {
+  const fetchSpy = jest.fn(() => {
+    throw new Error('Network must never be called in standalone mode');
   });
-
-  const health = await checkBackend();
-  expect(health?.status).toBe('ok');
-  expect(mockStore['edge-server-url-v1']).toBe('http://127.0.0.1:8000');
-});
-
-test('extractNote extracts supported medication and oxygen events when offline', async () => {
-  (globalThis as { fetch?: unknown }).fetch = jest.fn().mockRejectedValue(
-    new Error('Network request failed'),
-  );
+  (globalThis as { fetch?: unknown }).fetch = fetchSpy;
 
   const transcript =
     'Administered oxygen supply at 4L per minute. Given paracetomal 650.';
   const note = await extractNote(transcript);
 
+  expect(fetchSpy).not.toHaveBeenCalled();
   expect(note.sealScope).toBe('local');
   expect(note.auditHash).toMatch(/^[0-9a-f]{64}$/);
   expect(note.transcript).toBe(transcript);
@@ -266,11 +238,7 @@ test('extractNote extracts supported medication and oxygen events when offline',
   expect(note.warnings?.[0]).toContain('OFFLINE RULE-BASED EXTRACTION');
 });
 
-test('offline oxygen extraction preserves non-performed statuses', async () => {
-  (globalThis as { fetch?: unknown }).fetch = jest.fn().mockRejectedValue(
-    new Error('Network request failed'),
-  );
-
+test('on-device oxygen extraction preserves non-performed statuses', async () => {
   const cases = [
     ['Oxygen therapy was not administered at 4 L/min.', 'NOT_ADMINISTERED'],
     ['Withheld oxygen therapy at 4 L/min.', 'WITHHELD'],
@@ -285,92 +253,5 @@ test('offline oxygen extraction preserves non-performed statuses', async () => {
         status: expectedStatus,
       }),
     );
-  }
-});
-
-test('transcribeAudio uses native PdfExportModule multipart upload when present', async () => {
-  const uploadMock = jest.fn().mockResolvedValue({
-    status: 200,
-    body: JSON.stringify({
-      text: '',
-      silent: true,
-      rms: 0.0004,
-      peak: 0.004,
-    }),
-  });
-  NativeModules.PdfExportModule = {
-    uploadMultipartFile: uploadMock,
-  };
-  try {
-    const res = await transcribeAudio(
-      'file:///data/user/0/com.fieldtorecord/files/test.mp4',
-    );
-    expect(uploadMock).toHaveBeenCalledTimes(1);
-    expect(res.silent).toBe(true);
-    expect(res.text).toBe('');
-  } finally {
-    delete NativeModules.PdfExportModule;
-  }
-});
-
-test('live transcription streams PCM and resolves the finalized transcript', async () => {
-  const sent: Array<string | ArrayBuffer> = [];
-  const sockets: MockWebSocket[] = [];
-  class MockWebSocket {
-    static OPEN = 1;
-    readyState = MockWebSocket.OPEN;
-    onmessage: ((event: { data: string }) => void) | null = null;
-    onerror: (() => void) | null = null;
-    onclose: (() => void) | null = null;
-    constructor(_url: string) {
-      sockets.push(this);
-    }
-    send(data: string | ArrayBuffer) {
-      sent.push(data);
-    }
-    close() {
-      this.readyState = 3;
-      this.onclose?.();
-    }
-  }
-
-  const originalWebSocket = globalThis.WebSocket;
-  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
-  try {
-    const transcriptEvents: Array<{ type: string; text: string }> = [];
-    const connected = connectLiveTranscription(
-      event => transcriptEvents.push({ type: event.type, text: event.text }),
-      message => {
-        throw new Error(message);
-      },
-    );
-    for (let attempt = 0; attempt < 10 && sockets.length === 0; attempt += 1) {
-      await Promise.resolve();
-    }
-    const socket = sockets[0];
-    if (!socket) {
-      throw new Error('WebSocket was not created');
-    }
-    socket.onmessage?.({ data: JSON.stringify({ type: 'ready' }) });
-    const session = await connected;
-    expect(sent[0]).toBe(JSON.stringify({ type: 'start' }));
-
-    session.sendPcmBase64('AQIDBA==');
-    expect(Array.from(new Uint8Array(sent[1] as ArrayBuffer))).toEqual([
-      1, 2, 3, 4,
-    ]);
-    socket.onmessage?.({
-      data: JSON.stringify({ type: 'partial', utterance_id: 1, text: 'Hello' }),
-    });
-    expect(transcriptEvents).toEqual([{ type: 'partial', text: 'Hello' }]);
-
-    const finished = session.finish();
-    expect(sent[2]).toBe(JSON.stringify({ type: 'stop' }));
-    socket.onmessage?.({
-      data: JSON.stringify({ type: 'completed', transcript: 'Hello there.' }),
-    });
-    await expect(finished).resolves.toBe('Hello there.');
-  } finally {
-    globalThis.WebSocket = originalWebSocket;
   }
 });

@@ -1,12 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Platform, View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
 import { colors, spacing, font, radius } from '../theme';
-import type { HealthStatus } from '../types';
 
 type Props = {
-  health: HealthStatus | null;
-  standaloneMode?: boolean;
-  checking: boolean;
   pendingCount: number;
   recordingSeconds?: number | null;
 };
@@ -19,9 +15,6 @@ function formatClock(d: Date): string {
 }
 
 export default function TopStatusHeader({
-  health,
-  standaloneMode = true,
-  checking,
   pendingCount,
   recordingSeconds,
 }: Props) {
@@ -32,43 +25,17 @@ export default function TopStatusHeader({
     return () => clearInterval(id);
   }, []);
 
-  let syncLabel = 'OFFLINE';
-  let badgeBg = colors.dangerBg;
-  let badgeFg = colors.danger;
-
-  if (standaloneMode) {
-    if (pendingCount > 0) {
-      syncLabel = `STANDALONE · ${pendingCount} DRAFT`;
-      badgeBg = colors.warningBg;
-      badgeFg = colors.warning;
-    } else {
-      syncLabel = 'STANDALONE · ON-DEVICE';
-      badgeBg = colors.successBg;
-      badgeFg = colors.success;
-    }
-  } else if (checking && health === null) {
-    syncLabel = 'CHECKING...';
-    badgeBg = colors.warningBg;
-    badgeFg = colors.warning;
-  } else if (health && health.nlp_ready && (health.stt_ready || Platform.OS === 'android')) {
-    if (pendingCount > 0) {
-      syncLabel = `${pendingCount} PENDING`;
-      badgeBg = colors.warningBg;
-      badgeFg = colors.warning;
-    } else {
-      syncLabel = health.stt_ready ? 'ONLINE' : 'ONLINE · LOCAL STT';
-      badgeBg = colors.successBg;
-      badgeFg = colors.success;
-    }
-  } else if (health) {
-    syncLabel = 'MODEL MISSING';
-    badgeBg = colors.warningBg;
-    badgeFg = colors.warning;
-  }
+  const hasDrafts = pendingCount > 0;
+  const statusLabel = hasDrafts
+    ? `${pendingCount} DRAFT${pendingCount === 1 ? '' : 'S'}`
+    : 'ON-DEVICE';
+  const badgeBg = hasDrafts ? colors.warningBg : colors.successBg;
+  const badgeFg = hasDrafts ? colors.warning : colors.success;
 
   return (
     <View style={styles.bar}>
       <View style={styles.left}>
+        <Text style={styles.brand}>CORTEX NOVA</Text>
         <Text style={styles.time}>{clock}</Text>
         {recordingSeconds !== null && recordingSeconds !== undefined ? (
           <Text style={styles.recElapsed}>
@@ -81,7 +48,7 @@ export default function TopStatusHeader({
       <View style={styles.right}>
         <View style={[styles.pill, { backgroundColor: badgeBg }]}>
           <View style={[styles.dot, { backgroundColor: badgeFg }]} />
-          <Text style={[styles.pillText, { color: badgeFg }]}>{syncLabel}</Text>
+          <Text style={[styles.pillText, { color: badgeFg }]}>{statusLabel}</Text>
         </View>
       </View>
     </View>
@@ -104,14 +71,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
+    flexShrink: 1,
   },
   right: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
   },
+  brand: {
+    fontSize: 11,
+    fontWeight: '900',
+    color: colors.primary,
+    letterSpacing: 0.9,
+  },
   time: {
-    fontSize: font.title,
+    fontSize: font.body,
     fontWeight: '800',
     color: colors.text,
     fontVariant: ['tabular-nums'],
@@ -129,14 +103,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
     borderRadius: radius.round,
-    minHeight: 38,
+    minHeight: 36,
     borderWidth: 1,
     borderColor: colors.border,
   },
   dot: {
-    width: 9,
-    height: 9,
-    borderRadius: 5,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
-  pillText: { fontSize: font.small, fontWeight: '800' },
+  pillText: { fontSize: 12, fontWeight: '800' },
 });

@@ -2,6 +2,7 @@ package com.fieldtorecord.pdf
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -49,8 +50,6 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
 import kotlin.math.abs
@@ -68,6 +67,7 @@ class PdfExportModule(
     private val liveCaptureLock = Any()
     private val medAsrSessionLock = Any()
     @Volatile private var pendingDemoWavPromise: Promise? = null
+    @Volatile private var pendingAuthPromise: Promise? = null
     @Volatile private var liveCapture: LiveAudioCapture? = null
     @Volatile private var melFilters: Array<SparseMelFilter>? = null
     @Volatile private var medAsrVocabulary: List<String>? = null
@@ -139,6 +139,8 @@ class PdfExportModule(
         synchronized(liveCaptureLock) { liveCapture = null }
         pendingDemoWavPromise?.reject("MODULE_INVALIDATED", "App reloaded before file was selected")
         pendingDemoWavPromise = null
+        pendingAuthPromise?.reject("MODULE_INVALIDATED", "App reloaded before authentication finished")
+        pendingAuthPromise = null
         reactContext.removeActivityEventListener(this)
         medAsrCancelRequested = true
         releaseMedAsrSession()
@@ -150,6 +152,12 @@ class PdfExportModule(
     }
 
     override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == DEVICE_CREDENTIAL_REQUEST_CODE) {
+            val authPromise = pendingAuthPromise ?: return
+            pendingAuthPromise = null
+            authPromise.resolve(resultCode == Activity.RESULT_OK)
+            return
+        }
         if (requestCode != DEMO_WAV_PICK_REQUEST_CODE) {
             return
         }
@@ -428,11 +436,35 @@ class PdfExportModule(
                         putDouble("confidence", span.confidence)
                     })
                 }
+                val dspMap = detailed.dspMetrics?.let { dsp ->
+                    val segs = Arguments.createArray()
+                    for (seg in dsp.filteredSegments) {
+                        segs.pushMap(Arguments.createMap().apply {
+                            putDouble("startS", seg.startS)
+                            putDouble("endS", seg.endS)
+                            putString("reason", seg.reason)
+                            putDouble("rms", seg.rms.toDouble())
+                            putDouble("peakRatio", seg.peakRatio.toDouble())
+                        })
+                    }
+                    Arguments.createMap().apply {
+                        putDouble("snrBeforeDb", dsp.snrBeforeDb)
+                        putDouble("snrAfterDb", dsp.snrAfterDb)
+                        putDouble("snrGainDb", dsp.snrGainDb)
+                        putDouble("rawDurationS", dsp.rawDurationS)
+                        putDouble("keptDurationS", dsp.keptDurationS)
+                        putDouble("filteredDurationS", dsp.filteredDurationS)
+                        putArray("filteredSegments", segs)
+                    }
+                }
                 withContext(Dispatchers.Main) {
                     promise.resolve(Arguments.createMap().apply {
                         putString("text", detailed.text)
                         putArray("nBest", nBestArr)
                         putArray("uncertainWords", uncertainArr)
+                        if (dspMap != null) {
+                            putMap("dspMetrics", dspMap)
+                        }
                     })
                 }
             } catch (t: Throwable) {
@@ -578,9 +610,9 @@ class PdfExportModule(
         val rawAudio = readPcm16Wav(recording)
         val conditioned = MedAsrAudioPreprocessor.prepareAudio(rawAudio)
             ?: return MedAsrDecodeResult("", emptyList(), emptyList())
-        // Optional non-destructive proximity gating on the in-memory ASR copy only;
-        // raw WAV on disk stays completely untouched for edge-server Whisper/Silero VAD.
-        val audio = MedAsrAudioPreprocessor.applyGentleProximityGate(conditioned)
+        // Pure-Kotlin 0 KB spectral denoiser + narrowband siren gate + soft proximity expander.
+        val dspResult = MedAsrDenoiser.process(conditioned)
+        val audio = MedAsrAudioPreprocessor.applyGentleProximityGate(dspResult.audio)
         val filters = loadMelFilters()
         val vocabulary = loadMedAsrVocabulary()
         val decoder = loadMedAsrDecoder(vocabulary)
@@ -615,7 +647,7 @@ class PdfExportModule(
                 return MedAsrDecodeResult("", emptyList(), emptyList())
             }
             if (chunkResults.size == 1) {
-                return chunkResults[0]
+                return chunkResults[0].copy(dspMetrics = dspResult)
             }
             val mergedText = MedAsrClinicalItn.normalize(
                 MedAsrAudioPreprocessor.mergeSegments(chunkResults.map { it.text }),
@@ -646,6 +678,7 @@ class PdfExportModule(
                 text = mergedText,
                 nBest = listOf(MedAsrAlternative(text = mergedText, score = chunkResults[0].nBest.firstOrNull()?.score ?: 0.0, scoreGap = 0.0)),
                 uncertainWords = reconciled,
+                dspMetrics = dspResult,
             )
         }
     }
@@ -1392,94 +1425,151 @@ class PdfExportModule(
     }
 
     @ReactMethod
-    fun uploadMultipartFile(
-        urlString: String,
-        filePath: String,
-        fieldName: String,
-        fileName: String,
-        mimeType: String,
-        timeoutMs: Double,
-        promise: Promise,
-    ) {
+    fun encryptSensitiveText(plainText: String, promise: Promise) {
         scope.launch {
-            var conn: HttpURLConnection? = null
             try {
-                val cleaned = filePath.removePrefix("file://").trim()
-                val file = File(cleaned).canonicalFile
-                val cacheRoot = reactContext.cacheDir.canonicalPath + File.separator
-                val filesRoot = reactContext.filesDir.canonicalPath + File.separator
-                val externalCacheRoot = reactContext.externalCacheDir?.canonicalPath?.plus(File.separator)
-                val inAppStorage = file.path.startsWith(cacheRoot) ||
-                    file.path.startsWith(filesRoot) ||
-                    (externalCacheRoot != null && file.path.startsWith(externalCacheRoot))
-                if (!inAppStorage || !file.exists() || !file.isFile) {
-                    withContext(Dispatchers.Main) {
-                        promise.reject("FILE_MISSING", "Audio file not found in app storage: $cleaned")
-                    }
-                    return@launch
-                }
-
-                val boundary = "----FieldToRecordBoundary${UUID.randomUUID().toString().replace("-", "")}"
-                val safeField = fieldName.replace(Regex("[\"\r\n]"), "").ifBlank { "file" }
-                val safeName = fileName.replace(Regex("[\"\r\n]"), "").ifBlank { file.name }
-                val safeMime = mimeType.replace(Regex("[\r\n]"), "").ifBlank { "application/octet-stream" }
-
-                val headerBytes = (
-                    "--$boundary\r\n" +
-                        "Content-Disposition: form-data; name=\"$safeField\"; filename=\"$safeName\"\r\n" +
-                        "Content-Type: $safeMime\r\n\r\n"
-                    ).toByteArray(Charsets.UTF_8)
-                val footerBytes = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
-                val totalLength = headerBytes.size.toLong() + file.length() + footerBytes.size.toLong()
-
-                val readMs = timeoutMs.toInt().coerceAtLeast(5000)
-                conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doInput = true
-                    doOutput = true
-                    useCaches = false
-                    connectTimeout = 5000
-                    readTimeout = readMs
-                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-                    setRequestProperty("Accept", "application/json")
-                    setFixedLengthStreamingMode(totalLength)
-                }
-
-                conn.outputStream.use { out ->
-                    out.write(headerBytes)
-                    FileInputStream(file).use { input ->
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            out.write(buffer, 0, read)
-                        }
-                    }
-                    out.write(footerBytes)
-                    out.flush()
-                }
-
-                val status = conn.responseCode
-                val stream = if (status in 200..299) {
-                    runCatching { conn.inputStream }.getOrNull()
-                } else {
-                    conn.errorStream ?: runCatching { conn.inputStream }.getOrNull()
-                }
-                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-
+                val encrypted = SecureKeystoreCrypto.encrypt(reactContext, plainText)
+                withContext(Dispatchers.Main) { promise.resolve(encrypted) }
+            } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
-                    val map = Arguments.createMap().apply {
-                        putInt("status", status)
-                        putString("body", body)
-                    }
-                    promise.resolve(map)
+                    promise.reject("CRYPTO_ENCRYPT_ERROR", t.message ?: "Encryption failed", t)
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun decryptSensitiveText(envelope: String, promise: Promise) {
+        scope.launch {
+            try {
+                val plain = SecureKeystoreCrypto.decrypt(reactContext, envelope)
+                withContext(Dispatchers.Main) { promise.resolve(plain) }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    promise.reject("CRYPTO_DECRYPT_ERROR", t.message ?: "Decryption failed", t)
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun getSecurityPosture(promise: Promise) {
+        try {
+            val km = reactContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            val hasInternet = ContextCompat.checkSelfPermission(
+                reactContext,
+                Manifest.permission.INTERNET,
+            ) == PackageManager.PERMISSION_GRANTED
+            val declaredInternet = runCatching {
+                val pkgInfo = reactContext.packageManager.getPackageInfo(
+                    reactContext.packageName,
+                    PackageManager.GET_PERMISSIONS,
+                )
+                pkgInfo.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
+            }.getOrDefault(false)
+            val isDebuggable = (reactContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            promise.resolve(Arguments.createMap().apply {
+                putString("encryptionAlgorithm", "AES-256-GCM")
+                putString("keyBacking", if (SecureKeystoreCrypto.isStrongBoxAvailable(reactContext)) "Android Keystore (StrongBox)" else "Android Keystore (TEE)")
+                putBoolean("strongBox", SecureKeystoreCrypto.isStrongBoxAvailable(reactContext))
+                putBoolean("deviceLockConfigured", km?.isDeviceSecure == true)
+                putBoolean("internetPermissionDeclared", declaredInternet || hasInternet)
+                putBoolean("flagSecureEnabled", !isDebuggable)
+                putString("auditAlgorithm", "SHA-256 Hash Chain v2")
+            })
+        } catch (t: Throwable) {
+            promise.reject("SECURITY_INFO_ERROR", t.message ?: "Could not inspect security posture", t)
+        }
+    }
+
+    @ReactMethod
+    fun confirmDeviceCredential(title: String, description: String, promise: Promise) {
+        val activity = reactContext.currentActivity
+        if (activity == null) {
+            promise.resolve(true)
+            return
+        }
+        val km = reactContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (km == null || !km.isDeviceSecure) {
+            promise.resolve(true)
+            return
+        }
+        if (pendingAuthPromise != null) {
+            promise.reject("BUSY", "Authentication prompt already open")
+            return
+        }
+        @Suppress("DEPRECATION")
+        val intent = km.createConfirmDeviceCredentialIntent(title, description)
+        if (intent == null) {
+            promise.resolve(true)
+            return
+        }
+        pendingAuthPromise = promise
+        try {
+            activity.startActivityForResult(intent, DEVICE_CREDENTIAL_REQUEST_CODE)
+        } catch (t: Throwable) {
+            pendingAuthPromise = null
+            promise.reject("AUTH_ERROR", t.message ?: "Could not launch device lock", t)
+        }
+    }
+
+    @ReactMethod
+    fun compressQrPayload(rawJson: String, promise: Promise) {
+        try {
+            promise.resolve(SecureKeystoreCrypto.compressQrPayload(rawJson))
+        } catch (t: Throwable) {
+            promise.reject("QR_COMPRESS_ERROR", t.message ?: "QR compression failed", t)
+        }
+    }
+
+    @ReactMethod
+    fun decompressQrPayload(payload: String, promise: Promise) {
+        try {
+            promise.resolve(SecureKeystoreCrypto.decompressQrPayload(payload))
+        } catch (t: Throwable) {
+            promise.reject("QR_DECOMPRESS_ERROR", t.message ?: "QR decompression failed", t)
+        }
+    }
+
+    @ReactMethod
+    fun listBundledDemoWavs(promise: Promise) {
+        scope.launch {
+            try {
+                val files = reactContext.assets.list("demo")
+                    ?.filter { it.endsWith(".wav", ignoreCase = true) }
+                    ?.sorted()
+                    ?: emptyList()
+                val arr = Arguments.createArray()
+                for (name in files) arr.pushString(name)
+                withContext(Dispatchers.Main) { promise.resolve(arr) }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    promise.reject("DEMO_LIST_ERROR", t.message ?: "Could not list demo audio", t)
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun loadBundledDemoWav(assetName: String, promise: Promise) {
+        scope.launch {
+            try {
+                val safeName = File(assetName).name
+                require(safeName.endsWith(".wav", ignoreCase = true)) { "Unsupported demo file" }
+                val dest = File(reactContext.cacheDir, "live-bundled-${UUID.randomUUID()}.wav")
+                reactContext.assets.open("demo/$safeName").use { input ->
+                    FileOutputStream(dest).use { output -> input.copyTo(output) }
+                }
+                withContext(Dispatchers.Main) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putString("audioPath", dest.absolutePath)
+                        putString("fileName", safeName)
+                    })
                 }
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
-                    promise.reject("UPLOAD_ERROR", t.message ?: t.javaClass.simpleName, t)
+                    promise.reject("DEMO_LOAD_ERROR", t.message ?: "Could not load bundled demo WAV", t)
                 }
-            } finally {
-                conn?.disconnect()
             }
         }
     }
@@ -1587,6 +1677,7 @@ class PdfExportModule(
         const val MAX_WAV_DATA_BYTES = 16000L * 2L * 1800L
         const val MAX_DEMO_WAV_BYTES = 50L * 1024L * 1024L
         const val DEMO_WAV_PICK_REQUEST_CODE = 4207
+        const val DEVICE_CREDENTIAL_REQUEST_CODE = 4208
         const val STALE_RECORDING_MAX_AGE_MS = 24L * 60L * 60L * 1000L
         const val FFT_SIZE = 512
         const val FFT_BITS = 9

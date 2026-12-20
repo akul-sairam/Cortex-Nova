@@ -10,7 +10,6 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   }),
 }));
 
-import { checkBackend, extractNote } from '../src/api';
 import { extractOfflineNoteData } from '../src/offlineExtraction';
 import {
   clearAllLocalRecords,
@@ -125,24 +124,18 @@ test('buildPdfJsonFromNote rejects cached PDF when tampered and matches server m
   expect(meta.find(m => m.key === 'Summary')).toBeDefined();
 });
 
-test('checkBackend preserves custom LAN URL on timeout and extractNote surfaces HTTP errors', async () => {
-  mockStore['edge-server-url-v1'] = 'http://192.168.1.55:8000';
-  (globalThis as { fetch?: unknown }).fetch = jest.fn(async (url: string) => {
-    if (url.startsWith('http://192.168.1.55:8000')) {
-      throw new Error('LAN offline');
-    }
-    return { ok: true, json: async () => ({ status: 'ok' }) };
-  });
-  expect(await checkBackend()).toBeNull();
-  expect(mockStore['edge-server-url-v1']).toBe('http://192.168.1.55:8000');
-
-  mockStore['standalone-mode-v1'] = 'false';
-  (globalThis as { fetch?: unknown }).fetch = jest.fn(async () => ({
-    ok: false,
-    status: 409,
-    json: async () => ({ detail: 'Conflict' }),
-  }));
-  await expect(extractNote('morphine 4 mg IV', 'ENC-1')).rejects.toThrow('Conflict');
+test('legacy verified status normalizes honestly to local on load', async () => {
+  mockStore['notes-index-v3'] = JSON.stringify([
+    {
+      id: 'LEG-1',
+      title: 'Legacy item',
+      time: '2026-12-01T00:00:00Z',
+      status: 'verified',
+      transcript: 'morphine 4 mg IV',
+    },
+  ]);
+  const loaded = await loadHistory();
+  expect(loaded[0].status).toBe('local');
 });
 
 test('storage deletes legacy key on migration and supports delete/clear cleanly', async () => {

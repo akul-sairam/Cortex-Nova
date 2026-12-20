@@ -17,8 +17,20 @@ import {
   verifyLocalLedger,
 } from '../src/localLedger';
 import { extractOfflineNoteData } from '../src/offlineExtraction';
+import {
+  createDemoChain,
+  tamperDemoChainDose,
+  verifyDemoChain,
+} from '../src/utils/demoTamperLedger';
 import { buildFhirR4Bundle } from '../src/utils/fhirExport';
 import { buildPdfJsonFromNote } from '../src/utils/pdfPayload';
+import {
+  buildHandoverQrPayload,
+  computeFormatBitsEcL,
+  computeVersionBits,
+  encodeQrMatrix,
+} from '../src/utils/qrCode';
+import { findMedicalTermSuggestions } from '../src/medicalTermCorrector';
 import { sha256Hex } from '../src/utils/sha256';
 
 beforeEach(() => {
@@ -128,4 +140,117 @@ test('standalone extractNote seals on-device, amends #v2, detects tampering, and
 
   await clearLocalLedger();
   expect((await verifyLocalLedger()).block_count).toBe(0);
+});
+
+test('demo tamper ledger detects dose mutation without touching AsyncStorage', () => {
+  const intact = createDemoChain();
+  expect(verifyDemoChain(intact).valid).toBe(true);
+  const tampered = tamperDemoChainDose(intact);
+  const check = verifyDemoChain(tampered);
+  expect(check.valid).toBe(false);
+  expect(check.invalid_blocks).toEqual([2]);
+  expect(mockStore['local-ledger-blocks-v1']).toBeUndefined();
+});
+
+test('localLedger uses v2 canonical hash format matching spec vector', async () => {
+  const note = await extractNote('Given aspirin 325 mg PO.', 'VEC-1');
+  const blocks = JSON.parse(mockStore['local-ledger-blocks-v1']);
+  const b = blocks[0];
+  const expected = sha256Hex(
+    JSON.stringify([
+      'v2',
+      b.encounterId,
+      b.timestamp,
+      b.unit,
+      b.clinician,
+      b.title,
+      b.transcript,
+      b.payloadHash,
+      b.previousHash,
+    ]),
+  );
+  expect(note.auditHash).toBe(expected);
+});
+
+test('QR encoder matches ISO 18004 format/version vectors and encodes compact handover', () => {
+  expect(computeFormatBitsEcL(0)).toBe(0x77c4);
+  expect(computeVersionBits(7)).toBe(0x07c94);
+  const matrix = encodeQrMatrix('CORTEX NOVA OFFLINE');
+  expect(matrix.length).toBe(25); // Version 2 (19 bytes > V1 17-byte cap)
+  expect(matrix[matrix.length - 8][8]).toBe(true); // Dark module
+  expect(matrix[0][0]).toBe(true); // Top-left finder corner
+  expect(matrix[0][matrix.length - 1]).toBe(true); // Top-right finder corner
+  expect(matrix[matrix.length - 1][0]).toBe(true); // Bottom-left finder corner
+
+  const qrPayload = buildHandoverQrPayload({
+    resourceType: 'Bundle',
+    encounterId: 'LOC-99',
+    unit: 'Medic 7',
+    chiefComplaint: 'chest pain',
+    auditHash: '0123456789abcdef9999',
+    entry: [
+      {
+        resource: 'MedicationAdministration',
+        drug: 'paracetamol',
+        dosage: { value: 650, unit: 'mg', route: 'ORAL' },
+        effectiveTime: '10:00 AM',
+      },
+    ],
+    allergiesStructured: [{ allergen: 'penicillin', severity: 'SEVERE' }],
+    allergyMedicationConflicts: [],
+  });
+  expect(qrPayload.length).toBeLessThanOrEqual(270);
+  expect(encodeQrMatrix(qrPayload).length).toBeGreaterThanOrEqual(21);
+});
+
+test('medicalTermCorrector loads shared med_lexicon brands without corrupting dosed aliases', () => {
+  const res = findMedicalTermSuggestions('Given call pole 650 and eco sprin 150 and dolo650');
+  const map = new Map(res.map(s => [s.original.toLowerCase(), s.replacement.toLowerCase()]));
+  expect(map.get('call pole')).toBe('calpol');
+  expect(map.get('eco sprin')).toBe('ecosprin');
+  expect(map.has('dolo650')).toBe(false);
+});
+
+test('cross-class allergy conflict, relative time, vital severity, and home meds extraction', () => {
+  const text =
+    'Patient allergic to penicillin (severe rash). Administered Augmentin 625 PO and Combiflam PO 5 minutes ago. ' +
+    'BP 188/124, HR 146, SpO2 88%. No LOC. Known diabetic on metformin 500 mg daily.';
+  const data = extractOfflineNoteData(text);
+  // Penicillin cross-reacts with Amoxicillin expanded from Augmentin 625
+  expect(
+    data.allergyMedicationConflicts.some(
+      c => c.medication.toLowerCase() === 'amoxicillin' && c.allergen.toLowerCase().includes('penicillin'),
+    ),
+  ).toBe(true);
+  // Vital severities distinguish CRIT
+  const bp = data.vitals.find(v => v.label === 'BP');
+  const hr = data.vitals.find(v => v.label === 'HR');
+  const spo2 = data.vitals.find(v => v.label === 'SpO2');
+  expect(bp?.severity).toBe('CRIT');
+  expect(hr?.severity).toBe('CRIT');
+  expect(spo2?.severity).toBe('CRIT');
+  // Relative time resolved with approximate clock
+  const amox = data.entry.find(e => e.resource === 'MedicationAdministration' && e.drug === 'amoxicillin');
+  expect(amox?.resource === 'MedicationAdministration' && amox.effectiveTime).toContain('5 minutes ago');
+  expect(amox?.resource === 'MedicationAdministration' && amox.effectiveTime).toContain('(~');
+  // Known diabetic & home med captured in historicalContext (NOT administered meds)
+  expect(data.historicalContext).toEqual(expect.arrayContaining(['Diabetes', 'Home med: metformin 500 mg daily']));
+  expect(data.entry.some(e => e.resource === 'MedicationAdministration' && e.drug === 'metformin')).toBe(false);
+  // PDF includes FHIR Bundle ID and Prior Conditions heading before Raw Appendix
+  const pdf = buildPdfJsonFromNote({
+    resourceType: 'Bundle',
+    encounterId: 'ENC-P1',
+    auditHash: 'abcdef',
+    sealScope: 'local',
+    entry: data.entry,
+    vitals: data.vitals,
+    alerts: data.alerts,
+    allergyMedicationConflicts: data.allergyMedicationConflicts,
+    historicalContext: data.historicalContext,
+  }, text, true);
+  const meta = pdf.metadataPairs as Array<{ key: string; value: string }>;
+  expect(meta.find(m => m.key === 'FHIR Bundle ID')?.value).toBe('bundle-ENC-P1');
+  const sections = pdf.textSections as Array<{ heading: string }>;
+  expect(sections[0].heading).toBe('Prior Conditions & Historical Medications');
+  expect(sections[1].heading).toContain('Appendix');
 });

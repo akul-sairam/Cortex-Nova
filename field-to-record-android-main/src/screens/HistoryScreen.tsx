@@ -14,7 +14,7 @@ import { extractNote, getHistory } from '../api';
 import {
   deleteHistoryItem,
   loadHistoryNote,
-  replaceLocalDraftWithSynced,
+  replaceLocalDraft,
 } from '../storage';
 import type { ClinicalNote, HistoryItem, LedgerVerifyResult } from '../types';
 import Card from '../components/Card';
@@ -39,10 +39,9 @@ type Props = {
 
 const badges = {
   sample: { label: 'Sample', tone: 'warning' },
-  verified: { label: 'Verified', tone: 'success' },
   local: { label: 'Local Seal', tone: 'success' },
-  pending: { label: 'Pending Sync', tone: 'warning' },
-  unverified: { label: 'Unverified', tone: 'danger' },
+  pending: { label: 'Draft', tone: 'warning' },
+  unverified: { label: 'Tamper Alert', tone: 'danger' },
 } as const;
 
 function formatReadableTime(iso: string): string {
@@ -120,7 +119,7 @@ const HistoryRowCard = memo(function HistoryRowCardInner({
             accessibilityRole="button"
             accessibilityLabel={`Extract and seal draft ${item.id}`}>
             <Text style={styles.cardBtnPrimaryText}>
-              {syncing ? 'Syncing...' : 'Extract & Seal'}
+              {syncing ? 'Sealing...' : 'Extract & Seal'}
             </Text>
           </TouchableOpacity>
         ) : null}
@@ -160,7 +159,6 @@ export default function HistoryScreen({
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [online, setOnline] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [verification, setVerification] = useState<LedgerVerifyResult | null>(null);
@@ -181,7 +179,6 @@ export default function HistoryScreen({
     try {
       const res = await getHistory();
       setItems(res.items);
-      setOnline(res.online);
       setVerification(res.verification);
     } catch (e: unknown) {
       setLoadError(e instanceof Error ? e.message : 'Could not load saved records.');
@@ -201,14 +198,14 @@ export default function HistoryScreen({
       if (!resolvedNote) {
         Alert.alert(
           'Note payload missing',
-          'The saved structured payload could not be loaded locally. Pull to refresh from the edge server or tap Extract & Seal.',
+          'The saved structured payload could not be loaded locally. Tap Extract & Seal to rebuild from the transcript.',
         );
         return;
       }
       const itemVerificationValid =
         item.status === 'unverified'
           ? false
-          : item.status === 'verified' || item.status === 'local'
+          : item.status === 'local'
           ? verification?.valid ?? null
           : null;
       onOpenNote(
@@ -234,7 +231,7 @@ export default function HistoryScreen({
       const itemVerificationValid =
         item.status === 'unverified'
           ? false
-          : item.status === 'verified' || item.status === 'local'
+          : item.status === 'local'
           ? verification?.valid ?? null
           : null;
       onOpenPdf(resolvedNote, item.transcript, itemVerificationValid);
@@ -251,18 +248,11 @@ export default function HistoryScreen({
       setSyncingId(item.id);
       try {
         const extracted = await extractNote(item.transcript, item.id);
-        if (!extracted.auditHash || extracted.auditHash === 'UNSEALED-OFFLINE') {
-          Alert.alert(
-            'Still offline',
-            'Could not reach the edge server to seal this record. It remains in Pending Sync.',
-          );
-          return;
-        }
-        const syncedItem: HistoryItem = {
+        const sealedItem: HistoryItem = {
           id: extracted.encounterId || item.id,
           title: extracted.title || item.title,
           time: extracted.timestamp || new Date().toISOString(),
-          status: extracted.sealScope === 'local' ? 'local' : 'verified',
+          status: 'local',
           transcript: item.transcript,
           audioPath: item.audioPath,
           audioSha256: item.audioSha256,
@@ -273,13 +263,13 @@ export default function HistoryScreen({
             audioSha256: extracted.audioSha256 ?? item.audioSha256,
           },
         };
-        await replaceLocalDraftWithSynced(item.id, syncedItem);
+        await replaceLocalDraft(item.id, sealedItem);
         onRecordsChanged();
         await load(false);
       } catch (e: unknown) {
         Alert.alert(
-          'Sync failed',
-          e instanceof Error ? e.message : 'Edge backend unavailable.',
+          'Seal failed',
+          e instanceof Error ? e.message : 'Could not seal draft on-device.',
         );
       } finally {
         setSyncingId(null);
@@ -324,7 +314,7 @@ export default function HistoryScreen({
     return items.filter(item => {
       const matchesStatus =
         filter === 'all' ||
-        (filter === 'sealed' && (item.status === 'verified' || item.status === 'local')) ||
+        (filter === 'sealed' && item.status === 'local') ||
         (filter === 'drafts' && item.status === 'pending') ||
         (filter === 'unverified' && item.status === 'unverified');
       const matchesQuery =
@@ -353,7 +343,7 @@ export default function HistoryScreen({
   const filterChips = useMemo(() => {
     const base: Array<[typeof filter, string]> = [
       ['all', `ALL · ${items.length}`],
-      ['sealed', `SEALED · ${items.filter(i => i.status === 'verified' || i.status === 'local').length}`],
+      ['sealed', `SEALED · ${items.filter(i => i.status === 'local').length}`],
       ['drafts', `DRAFTS · ${items.filter(i => i.status === 'pending').length}`],
     ];
     if (unverifiedCount > 0) {
@@ -430,11 +420,11 @@ export default function HistoryScreen({
         }
         ListHeaderComponent={
           <View>
-            {online === false && !items.some(i => i.status === 'local') ? (
+            {!items.some(i => i.status === 'local') ? (
               <Card style={styles.offlineBanner}>
-                <StatusBadge label="ON-DEVICE STANDALONE" tone="success" />
+                <StatusBadge label="100% STANDALONE" tone="success" />
                 <Text style={styles.offlineText}>
-                  All records are stored and SHA-256 sealed directly on this phone. No laptop required.
+                  Cortex Nova stores and SHA-256 seals every record directly on this phone. Zero server or internet required.
                 </Text>
               </Card>
             ) : null}
@@ -455,7 +445,7 @@ export default function HistoryScreen({
               <Card style={{ borderColor: colors.danger, backgroundColor: colors.dangerBg }}>
                 <StatusBadge label="LEDGER INTEGRITY ALERT" tone="danger" />
                 <Text style={styles.tamperText}>
-                  {verification.reason || 'Audit chain mismatch detected in edge ledger.'}
+                  {verification.reason || 'Audit chain mismatch detected in on-device ledger.'}
                 </Text>
               </Card>
             ) : null}

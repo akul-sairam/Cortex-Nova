@@ -1,5 +1,5 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ClinicalNote, LedgerVerifyResult } from './types';
+import { secureGetItem, secureRemoveItem, secureSetItem } from './utils/secureStorage';
 import { canonicalJson, sha256Hex } from './utils/sha256';
 
 const LOCAL_LEDGER_KEY = 'local-ledger-blocks-v1';
@@ -31,6 +31,7 @@ function computeLocalBlockHash(block: {
 }): string {
   // Canonical JSON array v2 format matching edge_server/ledger.py.
   const material = JSON.stringify([
+    'v2',
     block.encounterId,
     block.timestamp,
     block.unit,
@@ -45,7 +46,7 @@ function computeLocalBlockHash(block: {
 
 async function readBlocks(): Promise<LocalLedgerBlock[]> {
   try {
-    const raw = await AsyncStorage.getItem(LOCAL_LEDGER_KEY);
+    const raw = await secureGetItem(LOCAL_LEDGER_KEY);
     if (!raw) {
       return [];
     }
@@ -57,7 +58,7 @@ async function readBlocks(): Promise<LocalLedgerBlock[]> {
 }
 
 async function writeBlocks(blocks: LocalLedgerBlock[]): Promise<void> {
-  await AsyncStorage.setItem(LOCAL_LEDGER_KEY, JSON.stringify(blocks));
+  await secureSetItem(LOCAL_LEDGER_KEY, JSON.stringify(blocks));
 }
 
 export async function sealLocalRecord(note: ClinicalNote): Promise<{
@@ -245,5 +246,5 @@ export async function verifyLocalBlock(encounterId: string): Promise<boolean | n
 }
 
 export async function clearLocalLedger(): Promise<void> {
-  await AsyncStorage.removeItem(LOCAL_LEDGER_KEY);
+  await secureRemoveItem(LOCAL_LEDGER_KEY);
 }

@@ -53,7 +53,7 @@ const requestMic = async (): Promise<'granted' | 'denied' | 'blocked'> => {
     PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
     {
       title: 'Microphone permission',
-      message: 'Field to Record needs microphone access to capture dictation.',
+      message: 'Cortex Nova needs microphone access to capture dictation.',
       buttonPositive: 'Allow',
       buttonNegative: 'Deny',
     },
@@ -349,6 +349,24 @@ export default function RecordScreen({
     }
   };
 
+  const handleLoadBundledDemo = async (assetName: string, label: string) => {
+    if (recording || busy) {
+      return;
+    }
+    try {
+      const loader = PdfExport.loadBundledDemoWav(assetName);
+      if (!loader) {
+        Alert.alert('Unavailable', 'Bundled demo audio is available on Android.');
+        return;
+      }
+      const loaded = await loader;
+      setLiveStatus(`Loaded demo sample: ${label}`);
+      onAudioRecorded(loaded.audioPath);
+    } catch (e: unknown) {
+      Alert.alert('Demo sample error', e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const handleImportDemoWav = async () => {
     if (recording || busy) {
       return;
@@ -397,7 +415,7 @@ export default function RecordScreen({
       });
       setTypedText('');
       onPendingUpdated();
-      Alert.alert('Saved locally', 'Draft saved offline. Open History or Profile to sync later.');
+      Alert.alert('Saved locally', 'Draft saved offline. Open History or Profile to seal on-device later.');
     } catch (e) {
       Alert.alert('Save failed', String(e));
     }
@@ -488,7 +506,32 @@ export default function RecordScreen({
             </Text>
           ) : null}
           {!recording && Platform.OS === 'android' ? (
-            <View style={styles.demoImportRow}>
+            <View style={styles.demoImportCol}>
+              <Text style={styles.demoLabel}>LIVE DEMO AUDIO (WORKS WITH MIC LOCKED)</Text>
+              <View style={styles.demoBtnRow}>
+                <View style={styles.recordingActionBtn}>
+                  <Button
+                    title="DEMO: SIREN + CALPOL"
+                    compact
+                    variant="secondary"
+                    onPress={() =>
+                      handleLoadBundledDemo('demo_noisy_siren_calpol.wav', 'Siren + Calpol 650')
+                    }
+                    disabled={busy}
+                  />
+                </View>
+                <View style={styles.recordingActionBtn}>
+                  <Button
+                    title="DEMO: ALLERGY"
+                    compact
+                    variant="secondary"
+                    onPress={() =>
+                      handleLoadBundledDemo('demo_allergy_conflict_augmentin.wav', 'Penicillin + Augmentin')
+                    }
+                    disabled={busy}
+                  />
+                </View>
+              </View>
               <Button
                 title="IMPORT DEMO WAV"
                 variant="outline"
@@ -588,7 +631,9 @@ const styles = StyleSheet.create({
   recordingActions: { flexDirection: 'row', gap: spacing.sm },
   recordingActionBtn: { flex: 1 },
   liveStatus: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.sm, lineHeight: 19 },
-  demoImportRow: { marginTop: spacing.sm },
+  demoImportCol: { marginTop: spacing.md, gap: spacing.xs },
+  demoLabel: { fontSize: 11, fontWeight: '800', color: colors.textMuted, letterSpacing: 0.5 },
+  demoBtnRow: { flexDirection: 'row', gap: spacing.xs },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.md },
   sectionTitle: { color: colors.text, fontSize: font.title, fontWeight: '900' },
   sectionHint: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.xs },

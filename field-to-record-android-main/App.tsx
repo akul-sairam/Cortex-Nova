@@ -10,9 +10,9 @@ import {
   SafeAreaView,
   initialWindowMetrics,
 } from 'react-native-safe-area-context';
-import type { BottomTabKey, HealthStatus, RootStackParamList } from './src/types';
-import { checkBackend } from './src/api';
-import { countPendingDrafts, loadStandaloneMode } from './src/storage';
+import type { BottomTabKey, RootStackParamList } from './src/types';
+import { countPendingDrafts, loadHistoryLockEnabled } from './src/storage';
+import { PdfExport } from './src/native/PdfExport';
 import TopStatusHeader from './src/components/TopStatusHeader';
 import BottomNavBar from './src/components/BottomNavBar';
 import RecordScreen from './src/screens/RecordScreen';
@@ -47,7 +47,7 @@ class AppErrorBoundary extends React.Component<
             style={styles.crashButton}
             accessibilityRole="button"
             onPress={() => this.setState({ hasError: false, message: '' })}>
-            <Text style={styles.crashButtonText}>RELOAD APP</Text>
+            <Text style={styles.crashButtonText}>RELOAD CORTEX NOVA</Text>
           </TouchableOpacity>
         </View>
       );
@@ -62,30 +62,37 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
   const [activeTab, setActiveTab] = useState<BottomTabKey>(
     route.params?.initialTab ?? 'Record',
   );
-  const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [standaloneMode, setStandaloneMode] = useState(true);
-  const [checking, setChecking] = useState(true);
   const [pendingCount, setPendingCount] = useState(0);
   const [recordingSeconds, setRecordingSeconds] = useState<number | null>(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  const [historyUnlocked, setHistoryUnlocked] = useState(false);
+
+  const handleSelectTab = useCallback(
+    async (tab: BottomTabKey) => {
+      // Never block instant emergency access to Record.
+      if (tab === 'Record' || historyUnlocked) {
+        setActiveTab(tab);
+        return;
+      }
+      const lockOn = await loadHistoryLockEnabled();
+      if (!lockOn) {
+        setActiveTab(tab);
+        return;
+      }
+      const ok = await PdfExport.confirmDeviceCredential(
+        'Unlock Cortex Nova Records',
+        'Verify your PIN, pattern, or biometric to view saved patient records and audit tools.',
+      ).catch(() => false);
+      if (ok) {
+        setHistoryUnlocked(true);
+        setActiveTab(tab);
+      }
+    },
+    [historyUnlocked],
+  );
 
   const refreshStatus = useCallback(async () => {
-    setChecking(true);
-    try {
-      const [standalone, pending] = await Promise.all([
-        loadStandaloneMode(),
-        countPendingDrafts(),
-      ]);
-      setStandaloneMode(standalone);
-      setPendingCount(pending);
-      if (standalone) {
-        setHealth(null);
-      } else {
-        setHealth(await checkBackend());
-      }
-    } finally {
-      setChecking(false);
-    }
+    setPendingCount(await countPendingDrafts());
   }, []);
 
   const appStateRef = useRef(AppState.currentState);
@@ -101,26 +108,19 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
       appStateRef.current = nextState;
       if (prev !== 'active' && nextState === 'active') {
         refreshStatus();
+      } else if (nextState === 'background') {
+        setHistoryUnlocked(false);
       }
     });
-    const interval = setInterval(() => {
-      if (appStateRef.current === 'active') {
-        refreshStatus();
-      }
-    }, 15000);
     return () => {
       unsub();
       appSub.remove();
-      clearInterval(interval);
     };
   }, [navigation, refreshStatus]);
 
   return (
     <SafeAreaView style={styles.shell} edges={['top', 'bottom']}>
       <TopStatusHeader
-        health={health}
-        standaloneMode={standaloneMode}
-        checking={checking}
         pendingCount={pendingCount}
         recordingSeconds={recordingSeconds}
       />
@@ -159,7 +159,6 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
         <View style={[styles.tabPane, activeTab !== 'Profile' && styles.hiddenPane]}>
           <ProfileScreen
             pendingCount={pendingCount}
-            initialHealth={health}
             onStatusRefresh={async () => {
               await refreshStatus();
               setHistoryRefreshKey(k => k + 1);
@@ -170,7 +169,7 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
 
       <BottomNavBar
         activeTab={activeTab}
-        onSelect={setActiveTab}
+        onSelect={handleSelectTab}
         pendingCount={pendingCount}
       />
     </SafeAreaView>
@@ -200,17 +199,17 @@ export default function App() {
             <Stack.Screen
               name="Transcript"
               component={TranscriptScreen}
-              options={{ title: 'Transcript' }}
+              options={{ title: 'Cortex Nova · Transcript' }}
             />
             <Stack.Screen
               name="Note"
               component={NoteScreen}
-              options={{ title: 'Structured Note' }}
+              options={{ title: 'Cortex Nova · Handover Note' }}
             />
             <Stack.Screen
               name="Pdf"
               component={PdfScreen}
-              options={{ title: 'PDF Export' }}
+              options={{ title: 'Cortex Nova · Export' }}
             />
           </Stack.Navigator>
         </NavigationContainer>

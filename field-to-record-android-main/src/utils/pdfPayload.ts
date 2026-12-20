@@ -109,19 +109,39 @@ export function buildPdfJsonFromNote(
 
   const vitalRows: string[][] = [];
   const abnormalVitals: string[] = [];
+  const lastVitalNumeric = new Map<string, number>();
+  const parsePrimaryNumber = (rawVal: string): number | null => {
+    const m = String(rawVal || '').match(/^\s*(-?\d+(?:\.\d+)?)/);
+    return m ? Number(m[1]) : null;
+  };
   for (const v of note.vitals || []) {
-    const measurement = `${v.value} ${v.unit || ''}`.trim();
+    const key = v.label.toLowerCase();
+    const curNum = parsePrimaryNumber(v.value);
+    let trend = '';
+    if (curNum !== null && lastVitalNumeric.has(key)) {
+      const prevNum = lastVitalNumeric.get(key)!;
+      trend = curNum > prevNum ? ' ↑' : curNum < prevNum ? ' ↓' : ' →';
+    }
+    if (curNum !== null) {
+      lastVitalNumeric.set(key, curNum);
+    }
+    const measurement = `${v.value} ${v.unit || ''}`.trim() + trend;
     vitalRows.push([
       v.label,
       v.time ? `${measurement} (${v.time})` : measurement,
-      v.abnormal ? 'ABNORMAL' : 'NORMAL',
+      v.severity || (v.abnormal ? 'ABNORMAL' : 'NORMAL'),
     ]);
     if (v.abnormal) {
-      abnormalVitals.push(`${v.label}: ${measurement}`);
+      abnormalVitals.push(`${v.label}: ${v.value} ${v.unit || ''}`.trim());
     }
   }
   if (abnormalVitals.length > 0) {
     alerts.push(`Abnormal vitals: ${abnormalVitals.join(', ')}`);
+  }
+  for (const conflict of note.allergyMedicationConflicts || []) {
+    alerts.unshift(
+      `ALLERGY CONFLICT: ${conflict.medication} vs ${conflict.allergen} allergy (${conflict.severity})`,
+    );
   }
 
   const obsRows: string[][] = (note.observations || []).map(obs => [
@@ -134,25 +154,20 @@ export function buildPdfJsonFromNote(
   const warningAlerts = (note.warnings || []).map(w => WARNING_LABELS[w] || w);
   const allAlerts = Array.from(new Set([...alerts, ...warningAlerts]));
   const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
-  const isLocalSeal = hasSeal && note.sealScope === 'local';
 
-  let statusTag = isLocalSeal ? 'LOCAL SEAL' : 'VERIFIED';
+  let statusTag = 'LOCAL SEAL';
   let statusSeverity: 'NORMAL' | 'WARNING' | 'CRITICAL' = 'NORMAL';
-  let ledgerStatusText = isLocalSeal
-    ? 'LOCALLY SEALED (On-Device SHA-256 Chain)'
-    : 'VERIFIED (SQLite SHA-256 Chain)';
+  let ledgerStatusText = 'LOCALLY SEALED (On-Device SHA-256 Chain)';
   if (verificationValid === false) {
     statusSeverity = 'CRITICAL';
     statusTag = 'TAMPER DETECTED';
     ledgerStatusText = 'TAMPER DETECTED (Chain Mismatch)';
-  } else if (criticalAlerts.length > 0) {
+  } else if (criticalAlerts.length > 0 || (note.allergyMedicationConflicts?.length ?? 0) > 0) {
     statusSeverity = 'CRITICAL';
-    statusTag = hasSeal ? (isLocalSeal ? 'LOCAL SEAL / ALERT' : 'CRITICAL ALERT') : 'PROVISIONAL / ALERT';
+    statusTag = hasSeal ? 'LOCAL SEAL / ALERT' : 'PROVISIONAL / ALERT';
     ledgerStatusText =
       hasSeal && verificationValid !== null
-        ? isLocalSeal
-          ? 'LOCALLY SEALED (On-Device SHA-256 Chain)'
-          : 'VERIFIED (SQLite SHA-256 Chain)'
+        ? 'LOCALLY SEALED (On-Device SHA-256 Chain)'
         : hasSeal
         ? 'UNVERIFIED (Check Audit Chain)'
         : 'PROVISIONAL (Unsealed Offline Draft)';
@@ -213,6 +228,7 @@ export function buildPdfJsonFromNote(
 
   const metadataPairs: Array<{ key: string; value: string }> = [
     { key: 'Encounter ID', value: note.encounterId || 'LOCAL-RECORD' },
+    { key: 'FHIR Bundle ID', value: `bundle-${note.encounterId || 'LOCAL-RECORD'}` },
     { key: 'Unit / Call Sign', value: note.unit || 'Medic 1' },
     { key: 'Clinician', value: note.clinician || 'Field Paramedic' },
     { key: 'Review Status', value: note.reviewStatus || 'PENDING' },
@@ -280,16 +296,19 @@ export function buildPdfJsonFromNote(
   );
 
   const transcriptText = (note.transcript || transcriptFallback || '').trim() || 'Not captured';
-  const textSections: Array<Record<string, unknown>> = [
-    { heading: 'Source Dictation', body: transcriptText, monospace: false },
-  ];
+  const textSections: Array<Record<string, unknown>> = [];
   if (note.historicalContext && note.historicalContext.length > 0) {
     textSections.push({
-      heading: 'Past History & Home Medications',
+      heading: 'Prior Conditions & Historical Medications',
       body: note.historicalContext.map(h => `- ${h}`).join('\n'),
       monospace: false,
     });
   }
+  textSections.push({
+    heading: 'Raw Source Dictation (Appendix)',
+    body: transcriptText,
+    monospace: false,
+  });
   if (note.handoverSummary) {
     const s = note.handoverSummary.SAMPLE;
     const m = note.handoverSummary.MIST;
@@ -322,9 +341,9 @@ export function buildPdfJsonFromNote(
   }
 
   return {
-    documentTitle: 'Emergency Clinical Handover',
+    documentTitle: 'Cortex Nova · Emergency Handover',
     documentId: note.encounterId || 'LOCAL-RECORD',
-    subtitle: 'Offline voice-to-record clinical handover sheet',
+    subtitle: 'Standalone on-device clinical handover record',
     generatedAt: note.timestamp || new Date().toISOString(),
     statusTag,
     statusSeverity,
@@ -333,7 +352,7 @@ export function buildPdfJsonFromNote(
     tables,
     textSections,
     sealSection: {
-      title: 'Cryptographic Audit Seal',
+      title: 'Cortex Nova · Cryptographic Audit Seal',
       entries: [
         { key: 'Block Hash (SHA-256)', value: note.auditHash || 'UNSEALED-OFFLINE' },
         { key: 'Payload Hash (SHA-256)', value: note.payloadHash || 'N/A' },

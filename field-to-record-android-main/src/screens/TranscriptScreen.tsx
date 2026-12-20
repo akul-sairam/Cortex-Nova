@@ -16,8 +16,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Sound from 'react-native-nitro-sound';
 import type { RootStackParamList } from '../types';
-import { transcribeAudio } from '../api';
-import { PdfExport, type MedAsrUncertainSpan } from '../native/PdfExport';
+import { PdfExport, type MedAsrDspMetrics, type MedAsrUncertainSpan } from '../native/PdfExport';
 import {
   applyAllSafeSuggestions,
   applyMedicalTermSuggestion,
@@ -51,6 +50,8 @@ export default function TranscriptScreen({ navigation, route }: Props) {
   const [playSpeed, setPlaySpeed] = useState<1 | 1.25 | 1.5>(1);
   const [progress, setProgress] = useState<{ chunkIndex: number; totalChunks: number; fraction: number } | null>(null);
   const [acousticUncertainties, setAcousticUncertainties] = useState<MedAsrUncertainSpan[]>([]);
+  const [dspMetrics, setDspMetrics] = useState<MedAsrDspMetrics | null>(null);
+  const [showNoiseLog, setShowNoiseLog] = useState(false);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
   const mountedRef = useRef(true);
   const transcribingRef = useRef(false);
@@ -98,102 +99,83 @@ export default function TranscriptScreen({ navigation, route }: Props) {
     setError(null);
     setSilentAudio(false);
     setAcousticUncertainties([]);
+    setDspMetrics(null);
+    setShowNoiseLog(false);
     setDismissedIds([]);
-    if (Platform.OS === 'android') {
-      const runMedAsr = () => {
-        setProgress(null);
-        const progressSub = PdfExport.addMedAsrProgressListener(evt => {
-          if (mountedRef.current) {
-            setProgress(evt);
-          }
-        });
-        const transcription = PdfExport.transcribeMedicalAudioDetailed(audioPath);
-        if (!transcription) {
-          progressSub?.remove();
-          if (mountedRef.current) {
-            setError('The on-device MedASR engine is unavailable in this app build.');
-            setLoading(false);
-          }
-          return;
-        }
-        transcribingRef.current = true;
-        transcription
-          .then(result => {
-            if (!mountedRef.current) {
-              return;
-            }
-            setText(result.text);
-            setAcousticUncertainties(result.uncertainWords ?? []);
-            setSilentAudio(!result.text.trim());
-          })
-          .catch(e => {
-            if (!mountedRef.current) {
-              return;
-            }
-            setError(e?.message ?? 'On-device MedASR transcription failed.');
-          })
-          .finally(() => {
-            progressSub?.remove();
-            transcribingRef.current = false;
-            if (mountedRef.current) {
-              setProgress(null);
-              setLoading(false);
-            }
-          });
-      };
-
-      const alreadyAccepted = await loadMedAsrTermsAccepted();
-      if (!mountedRef.current) {
-        return;
-      }
-      if (alreadyAccepted) {
-        runMedAsr();
-        return;
-      }
-      Alert.alert(
-        'MedASR model terms',
-        'By continuing, you agree to comply with Google’s HAI-DEF Terms and Prohibited Use Policy. Do not use this demo for clinical decisions or unlicensed medical practice, in a way that could make Google a medical-device manufacturer, or in violation of applicable law. Obtain any required health regulatory authorization. Verify every transcript; the model can make serious errors. The full terms and policy are included with the app.',
-        [
-          {
-            text: 'Cancel',
-            style: 'cancel',
-            onPress: () => {
-              if (mountedRef.current) {
-                setLoading(false);
-                setError('MedASR transcription was skipped because model terms were not accepted. Tap Retry to review terms or type manually.');
-              }
-            },
-          },
-          {
-            text: 'Agree & transcribe',
-            onPress: () => {
-              saveMedAsrTermsAccepted(true).catch(() => {});
-              runMedAsr();
-            },
-          },
-        ],
-      );
-      return;
-    }
-    transcribeAudio(audioPath)
-      .then(res => {
-        if (!mountedRef.current) {
-          return;
-        }
-        setText(res.text);
-        setSilentAudio(res.silent || !res.text);
-      })
-      .catch(e => {
-        if (!mountedRef.current) {
-          return;
-        }
-        setError(e?.message ?? 'Could not reach the edge server.');
-      })
-      .finally(() => {
+    const runMedAsr = () => {
+      setProgress(null);
+      const progressSub = PdfExport.addMedAsrProgressListener(evt => {
         if (mountedRef.current) {
-          setLoading(false);
+          setProgress(evt);
         }
       });
+      const transcription = PdfExport.transcribeMedicalAudioDetailed(audioPath);
+      if (!transcription) {
+        progressSub?.remove();
+        if (mountedRef.current) {
+          setError('The on-device MedASR engine is unavailable in this build.');
+          setLoading(false);
+        }
+        return;
+      }
+      transcribingRef.current = true;
+      transcription
+        .then(result => {
+          if (!mountedRef.current) {
+            return;
+          }
+          setText(result.text);
+          setAcousticUncertainties(result.uncertainWords ?? []);
+          setDspMetrics(result.dspMetrics ?? null);
+          setSilentAudio(!result.text.trim());
+        })
+        .catch(e => {
+          if (!mountedRef.current) {
+            return;
+          }
+          setError(e?.message ?? 'On-device MedASR transcription failed.');
+        })
+        .finally(() => {
+          progressSub?.remove();
+          transcribingRef.current = false;
+          if (mountedRef.current) {
+            setProgress(null);
+            setLoading(false);
+          }
+        });
+    };
+
+    const alreadyAccepted = await loadMedAsrTermsAccepted();
+    if (!mountedRef.current) {
+      return;
+    }
+    if (alreadyAccepted) {
+      runMedAsr();
+      return;
+    }
+    Alert.alert(
+      'MedASR model terms',
+      'By continuing, you agree to comply with Google’s HAI-DEF Terms and Prohibited Use Policy. Do not use this demo for clinical decisions or unlicensed medical practice, in a way that could make Google a medical-device manufacturer, or in violation of applicable law. Obtain any required health regulatory authorization. Verify every transcript; the model can make serious errors. The full terms and policy are included with the app.',
+      [
+        {
+          text: 'Cancel',
+          style: 'cancel',
+          onPress: () => {
+            if (mountedRef.current) {
+              setLoading(false);
+              setError('MedASR transcription was skipped because model terms were not accepted. Tap Retry to review terms or type manually.');
+            }
+          },
+        },
+        {
+          text: 'Agree & transcribe',
+          onPress: () => {
+            saveMedAsrTermsAccepted(true).catch(() => {});
+            runMedAsr();
+          },
+        },
+      ],
+    );
   }, [audioPath]);
 
   useEffect(() => {
@@ -347,7 +329,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
         audioPath: persisted?.audioPath,
         audioSha256: persisted?.audioSha256,
       });
-      Alert.alert('Draft saved', 'Saved locally with audio replay for offline sync later.');
+      Alert.alert('Draft saved', 'Saved locally with audio replay. Open History to seal on-device.');
       navigation.popToTop();
     } catch (e) {
       Alert.alert('Could not save draft', String(e));
@@ -391,9 +373,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             <ErrorState message={error} onRetry={load} />
             <Card>
               <Text style={styles.body}>
-                {Platform.OS === 'android'
-                  ? 'MedASR could not finish. Retry transcription or type the dictation manually.'
-                  : 'Backend unreachable? Type the dictation here to extract later or save as an offline draft.'}
+                MedASR could not finish. Retry transcription or type the dictation manually.
               </Text>
               <TextInput
                 style={styles.input}
@@ -453,6 +433,46 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             )}
           </Card>
         )}
+        {dspMetrics && !loading ? (
+          <Card style={styles.dspCard}>
+            <View style={styles.suggestionHeader}>
+              <StatusBadge label="DSP NOISE FILTER · 0 MB ML" tone="success" />
+              <Text style={styles.dspStat}>
+                SNR {dspMetrics.snrBeforeDb.toFixed(1)} → {dspMetrics.snrAfterDb.toFixed(1)} dB
+                {dspMetrics.snrGainDb >= 0 ? ` (+${dspMetrics.snrGainDb.toFixed(1)} dB)` : ''}
+              </Text>
+            </View>
+            <Text style={styles.suggestionHint}>
+              Processed {dspMetrics.rawDurationS.toFixed(1)}s locally · kept {dspMetrics.keptDurationS.toFixed(1)}s clean · soft-attenuated {dspMetrics.filteredDurationS.toFixed(1)}s noise/siren (original WAV preserved for replay).
+            </Text>
+            {dspMetrics.filteredSegments.length > 0 ? (
+              <>
+                <TouchableOpacity
+                  style={styles.noiseToggle}
+                  onPress={() => setShowNoiseLog(v => !v)}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: showNoiseLog }}>
+                  <Text style={styles.noiseToggleText}>
+                    {showNoiseLog
+                      ? 'HIDE FILTERED SEGMENTS −'
+                      : `FILTERED NOISE / SIREN LOG (${dspMetrics.filteredSegments.length}) +`}
+                  </Text>
+                </TouchableOpacity>
+                {showNoiseLog
+                  ? dspMetrics.filteredSegments.map((seg, idx) => (
+                      <View key={`${seg.startS}-${idx}`} style={styles.suggestionRow}>
+                        <Text style={styles.suggestionHint}>
+                          {seg.startS.toFixed(2)}s – {seg.endS.toFixed(2)}s ·{' '}
+                          {seg.reason === 'narrowband_siren' ? 'Narrow-band siren/tone' : 'Non-vocal burst'} ·
+                          peak ratio {seg.peakRatio.toFixed(2)} · RMS {seg.rms.toFixed(3)}
+                        </Text>
+                      </View>
+                    ))
+                  : null}
+              </>
+            ) : null}
+          </Card>
+        ) : null}
         {suggestions.length > 0 && !loading ? (
           <Card style={styles.suggestionCard}>
             <View style={styles.suggestionHeader}>
@@ -620,6 +640,10 @@ const styles = StyleSheet.create({
   },
   note: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.sm, lineHeight: 19 },
   suggestionCard: { borderColor: colors.warning },
+  dspCard: { borderColor: colors.success },
+  dspStat: { fontSize: font.small, color: colors.success, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  noiseToggle: { paddingVertical: 6 },
+  noiseToggleText: { fontSize: 12, color: colors.primary, fontWeight: '900' },
   suggestionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs },
   applyAllButton: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.sm, backgroundColor: colors.primary },
   applyAllText: { color: '#FFFFFF', fontSize: font.small, fontWeight: '800' },

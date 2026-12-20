@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform, Text, StyleSheet } from 'react-native';
+import { Text, StyleSheet } from 'react-native';
 import Card from './Card';
 import Button from './Button';
 import StatusBadge from './StatusBadge';
@@ -20,9 +20,7 @@ export default function ErrorState({ message, onRetry, title, hint }: Props) {
       <Text style={styles.body}>{message}</Text>
       <Text style={styles.hint}>
         {hint ||
-          (Platform.OS === 'android'
-            ? 'Android transcription runs on this phone and does not need a server. Try again; if it keeps failing, check microphone permission and available storage.'
-            : 'Check that the speech backend is running and reachable, then try again.')}
+          'Cortex Nova runs 100% on this phone without any server or internet. Try again, and check microphone permission and available storage.'}
       </Text>
       <Button title="Try again" onPress={onRetry} />
     </Card>
