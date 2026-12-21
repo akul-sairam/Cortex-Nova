@@ -1,8 +1,8 @@
 {
   "version": "1.0.0",
   "single_brands": [
-    { "brand": "calpol", "display": "Calpol", "generic": "paracetamol", "aliases": ["calpal", "cal pol", "call pole"], "common_strengths_mg": [120, 250, 500, 650], "region": "IN/UK" },
-    { "brand": "dolo", "display": "Dolo", "generic": "paracetamol", "aliases": ["dolo-650", "dolo650"], "common_strengths_mg": [500, 650], "region": "IN" },
+    { "brand": "dolo", "display": "Dolo", "generic": "paracetamol", "aliases": ["dolo-650", "dolo650", "dolo 650"], "common_strengths_mg": [500, 650], "region": "IN" },
+    { "brand": "calpol", "display": "Calpol", "generic": "paracetamol", "aliases": ["calpal", "cal pol", "call pole", "calcol", "calpol-650", "calpol 650"], "common_strengths_mg": [120, 250, 500, 650], "region": "IN/UK" },
     { "brand": "crocin", "display": "Crocin", "generic": "paracetamol", "aliases": ["crosin"], "common_strengths_mg": [500, 650], "region": "IN" },
     { "brand": "panadol", "display": "Panadol", "generic": "paracetamol", "aliases": [], "common_strengths_mg": [500], "region": "UK" },
     { "brand": "tylenol", "display": "Tylenol", "generic": "paracetamol", "aliases": ["tylenal"], "common_strengths_mg": [325, 500, 650], "region": "US" },
@@ -12,13 +12,13 @@
     { "brand": "advil", "display": "Advil", "generic": "ibuprofen", "aliases": [], "common_strengths_mg": [200, 400], "region": "US" },
     { "brand": "motrin", "display": "Motrin", "generic": "ibuprofen", "aliases": [], "common_strengths_mg": [200, 400, 600, 800], "region": "US" },
     { "brand": "voveran", "display": "Voveran", "generic": "diclofenac", "aliases": ["voveron"], "common_strengths_mg": [50, 75, 100], "region": "IN" },
-    { "brand": "ecosprin", "display": "Ecosprin", "generic": "aspirin", "aliases": ["eco sprin", "ekosprin"], "common_strengths_mg": [75, 150, 325], "region": "IN" },
+    { "brand": "ecosprin", "display": "Ecosprin", "generic": "aspirin", "aliases": ["eco sprin", "ekosprin", "echosprin", "echo sprin", "ecostrin", "eposprin"], "common_strengths_mg": [75, 150, 325], "region": "IN" },
     { "brand": "disprin", "display": "Disprin", "generic": "aspirin", "aliases": ["disprine"], "common_strengths_mg": [325, 350], "region": "IN/UK" },
     { "brand": "meftal", "display": "Meftal", "generic": "mefenamic acid", "aliases": [], "common_strengths_mg": [250, 500], "region": "IN" },
-    { "brand": "sorbitrate", "display": "Sorbitrate", "generic": "isosorbide dinitrate", "aliases": ["sorbitrat"], "common_strengths_mg": [5, 10], "region": "IN" },
+    { "brand": "sorbitrate", "display": "Sorbitrate", "generic": "isosorbide dinitrate", "aliases": ["sorbitrat", "subtrate"], "common_strengths_mg": [5, 10], "region": "IN" },
     { "brand": "clopitab", "display": "Clopitab", "generic": "clopidogrel", "aliases": [], "common_strengths_mg": [75, 150, 300], "region": "IN" },
     { "brand": "plavix", "display": "Plavix", "generic": "clopidogrel", "aliases": [], "common_strengths_mg": [75, 300], "region": "US/UK" },
-    { "brand": "asthalin", "display": "Asthalin", "generic": "salbutamol", "aliases": ["astalin"], "common_strengths_mg": [2, 4], "region": "IN" },
+    { "brand": "asthalin", "display": "Asthalin", "generic": "salbutamol", "aliases": ["astalin", "ustolin"], "common_strengths_mg": [2, 4], "region": "IN" },
     { "brand": "ventolin", "display": "Ventolin", "generic": "salbutamol", "aliases": [], "common_strengths_mg": [2, 4], "region": "US/UK" },
     { "brand": "budecort", "display": "Budecort", "generic": "budesonide", "aliases": [], "common_strengths_mg": [], "region": "IN" },
     { "brand": "adrenor", "display": "Adrenor", "generic": "norepinephrine", "aliases": [], "common_strengths_mg": [], "region": "IN" },
@@ -43,13 +43,15 @@
     { "brand": "midaz", "display": "Midaz", "generic": "midazolam", "aliases": [], "common_strengths_mg": [1, 2, 5], "region": "IN" },
     { "brand": "ketanest", "display": "Ketanest", "generic": "ketamine", "aliases": [], "common_strengths_mg": [], "region": "EU/UK" },
     { "brand": "nitrostat", "display": "Nitrostat", "generic": "nitroglycerin", "aliases": ["nitro stat"], "common_strengths_mg": [0.3, 0.4, 0.6], "region": "US" },
-    { "brand": "benadryl", "display": "Benadryl", "generic": "diphenhydramine", "aliases": ["benadril"], "common_strengths_mg": [25, 50], "region": "US/UK/IN" }
+    { "brand": "benadryl", "display": "Benadryl", "generic": "diphenhydramine", "aliases": ["benadril"], "common_strengths_mg": [25, 50], "region": "US/UK/IN" },
+    { "brand": "glycomet", "display": "Glycomet", "generic": "metformin", "aliases": ["glycomit"], "common_strengths_mg": [500, 850, 1000], "region": "IN" },
+    { "brand": "glucophage", "display": "Glucophage", "generic": "metformin", "aliases": [], "common_strengths_mg": [500, 850, 1000], "region": "US/UK" }
   ],
   "combination_brands": [
     {
       "brand": "combiflam",
       "display": "Combiflam",
-      "aliases": ["combi flam"],
+      "aliases": ["combi flam", "comby flam", "comberflum", "comberflang", "combo flam", "pumbaflam", "pomba flang"],
       "default_ingredients": [
         { "generic": "ibuprofen", "value": 400, "unit": "mg" },
         { "generic": "paracetamol", "value": 325, "unit": "mg" }
@@ -60,7 +62,7 @@
     {
       "brand": "augmentin",
       "display": "Augmentin",
-      "aliases": ["augmentine", "ogmentin"],
+      "aliases": ["augmentine", "ogmentin", "augmentin 625"],
       "default_ingredients": [
         { "generic": "amoxicillin", "value": null, "unit": "mg" },
         { "generic": "clavulanic acid", "value": null, "unit": "mg" }
@@ -88,7 +90,7 @@
     {
       "brand": "duolin",
       "display": "Duolin",
-      "aliases": ["duo lin"],
+      "aliases": ["duo lin", "diolin"],
       "default_ingredients": [
         { "generic": "ipratropium bromide", "value": null, "unit": "mcg" },
         { "generic": "levosalbutamol", "value": null, "unit": "mg" }
@@ -99,7 +101,7 @@
     {
       "brand": "pan-d",
       "display": "Pan-D",
-      "aliases": ["pan d", "pand"],
+      "aliases": ["pan d", "pand", "pandy", "pandi"],
       "default_ingredients": [
         { "generic": "pantoprazole", "value": 40, "unit": "mg" },
         { "generic": "domperidone", "value": 30, "unit": "mg" }
@@ -110,7 +112,7 @@
     {
       "brand": "deriphyllin",
       "display": "Deriphyllin",
-      "aliases": ["deriphylin"],
+      "aliases": ["deriphylin", "deriphylline", "deri phyllin", "derafillin"],
       "default_ingredients": [
         { "generic": "etofylline", "value": null, "unit": "mg" },
         { "generic": "theophylline", "value": null, "unit": "mg" }
@@ -143,6 +145,18 @@
     "combi flam": "combiflam",
     "nitro stat": "nitrostat",
     "duo lin": "duolin",
-    "pan d": "pan-d"
+    "pan d": "pan-d",
+    "para set a mall": "paracetamol",
+    "para sit a mall": "paracetamol",
+    "echo sprin": "ecosprin",
+    "echosprin": "ecosprin",
+    "comby flam": "combiflam",
+    "deri phyllin": "deriphyllin",
+    "on dan sa tron": "ondansetron",
+    "sal but a mol": "salbutamol",
+    "nitro glycerin": "nitroglycerin",
+    "aug men tin": "augmentin",
+    "combo flam": "combiflam",
+    "pomba flang": "combiflam"
   }
 }

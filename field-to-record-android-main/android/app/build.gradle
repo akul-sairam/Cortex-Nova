@@ -86,6 +86,9 @@ android {
     androidResources {
         noCompress += ["onnx"]
     }
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
     defaultConfig {
         applicationId "com.fieldtorecord"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -154,13 +157,26 @@ dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    implementation project(':whisperlib')
     implementation project(':pdfexport')
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.core:core-ktx:1.15.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")
     } else {
         implementation jscFlavor
     }
+}
+
+// Single source of truth: keep Android asset copy of med_lexicon.json synced from RN src/data/.
+tasks.register("syncMedLexiconAsset", Copy) {
+    from("${project.projectDir}/../../src/data/med_lexicon.json")
+    into("${project.projectDir}/src/main/assets/medasr")
+}
+tasks.named("preBuild") {
+    dependsOn("syncMedLexiconAsset")
 }

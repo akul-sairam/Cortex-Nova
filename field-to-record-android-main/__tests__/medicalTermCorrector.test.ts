@@ -1,7 +1,9 @@
 import {
   applyAllSafeSuggestions,
+  applyAutoSafeNormalizations,
   applyMedicalTermSuggestion,
   findMedicalTermSuggestions,
+  isLasaTerm,
   recoverMedicationTerm,
 } from '../src/medicalTermCorrector';
 
@@ -47,13 +49,13 @@ test('detects multi-word split drug names', () => {
         original: 'para set a mall',
         replacement: 'paracetamol',
         ambiguous: false,
-        reason: 'split-word',
+        reason: 'phonetic',
       }),
       expect.objectContaining({
         original: 'on dan sa tron',
         replacement: 'ondansetron',
         ambiguous: false,
-        reason: 'split-word',
+        reason: 'phonetic',
       }),
     ]),
   );
@@ -141,4 +143,49 @@ test('splits fused words, handles transpositions, and recovers medication typos'
     canonical: 'paracetamol',
     ambiguous: false,
   });
+});
+
+test('auto-normalizes only unambiguous non-LASA terms and keeps LASA manual', () => {
+  const input = 'Given echosprin 75 mg, call pole 650 mg, and epinefrin 0.3 mg.';
+  const res = applyAutoSafeNormalizations(input);
+  expect(res.text).toBe('Given Ecosprin 75 mg, Calpol 650 mg, and epinefrin 0.3 mg.');
+  expect(isLasaTerm('epinephrine')).toBe(true);
+  expect(isLasaTerm('ecosprin')).toBe(false);
+  expect(res.applied.map(s => s.replacement)).toEqual(
+    expect.arrayContaining(['Ecosprin', 'Calpol']),
+  );
+  // Short custom terms (e.g., 3-char local acronym) are recognized as exact terms.
+  expect(
+    findMedicalTermSuggestions('Patient given ARS 500 mg.', { customTerms: ['ARS'] }),
+  ).toEqual([]);
+});
+
+test('resolves Phase 1 Indian brand misspellings with context gating and protects LASA drugs', () => {
+  // Real errors observed in Phase 1 MedASR + Whisper diagnostic
+  const phase1Errors =
+    'Given Ecostrin 75 mg, Comberflum tablet, nebulized duo and, subtrate 5 mg, ustolin inhaler, and Derafillin IV.';
+  const fixed = applyAutoSafeNormalizations(phase1Errors).text;
+  expect(fixed).toContain('Ecosprin');
+  expect(fixed).toContain('Combiflam');
+  expect(fixed).toContain('Duolin');
+  expect(fixed).toContain('Sorbitrate');
+  expect(fixed).toContain('Asthalin');
+  expect(fixed).toContain('Deriphyllin');
+
+  // Strict LASA guard: clonidine/clonazepam and insulin variants must never auto-overwrite.
+  expect(isLasaTerm('clonidine')).toBe(true);
+  expect(isLasaTerm('clonazepam')).toBe(true);
+  expect(isLasaTerm('insulin')).toBe(true);
+  expect(applyAutoSafeNormalizations('Given clonidne 0.1 mg PO.').text).toBe(
+    'Given clonidne 0.1 mg PO.',
+  );
+  const clonidineSuggestions = findMedicalTermSuggestions('Given clonidne 0.1 mg PO.');
+  expect(clonidineSuggestions[0]).toMatchObject({
+    ambiguous: true,
+    alternatives: expect.arrayContaining(['clonazepam']),
+  });
+  // Generic single-word phonetic guesses never auto-overwrite silently (e.g. 'Ziber' != auto 'Zofer').
+  expect(applyAutoSafeNormalizations('Deny Ziber Profen or Aspirin today.').text).toBe(
+    'Deny Ziber Profen or Aspirin today.',
+  );
 });

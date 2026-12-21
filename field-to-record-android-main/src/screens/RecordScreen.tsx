@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import Sound from 'react-native-nitro-sound';
 import { PdfExport } from '../native/PdfExport';
-import { saveHistoryItem } from '../storage';
+import { loadAudioSourceMode, saveHistoryItem } from '../storage';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import { colors, spacing, font, radius } from '../theme';
@@ -198,7 +198,8 @@ export default function RecordScreen({
           throw new Error('On-device microphone capture is unavailable');
         }
         try {
-          const nativeCapture = PdfExport.startLiveAudioCapture();
+          const audioSourceMode = await loadAudioSourceMode();
+          const nativeCapture = PdfExport.startLiveAudioCapture(audioSourceMode);
           if (!nativeCapture) {
             throw new Error('On-device microphone capture is unavailable');
           }

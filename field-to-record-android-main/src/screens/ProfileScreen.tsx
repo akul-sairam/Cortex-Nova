@@ -12,19 +12,30 @@ import {
   View,
 } from 'react-native';
 import { extractNote, verifyLocalChain } from '../api';
-import { PdfExport, type LocalStorageStats, type SecurityPosture } from '../native/PdfExport';
+import {
+  PdfExport,
+  type AsrEngineStatus,
+  type LocalStorageStats,
+  type SecurityPosture,
+} from '../native/PdfExport';
 import {
   clearAllLocalRecords,
   exportLocalBackupJson,
+  loadAsrEngineMode,
+  loadAudioSourceMode,
+  loadCustomTerms,
   loadHistory,
   loadHistoryLockEnabled,
   loadProfile,
   replaceLocalDraft,
+  saveAsrEngineMode,
+  saveAudioSourceMode,
+  saveCustomTerms,
   saveHistoryLockEnabled,
   saveMedAsrTermsAccepted,
   saveProfile,
 } from '../storage';
-import type { LedgerVerifyResult } from '../types';
+import type { AsrEngineMode, AudioSourceMode, LedgerVerifyResult } from '../types';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import StatusBadge from '../components/StatusBadge';
@@ -41,6 +52,13 @@ export default function ProfileScreen({
 }: Props) {
   const [clinicianName, setClinicianName] = useState('Field Paramedic');
   const [unitCallSign, setUnitCallSign] = useState('Medic 1');
+  const [customTermsText, setCustomTermsText] = useState('');
+  const [audioSourceMode, setAudioSourceMode] = useState<AudioSourceMode>('VOICE_RECOGNITION');
+  const [asrEngineMode, setAsrEngineMode] = useState<AsrEngineMode>('AUTO');
+  const [asrStatus, setAsrStatus] = useState<AsrEngineStatus | null>(null);
+  const [importingWhisper, setImportingWhisper] = useState(false);
+  const [importProgress, setImportProgress] = useState(0);
+  const [removingWhisper, setRemovingWhisper] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [sealingDrafts, setSealingDrafts] = useState(false);
   const [localLedgerCheck, setLocalLedgerCheck] = useState<LedgerVerifyResult | null>(null);
@@ -53,18 +71,113 @@ export default function ProfileScreen({
   const [activeLicenseText, setActiveLicenseText] = useState('');
 
   const loadSettings = useCallback(async () => {
-    const [profile, stats, posture, lockOn] = await Promise.all([
+    const [profile, stats, posture, lockOn, savedTerms, savedAudioSource, savedEngine, engineStatus] = await Promise.all([
       loadProfile(),
       PdfExport.getLocalStorageStats().catch(() => null),
       PdfExport.getSecurityPosture().catch(() => null),
       loadHistoryLockEnabled(),
+      loadCustomTerms(),
+      loadAudioSourceMode(),
+      loadAsrEngineMode(),
+      PdfExport.getAsrEngineStatus().catch(() => null),
     ]);
     setClinicianName(profile.clinicianName);
     setUnitCallSign(profile.unitCallSign);
     setStorageStats(stats);
     setSecurityPosture(posture);
     setHistoryLock(lockOn);
+    setCustomTermsText(savedTerms.join(', '));
+    setAudioSourceMode(savedAudioSource);
+    setAsrEngineMode(savedEngine);
+    setAsrStatus(engineStatus);
   }, []);
+
+  const handleImportWhisper = async () => {
+    if (importingWhisper) {
+      return;
+    }
+    setImportingWhisper(true);
+    setImportProgress(0);
+    const sub = PdfExport.addWhisperImportProgressListener(evt => {
+      setImportProgress(Math.max(0, Math.min(1, evt.fraction)));
+    });
+    try {
+      const result = await PdfExport.importWhisperModel();
+      if (!result) {
+        return; // User cancelled picker
+      }
+      const nextStatus = await PdfExport.getAsrEngineStatus().catch(() => null);
+      setAsrStatus(nextStatus);
+      setAsrEngineMode('AUTO');
+      await saveAsrEngineMode('AUTO');
+      Alert.alert(
+        'Whisper small.en Ready',
+        `Imported ${result.modelName} (${(result.modelBytes / 1048576).toFixed(1)} MB)\nSHA-256 verified:\n${result.sha256.slice(0, 16)}…`,
+      );
+    } catch (e: unknown) {
+      Alert.alert(
+        'Whisper import failed',
+        e instanceof Error ? e.message : String(e),
+      );
+    } finally {
+      sub?.remove();
+      setImportingWhisper(false);
+      setImportProgress(0);
+    }
+  };
+
+  const handleRemoveWhisper = () => {
+    Alert.alert(
+      'Remove Whisper model?',
+      'This deletes ggml-small.en-q5_1.bin (~181 MB) from this phone. Cortex Nova will immediately fall back to built-in MedASR INT8.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            setRemovingWhisper(true);
+            try {
+              const res = await PdfExport.removeWhisperModel();
+              const nextStatus = await PdfExport.getAsrEngineStatus().catch(() => null);
+              setAsrStatus(nextStatus);
+              if (asrEngineMode === 'WHISPER') {
+                setAsrEngineMode('AUTO');
+                await saveAsrEngineMode('AUTO');
+              }
+              Alert.alert(
+                'Model removed',
+                `Freed ${(res.freedBytes / 1048576).toFixed(1)} MB. Active ASR is now MedASR INT8 (Built-in).`,
+              );
+            } catch (e: unknown) {
+              Alert.alert('Remove failed', e instanceof Error ? e.message : String(e));
+            } finally {
+              setRemovingWhisper(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const handleSaveVoiceSettings = async () => {
+    try {
+      const parsed = customTermsText
+        .split(/[,\n]+/)
+        .map(t => t.trim())
+        .filter(Boolean);
+      const saved = await saveCustomTerms(parsed);
+      setCustomTermsText(saved.join(', '));
+      await saveAudioSourceMode(audioSourceMode);
+      await saveAsrEngineMode(asrEngineMode);
+      Alert.alert(
+        'Voice settings saved',
+        `Engine: ${asrEngineMode}\nCustom terms: ${saved.length}\nMic source: ${audioSourceMode}`,
+      );
+    } catch (e) {
+      Alert.alert('Could not save voice settings', String(e));
+    }
+  };
 
   const handleToggleHistoryLock = async () => {
     const next = !historyLock;
@@ -273,6 +386,140 @@ export default function ProfileScreen({
           <Button title="SAVE PROFILE" onPress={handleSaveProfile} />
         </Card>
 
+        <Card>
+          <Text style={styles.sectionTitle}>VOICE RECOGNITION & HOTWORDS</Text>
+          <View style={styles.asrStatusBox}>
+            <StatusBadge
+              label={
+                asrStatus?.whisperModelPresent && asrStatus.whisperNativeLoaded && asrEngineMode !== 'MEDASR'
+                  ? 'ACTIVE ASR: WHISPER SMALL.EN (READY)'
+                  : 'ACTIVE ASR: MEDASR INT8 (BUILT-IN)'
+              }
+              tone={
+                asrStatus?.whisperModelPresent && asrStatus.whisperNativeLoaded && asrEngineMode !== 'MEDASR'
+                  ? 'success'
+                  : 'warning'
+              }
+            />
+            {asrStatus?.whisperModelPresent ? (
+              <Text style={styles.bodyText}>
+                Model: {asrStatus.whisperModelName} ({(asrStatus.whisperModelBytes / 1048576).toFixed(1)} MB) ·{' '}
+                {asrStatus.whisperSha256Verified ? 'SHA-256 Verified ✓' : 'SHA-256 Unverified'}
+                {asrStatus.whisperLocation ? ` · ${asrStatus.whisperLocation} storage` : ''}
+              </Text>
+            ) : (
+              <Text style={styles.bodyText}>
+                Built-in MedASR INT8 works 100% offline right away. Import ggml-small.en-q5_1.bin (181.3 MB) from Downloads for stronger noisy & Indian-accent recognition.
+              </Text>
+            )}
+            {importingWhisper ? (
+              <View style={styles.importProgressWrap}>
+                <View style={styles.importProgressTrack}>
+                  <View
+                    style={[
+                      styles.importProgressFill,
+                      { width: `${Math.max(4, Math.min(100, importProgress * 100))}%` },
+                    ]}
+                  />
+                </View>
+                <Text style={styles.bodyText}>
+                  Copying & verifying SHA-256… {Math.round(importProgress * 100)}%
+                </Text>
+              </View>
+            ) : null}
+            <View style={styles.gap} />
+            <Button
+              title={
+                importingWhisper
+                  ? `IMPORTING… ${Math.round(importProgress * 100)}%`
+                  : asrStatus?.whisperModelPresent
+                  ? 'RE-IMPORT WHISPER MODEL (.bin)'
+                  : 'IMPORT WHISPER MODEL (.bin)'
+              }
+              variant={asrStatus?.whisperModelPresent ? 'secondary' : 'primary'}
+              loading={importingWhisper}
+              disabled={importingWhisper || removingWhisper}
+              onPress={handleImportWhisper}
+            />
+            {asrStatus?.whisperModelPresent ? (
+              <View style={styles.syncButton}>
+                <Button
+                  title={removingWhisper ? 'REMOVING…' : 'REMOVE WHISPER MODEL (FREE 181 MB)'}
+                  variant="outline"
+                  loading={removingWhisper}
+                  disabled={importingWhisper || removingWhisper}
+                  onPress={handleRemoveWhisper}
+                />
+              </View>
+            ) : null}
+          </View>
+          <Text style={styles.fieldLabel}>ON-DEVICE SPEECH ENGINE</Text>
+          <View style={styles.sourceRow}>
+            {(['AUTO', 'WHISPER', 'MEDASR'] as AsrEngineMode[]).map(mode => (
+              <TouchableOpacity
+                key={mode}
+                style={[styles.sourceChip, asrEngineMode === mode && styles.sourceChipActive]}
+                onPress={() => setAsrEngineMode(mode)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: asrEngineMode === mode }}>
+                <Text
+                  style={[
+                    styles.sourceChipText,
+                    asrEngineMode === mode && styles.sourceChipTextActive,
+                  ]}>
+                  {mode === 'AUTO'
+                    ? 'AUTO (BEST)'
+                    : mode === 'WHISPER'
+                    ? 'WHISPER SMALL.EN'
+                    : 'MEDASR INT8'}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          {asrEngineMode === 'WHISPER' && !asrStatus?.whisperModelPresent ? (
+            <Text style={styles.bodyText}>
+              Whisper .bin is not imported yet — recordings will safely fall back to built-in MedASR INT8 until you import it.
+            </Text>
+          ) : null}
+          <Text style={styles.fieldLabel}>CUSTOM MEDICAL TERMS (COMMA OR NEWLINE SEPARATED)</Text>
+          <TextInput
+            style={[styles.input, styles.multilineInput]}
+            value={customTermsText}
+            onChangeText={setCustomTermsText}
+            multiline
+            placeholder="e.g. Dolo 650, Glycomet, Apollo Hospital"
+            placeholderTextColor={colors.textMuted}
+            accessibilityLabel="Custom medical terms"
+          />
+          <Text style={styles.bodyText}>
+            Boosts these terms in both on-device MedASR beam search and post-transcript suggestions.
+          </Text>
+          <Text style={styles.fieldLabel}>MICROPHONE AUDIO SOURCE</Text>
+          <View style={styles.sourceRow}>
+            {(['VOICE_RECOGNITION', 'MIC', 'UNPROCESSED'] as AudioSourceMode[]).map(mode => (
+              <TouchableOpacity
+                key={mode}
+                style={[styles.sourceChip, audioSourceMode === mode && styles.sourceChipActive]}
+                onPress={() => setAudioSourceMode(mode)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: audioSourceMode === mode }}>
+                <Text
+                  style={[
+                    styles.sourceChipText,
+                    audioSourceMode === mode && styles.sourceChipTextActive,
+                  ]}>
+                  {mode === 'VOICE_RECOGNITION' ? 'VOICE_REC' : mode}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <Text style={styles.bodyText}>
+            Try MIC or UNPROCESSED if phone noise suppression clips consonants in drug names.
+          </Text>
+          <View style={styles.gap} />
+          <Button title="SAVE VOICE SETTINGS" variant="secondary" onPress={handleSaveVoiceSettings} />
+        </Card>
+
         <Card style={styles.auditCard}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>ON-DEVICE AUDIT CHAIN</Text>
@@ -438,6 +685,16 @@ const styles = StyleSheet.create({
   hash: { fontSize: 12, fontFamily: 'monospace', color: colors.textMuted, marginTop: spacing.xs },
   auditCard: { borderColor: colors.border },
   gap: { height: spacing.sm },
+  multilineInput: { minHeight: 84, textAlignVertical: 'top' },
+  sourceRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs },
+  sourceChip: { paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.sm, borderWidth: 1.5, borderColor: colors.border, backgroundColor: colors.background },
+  sourceChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  sourceChipText: { color: colors.textMuted, fontSize: font.small, fontWeight: '800' },
+  sourceChipTextActive: { color: '#FFFFFF' },
+  asrStatusBox: { marginTop: spacing.sm, padding: spacing.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
+  importProgressWrap: { marginTop: spacing.sm, gap: 4 },
+  importProgressTrack: { height: 8, backgroundColor: colors.background, borderRadius: radius.round, overflow: 'hidden' },
+  importProgressFill: { height: '100%', backgroundColor: colors.primary },
   syncButton: { marginTop: spacing.sm },
   modalContainer: { flex: 1, backgroundColor: colors.background, padding: spacing.md, gap: spacing.sm },
   licenseTabs: { flexGrow: 0, maxHeight: 44 },

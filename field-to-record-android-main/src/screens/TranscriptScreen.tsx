@@ -16,14 +16,22 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Sound from 'react-native-nitro-sound';
 import type { RootStackParamList } from '../types';
-import { PdfExport, type MedAsrDspMetrics, type MedAsrUncertainSpan } from '../native/PdfExport';
+import {
+  PdfExport,
+  type MedAsrDspMetrics,
+  type MedAsrUncertainSpan,
+  type MedAsrVadMetrics,
+} from '../native/PdfExport';
 import {
   applyAllSafeSuggestions,
+  applyAutoSafeNormalizations,
   applyMedicalTermSuggestion,
   findMedicalTermSuggestions,
   type MedicalTermSuggestion,
 } from '../medicalTermCorrector';
 import {
+  loadAsrEngineMode,
+  loadCustomTerms,
   loadMedAsrTermsAccepted,
   saveHistoryItem,
   saveMedAsrTermsAccepted,
@@ -50,7 +58,11 @@ export default function TranscriptScreen({ navigation, route }: Props) {
   const [playSpeed, setPlaySpeed] = useState<1 | 1.25 | 1.5>(1);
   const [progress, setProgress] = useState<{ chunkIndex: number; totalChunks: number; fraction: number } | null>(null);
   const [acousticUncertainties, setAcousticUncertainties] = useState<MedAsrUncertainSpan[]>([]);
+  const [customTerms, setCustomTerms] = useState<string[]>([]);
+  const [autoFixedTerms, setAutoFixedTerms] = useState<MedicalTermSuggestion[]>([]);
   const [dspMetrics, setDspMetrics] = useState<MedAsrDspMetrics | null>(null);
+  const [vadMetrics, setVadMetrics] = useState<MedAsrVadMetrics | null>(null);
+  const [engineUsed, setEngineUsed] = useState<string>('');
   const [showNoiseLog, setShowNoiseLog] = useState(false);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
   const mountedRef = useRef(true);
@@ -69,10 +81,10 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       return [];
     }
     const dismissed = new Set(dismissedIds);
-    return findMedicalTermSuggestions(text, { acousticUncertainties }).filter(
+    return findMedicalTermSuggestions(text, { acousticUncertainties, customTerms }).filter(
       s => !dismissed.has(s.id),
     );
-  }, [acousticUncertainties, dismissedIds, loading, text]);
+  }, [acousticUncertainties, customTerms, dismissedIds, loading, text]);
 
   const safeSuggestionCount = useMemo(
     () => suggestions.filter(s => !s.ambiguous).length,
@@ -99,9 +111,20 @@ export default function TranscriptScreen({ navigation, route }: Props) {
     setError(null);
     setSilentAudio(false);
     setAcousticUncertainties([]);
+    setAutoFixedTerms([]);
     setDspMetrics(null);
+    setVadMetrics(null);
+    setEngineUsed('');
     setShowNoiseLog(false);
     setDismissedIds([]);
+    const [loadedCustomTerms, loadedEngineMode] = await Promise.all([
+      loadCustomTerms(),
+      loadAsrEngineMode(),
+    ]);
+    if (!mountedRef.current) {
+      return;
+    }
+    setCustomTerms(loadedCustomTerms);
     const runMedAsr = () => {
       setProgress(null);
       const progressSub = PdfExport.addMedAsrProgressListener(evt => {
@@ -109,7 +132,11 @@ export default function TranscriptScreen({ navigation, route }: Props) {
           setProgress(evt);
         }
       });
-      const transcription = PdfExport.transcribeMedicalAudioDetailed(audioPath);
+      const transcription = PdfExport.transcribeMedicalAudioDetailed(
+        audioPath,
+        loadedCustomTerms,
+        loadedEngineMode,
+      );
       if (!transcription) {
         progressSub?.remove();
         if (mountedRef.current) {
@@ -124,10 +151,18 @@ export default function TranscriptScreen({ navigation, route }: Props) {
           if (!mountedRef.current) {
             return;
           }
-          setText(result.text);
+          // Auto-normalize ONLY unambiguous non-LASA known typos & phonetic brand phrases.
+          // LASA pairs always remain manual-tap review items below.
+          const autoNorm = applyAutoSafeNormalizations(result.text, {
+            customTerms: loadedCustomTerms,
+          });
+          setText(autoNorm.text);
+          setAutoFixedTerms(autoNorm.applied);
           setAcousticUncertainties(result.uncertainWords ?? []);
           setDspMetrics(result.dspMetrics ?? null);
-          setSilentAudio(!result.text.trim());
+          setVadMetrics(result.vadMetrics ?? null);
+          setEngineUsed(result.engineUsed ?? '');
+          setSilentAudio(!autoNorm.text.trim());
         })
         .catch(e => {
           if (!mountedRef.current) {
@@ -364,7 +399,11 @@ export default function TranscriptScreen({ navigation, route }: Props) {
 
         <View style={styles.sectionHeading}>
           <Text style={styles.sectionTitle}>
-            {Platform.OS === 'android' ? 'MEDASR FINAL TRANSCRIPT' : 'DICTATED TEXT'}
+            {Platform.OS === 'android'
+              ? engineUsed.startsWith('whisper')
+                ? 'WHISPER SMALL.EN TRANSCRIPT'
+                : 'MEDASR FINAL TRANSCRIPT'
+              : 'DICTATED TEXT'}
           </Text>
           {!loading && !error ? <StatusBadge label="EDITABLE" tone="success" /> : null}
         </View>
@@ -445,6 +484,11 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             <Text style={styles.suggestionHint}>
               Processed {dspMetrics.rawDurationS.toFixed(1)}s locally · kept {dspMetrics.keptDurationS.toFixed(1)}s clean · soft-attenuated {dspMetrics.filteredDurationS.toFixed(1)}s noise/siren (original WAV preserved for replay).
             </Text>
+            {vadMetrics ? (
+              <Text style={styles.suggestionHint}>
+                VAD ({vadMetrics.backend}) · {vadMetrics.segmentCount} speech segment(s) · {vadMetrics.speechDurationS.toFixed(1)}s speech · {vadMetrics.trimmedSilenceS.toFixed(1)}s silence gated.
+              </Text>
+            ) : null}
             {dspMetrics.filteredSegments.length > 0 ? (
               <>
                 <TouchableOpacity
@@ -473,10 +517,18 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             ) : null}
           </Card>
         ) : null}
+        {autoFixedTerms.length > 0 && !loading ? (
+          <Card style={styles.dspCard}>
+            <StatusBadge label="AUTO-NORMALIZED (NON-LASA)" tone="success" />
+            <Text style={styles.suggestionHint}>
+              {autoFixedTerms.map(s => `"${s.original}" → "${s.replacement}"`).join(' · ')}
+            </Text>
+          </Card>
+        ) : null}
         {suggestions.length > 0 && !loading ? (
           <Card style={styles.suggestionCard}>
             <View style={styles.suggestionHeader}>
-              <StatusBadge label="POSSIBLE MEDICAL TERMS — VERIFY" tone="warning" />
+              <StatusBadge label="1-TAP DRUG VERIFY (LASA SAFE)" tone="warning" />
               {safeSuggestionCount > 1 ? (
                 <TouchableOpacity
                   onPress={handleApplyAllSafe}
@@ -488,8 +540,24 @@ export default function TranscriptScreen({ navigation, route }: Props) {
               ) : null}
             </View>
             <Text style={styles.suggestionHint}>
-              Review before applying. Sound-alike/look-alike drugs are never auto-applied.
+              Tap once to fix flagged terms. Look-alike / sound-alike (LASA) drugs never auto-overwrite.
             </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quickChipBar}>
+              {suggestions.slice(0, 6).map(item => (
+                <TouchableOpacity
+                  key={`chip-${item.id}`}
+                  onPress={() => handleApplySuggestion(item)}
+                  accessibilityRole="button"
+                  style={[
+                    styles.quickChip,
+                    item.ambiguous && styles.quickChipLasa,
+                  ]}>
+                  <Text style={styles.quickChipText}>
+                    {item.ambiguous ? '⚠ ' : ''}{item.original} → {item.replacement}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
             {suggestions.map(item => (
               <View key={item.id} style={styles.suggestionRow}>
                 <View style={styles.suggestionCopy}>
@@ -645,6 +713,10 @@ const styles = StyleSheet.create({
   noiseToggle: { paddingVertical: 6 },
   noiseToggleText: { fontSize: 12, color: colors.primary, fontWeight: '900' },
   suggestionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs },
+  quickChipBar: { flexGrow: 0, marginBottom: spacing.xs },
+  quickChip: { paddingHorizontal: spacing.sm, paddingVertical: 10, borderRadius: radius.round, backgroundColor: colors.primary, marginRight: spacing.xs },
+  quickChipLasa: { backgroundColor: colors.warning },
+  quickChipText: { color: '#FFFFFF', fontSize: font.small, fontWeight: '900' },
   applyAllButton: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.sm, backgroundColor: colors.primary },
   applyAllText: { color: '#FFFFFF', fontSize: font.small, fontWeight: '800' },
   suggestionHint: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs, marginBottom: spacing.sm, lineHeight: 18 },

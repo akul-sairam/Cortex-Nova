@@ -38,6 +38,7 @@ type LexiconEntry = {
   canonical: string;
   compact: string;
   soundex: string;
+  metaphone: string;
   phonetic: string;
   skeleton: string;
 };
@@ -144,6 +145,28 @@ const KNOWN_TYPOS: Record<string, string> = {
   hypoglecemia: 'hypoglycemia',
   hyperglecemia: 'hyperglycemia',
   dyspnoea: 'dyspnea',
+  // Real-world Indian-accent & noisy ASR misspellings observed in Phase 1 diagnostic
+  salbuutamol: 'salbutamol',
+  saltamel: 'salbutamol',
+  pondansetron: 'ondansetron',
+  lipoprofen: 'ibuprofen',
+  paracetemol: 'paracetamol',
+  deriphylin: 'Deriphyllin',
+  deriphylline: 'Deriphyllin',
+  derafillin: 'Deriphyllin',
+  ecostrin: 'Ecosprin',
+  eposprin: 'Ecosprin',
+  ekosprin: 'Ecosprin',
+  echosprin: 'Ecosprin',
+  comberflum: 'Combiflam',
+  comberflang: 'Combiflam',
+  pumbaflam: 'Combiflam',
+  subtrate: 'Sorbitrate',
+  ustolin: 'Asthalin',
+  diolin: 'Duolin',
+  pandy: 'Pan-D',
+  pandi: 'Pan-D',
+  calcol: 'Calpol',
 };
 
 const PHONETIC_BRAND_PHRASES: Record<string, string> = {};
@@ -194,7 +217,16 @@ const FUSED_SUFFIXES = [
   'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
 ];
 const CLINICAL_CONTEXT_RE =
-  /\b(?:mg|mcg|mL|ml|L\/min|IV|IM|IO|PO|SL|SC|IN|administered|administer|gave|give|given|started|pushed|bolus|infusion|withheld|held|allergic|allergy|dose|unit|units|tablet|tablets)\b/i;
+  /\b(?:mg|mcg|mL|ml|g|L\/min|IV|IM|IO|PO|SL|SC|IN|administered|administer|gave|give|given|started|start|pushed|bolus|infusion|withheld|held|allergic|allergy|dose|unit|units|tablet|tablets|tab|tabs|cap|caps|capsule|inhaler|nebulized|nebulizer|injected|prescribed|taking|took|taken|used|denies|denied|puff|puffs|650|500|325|150|75|40|25)\b/i;
+
+// Context-gated multi-word slips that could otherwise be ordinary English (e.g., "duo and" only in neb/med slot).
+const CONTEXT_PHONETIC_PHRASES: Record<string, string> = {
+  'duo and': 'Duolin',
+  'ponda nsetron': 'ondansetron',
+  'aug men tin': 'Augmentin',
+  'combo flam': 'Combiflam',
+  'pomba flang': 'Combiflam',
+};
 
 // Pairs where silent replacement is clinically dangerous.
 const LASA_GROUPS: string[][] = [
@@ -202,6 +234,7 @@ const LASA_GROUPS: string[][] = [
   ['morphine', 'hydromorphone'],
   ['epinephrine', 'ephedrine'],
   ['dopamine', 'dobutamine'],
+  ['clonidine', 'clonazepam'],
   ['lorazepam', 'diazepam'],
   ['lidocaine', 'bupivacaine'],
   ['fentanyl', 'sufentanil', 'alfentanil'],
@@ -213,6 +246,7 @@ const LASA_GROUPS: string[][] = [
   ['hypoglycemia', 'hyperglycemia'],
   ['metoprolol', 'metoclopramide'],
   ['dexamethasone', 'desmopressin'],
+  ['insulin', 'insulin lispro', 'insulin glargine', 'insulin regular'],
 ];
 
 const LASA_LOOKUP = new Map<string, string[]>();
@@ -245,7 +279,7 @@ const MEDICAL_TERMS: string[] = [
   'metoclopramide', 'promethazine', 'enoxaparin', 'labetalol',
   'azithromycin', 'hydrocortisone', 'methylprednisolone', 'lactated ringers',
   'sodium bicarbonate', 'oral glucose', 'magnesium sulfate', 'calcium',
-  'activated charcoal', 'duoneb',
+  'activated charcoal', 'duoneb', 'clonidine', 'clonazepam', 'metformin',
   // Regional & common EMS brands
   'calpol', 'dolo', 'tylenol', 'crocin', 'panadol', 'advil', 'motrin', 'brufen',
   'epipen', 'narcan', 'zofran', 'ventolin', 'lasix', 'ativan', 'valium',
@@ -377,6 +411,78 @@ function levenshtein(a: string, b: string): number {
   return dp[m][n];
 }
 
+/**
+ * Lightweight Double-Metaphone-inspired clinical code optimized for drug stems &
+ * Indian/US/UK English vowel & consonant shifts (ph/f, ck/k, dg/j, kn/n, wr/r, th/t, etc.).
+ */
+function doubleMetaphone(word: string): string {
+  let s = word.toLowerCase().replace(/[^a-z]/g, '');
+  if (!s) return '';
+  s = s
+    .replace(/^(kn|gn|pn|wr|ae)/, m => m.slice(1))
+    .replace(/^wh/, 'w')
+    .replace(/ph/g, 'f')
+    .replace(/tch/g, 'ch')
+    .replace(/dge/g, 'j')
+    .replace(/dg/g, 'j')
+    .replace(/ck/g, 'k')
+    .replace(/qu/g, 'kw')
+    .replace(/x/g, 'ks')
+    .replace(/th/g, 't')
+    .replace(/sh|ch/g, 'x')
+    .replace(/c(?=[eiy])/g, 's')
+    .replace(/c/g, 'k')
+    .replace(/z/g, 's')
+    .replace(/v|w/g, 'f')
+    .replace(/b/g, 'p')
+    .replace(/d/g, 't')
+    .replace(/g(?=[eiy])/g, 'j')
+    .replace(/y/g, 'i')
+    .replace(/h/g, '')
+    .replace(/([a-z])\1+/g, '$1');
+  const head = /^[aeiou]/.test(s) ? 'A' : s[0];
+  return (head + s.slice(1).replace(/[aeiou]/g, '')).slice(0, 8);
+}
+
+/** Jaro-Winkler string similarity [0, 1] favoring shared word prefixes. */
+function jaroWinkler(a: string, b: string): number {
+  if (a === b) return 1;
+  const la = a.length;
+  const lb = b.length;
+  if (la === 0 || lb === 0) return 0;
+  const matchDist = Math.max(0, Math.floor(Math.max(la, lb) / 2) - 1);
+  const aMatch = new Array<boolean>(la).fill(false);
+  const bMatch = new Array<boolean>(lb).fill(false);
+  let matches = 0;
+  for (let i = 0; i < la; i++) {
+    const start = Math.max(0, i - matchDist);
+    const end = Math.min(lb - 1, i + matchDist);
+    for (let j = start; j <= end; j++) {
+      if (bMatch[j] || a[i] !== b[j]) continue;
+      aMatch[i] = true;
+      bMatch[j] = true;
+      matches++;
+      break;
+    }
+  }
+  if (matches === 0) return 0;
+  let t = 0;
+  let k = 0;
+  for (let i = 0; i < la; i++) {
+    if (!aMatch[i]) continue;
+    while (!bMatch[k]) k++;
+    if (a[i] !== b[k]) t++;
+    k++;
+  }
+  const jaro = (matches / la + matches / lb + (matches - t / 2) / matches) / 3;
+  let prefix = 0;
+  for (let i = 0; i < Math.min(4, la, lb); i++) {
+    if (a[i] === b[i]) prefix++;
+    else break;
+  }
+  return jaro + prefix * 0.1 * (1 - jaro);
+}
+
 function buildLexiconEntry(term: string): LexiconEntry {
   const compact = term.toLowerCase().replace(/\s+/g, '');
   return {
@@ -384,6 +490,7 @@ function buildLexiconEntry(term: string): LexiconEntry {
     canonical: term,
     compact,
     soundex: soundex(compact),
+    metaphone: doubleMetaphone(compact),
     phonetic: clinicalPhonetic(compact),
     skeleton: consonantSkeleton(compact),
   };
@@ -439,14 +546,15 @@ export function findMedicalTermSuggestions(
   const tokens = tokenizeWords(text);
   if (tokens.length === 0) return [];
 
-  const customList = (options?.customTerms ?? [])
+  const customAll = (options?.customTerms ?? [])
     .map(t => t.trim().toLowerCase())
-    .filter(t => t.length >= 4);
+    .filter(t => t.length >= 2);
+  const customList = customAll.filter(t => t.length >= 4);
   const lexicon = customList.length > 0
     ? [...LEXICON, ...customList.filter(t => !EXACT_TERMS.has(t)).map(buildLexiconEntry)]
     : LEXICON;
-  const exactTerms = customList.length > 0
-    ? new Set([...EXACT_TERMS, ...customList])
+  const exactTerms = customAll.length > 0
+    ? new Set([...EXACT_TERMS, ...customAll])
     : EXACT_TERMS;
 
   const suggestions: MedicalTermSuggestion[] = [];
@@ -518,7 +626,10 @@ export function findMedicalTermSuggestions(
         occupied.push([start, end]);
         continue;
       }
-      const mappedPhrase = PHONETIC_BRAND_PHRASES[phrase];
+      const neighborPhraseText = text.slice(Math.max(0, start - 32), Math.min(text.length, end + 32));
+      const mappedPhrase =
+        PHONETIC_BRAND_PHRASES[phrase] ??
+        (CLINICAL_CONTEXT_RE.test(neighborPhraseText) ? CONTEXT_PHONETIC_PHRASES[phrase] : undefined);
       if (mappedPhrase) {
         const original = text.slice(start, end);
         suggestions.push({
@@ -671,32 +782,38 @@ export function findMedicalTermSuggestions(
     const inClinicalContext = CLINICAL_CONTEXT_RE.test(neighborText);
 
     const tokSoundex = soundex(low);
+    const tokMetaphone = doubleMetaphone(low);
     const tokPhonetic = clinicalPhonetic(low);
     const tokSkeleton = consonantSkeleton(low);
-    const matches: Array<{ entry: LexiconEntry; dist: number; phonetic: boolean }> = [];
+    const matches: Array<{ entry: LexiconEntry; dist: number; jw: number; phonetic: boolean }> = [];
     for (const entry of lexicon) {
-      if (entry.term.includes(' ') || entry.compact.length < 6) continue;
+      if (entry.term.includes(' ') || entry.compact.length < 5) continue;
       if (Math.abs(low.length - entry.compact.length) > 3) continue;
       const dist = levenshtein(low, entry.compact);
       if (dist === 0) continue;
       const similarity = 1 - dist / Math.max(low.length, entry.compact.length);
-      const minPhonSim = inClinicalContext ? 0.56 : 0.62;
+      const jw = jaroWinkler(low, entry.compact);
+      const minPhonSim = inClinicalContext ? 0.52 : 0.62;
+      const codeMatch =
+        tokSoundex === entry.soundex ||
+        tokPhonetic === entry.phonetic ||
+        tokMetaphone === entry.metaphone;
       const phoneticMatch =
-        (tokSoundex === entry.soundex || tokPhonetic === entry.phonetic) &&
-        levenshtein(tokSkeleton, entry.skeleton) <= 1 &&
+        codeMatch &&
+        (levenshtein(tokSkeleton, entry.skeleton) <= 1 || (inClinicalContext && jw >= 0.80)) &&
         similarity >= minPhonSim;
       const fuzzyMatch =
         (entry.compact.length >= 9 && dist <= 2 && similarity >= 0.78) ||
         (entry.compact.length >= 6 && dist <= 1 && similarity >= 0.8) ||
-        (inClinicalContext && entry.compact.length >= 7 && dist <= 2 && similarity >= 0.72);
+        (inClinicalContext && entry.compact.length >= 6 && (dist <= 2 && jw >= 0.82 || similarity >= 0.72));
 
       if (fuzzyMatch || phoneticMatch) {
-        matches.push({ entry, dist, phonetic: phoneticMatch });
+        matches.push({ entry, dist, jw, phonetic: phoneticMatch });
       }
     }
 
     if (matches.length === 0) continue;
-    matches.sort((a, b) => a.dist - b.dist || Number(b.phonetic) - Number(a.phonetic));
+    matches.sort((a, b) => a.dist - b.dist || b.jw - a.jw || Number(b.phonetic) - Number(a.phonetic));
     const best = matches[0];
     const closeAlternatives = matches
       .filter(m => m.entry.term !== best.entry.term && m.dist <= best.dist + 1)
@@ -747,19 +864,23 @@ export function recoverMedicationTerm(raw: string): {
   const compact = clean.replace(/[\s-]+/g, '');
   if (compact.length < 6) return null;
   const tokPhon = clinicalPhonetic(compact);
+  const tokMeta = doubleMetaphone(compact);
   const tokSkel = consonantSkeleton(compact);
-  let best: { term: string; dist: number } | null = null;
+  let best: { term: string; dist: number; jw: number } | null = null;
   for (const entry of LEXICON) {
-    if (entry.term.includes(' ') || entry.compact.length < 6) continue;
+    if (entry.term.includes(' ') || entry.compact.length < 5) continue;
     if (Math.abs(compact.length - entry.compact.length) > 2) continue;
     const dist = levenshtein(compact, entry.compact);
     const sim = 1 - dist / Math.max(compact.length, entry.compact.length);
+    const jw = jaroWinkler(compact, entry.compact);
     const ok =
       (entry.compact.length >= 9 && dist <= 2 && sim >= 0.78) ||
       (entry.compact.length >= 6 && dist <= 1 && sim >= 0.8) ||
-      (tokPhon === entry.phonetic && levenshtein(tokSkel, entry.skeleton) <= 1 && sim >= 0.65);
-    if (ok && (!best || dist < best.dist)) {
-      best = { term: entry.term, dist };
+      ((tokPhon === entry.phonetic || tokMeta === entry.metaphone) &&
+        (levenshtein(tokSkel, entry.skeleton) <= 1 || jw >= 0.84) &&
+        sim >= 0.64);
+    if (ok && (!best || dist < best.dist || (dist === best.dist && jw > best.jw))) {
+      best = { term: entry.term, dist, jw };
     }
   }
   if (!best) return null;
@@ -779,6 +900,48 @@ export function applyMedicalTermSuggestion(
     return text;
   }
   return text.slice(0, suggestion.start) + replacement + text.slice(suggestion.end);
+}
+
+/**
+ * Returns true if a term belongs to a look-alike/sound-alike (LASA) safety group
+ * and must NEVER be silently auto-rewritten.
+ */
+export function isLasaTerm(term: string): boolean {
+  return LASA_LOOKUP.has(term.trim().toLowerCase());
+}
+
+/**
+ * Applies only unambiguous, non-LASA known typos and exact phonetic brand phrases
+ * automatically right after ASR decoding. Strictly skips LASA pairs, fuzzy guesses,
+ * split-word guesses, and acoustic alternatives so patient safety stays intact.
+ */
+export function applyAutoSafeNormalizations(
+  text: string,
+  options?: MedicalTermOptions,
+): { text: string; applied: MedicalTermSuggestion[] } {
+  if (!text || !text.trim()) {
+    return { text, applied: [] };
+  }
+  const suggestions = findMedicalTermSuggestions(text, options);
+  // Strictly auto-apply ONLY explicit known-typos and multi-word curated phonetic brand phrases
+  // (id contains '-brand-'). Generic single-word fuzzy/phonetic guesses stay manual 1-tap chips
+  // so false positives like 'Ziber' -> 'Zofer' can never silently rewrite a transcript.
+  const autoCandidates = suggestions.filter(
+    s =>
+      !s.ambiguous &&
+      (s.reason === 'known-typo' || (s.reason === 'phonetic' && s.id.includes('-brand-'))) &&
+      !isLasaTerm(s.original) &&
+      !isLasaTerm(s.replacement),
+  );
+  if (autoCandidates.length === 0) {
+    return { text, applied: [] };
+  }
+  let out = text;
+  const sortedDesc = [...autoCandidates].sort((a, b) => b.start - a.start);
+  for (const s of sortedDesc) {
+    out = applyMedicalTermSuggestion(out, s);
+  }
+  return { text: out, applied: autoCandidates };
 }
 
 /**

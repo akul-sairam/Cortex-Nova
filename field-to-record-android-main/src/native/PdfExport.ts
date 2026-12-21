@@ -56,11 +56,52 @@ export type MedAsrDspMetrics = {
   }>;
 };
 
+export type MedAsrVadMetrics = {
+  rawDurationS: number;
+  speechDurationS: number;
+  trimmedSilenceS: number;
+  segmentCount: number;
+  backend: string;
+};
+
+export type AsrEngineStatus = {
+  whisperNativeLoaded: boolean;
+  whisperModelPresent: boolean;
+  whisperModelName: string;
+  whisperModelBytes: number;
+  whisperSha256?: string;
+  whisperSha256Verified?: boolean;
+  whisperLocation?: 'internal' | 'external' | '';
+  medAsrReady: boolean;
+  activeDefaultEngine: 'WHISPER' | 'MEDASR';
+};
+
+export type WhisperImportResult = {
+  modelName: string;
+  modelBytes: number;
+  sha256: string;
+  verified: boolean;
+  modelPath: string;
+};
+
+export type WhisperImportProgressEvent = {
+  bytesCopied: number;
+  totalBytes: number;
+  fraction: number;
+};
+
+export type WhisperRemoveResult = {
+  removed: boolean;
+  freedBytes: number;
+};
+
 export type MedAsrDetailedResult = {
   text: string;
   nBest: MedAsrAlternative[];
   uncertainWords: MedAsrUncertainSpan[];
   dspMetrics?: MedAsrDspMetrics | null;
+  vadMetrics?: MedAsrVadMetrics | null;
+  engineUsed?: string;
 };
 
 export type PersistedAudioResult = {
@@ -115,11 +156,24 @@ type PdfExportNativeModule = {
   decompressQrPayload?(payload: string): Promise<string>;
   deleteLocalFile(filePath: string): Promise<boolean>;
   startLiveAudioCapture?(): Promise<string>;
+  startLiveAudioCaptureWithSource?(audioSourceMode: string): Promise<string>;
   stopLiveAudioCapture?(): Promise<LiveAudioRecording>;
   pauseLiveAudioCapture?(): Promise<boolean>;
   resumeLiveAudioCapture?(): Promise<boolean>;
   transcribeMedicalAudio?(audioPath: string): Promise<string>;
   transcribeMedicalAudioDetailed?(audioPath: string): Promise<MedAsrDetailedResult>;
+  transcribeMedicalAudioDetailedWithOptions?(
+    audioPath: string,
+    customTerms: string[] | null,
+  ): Promise<MedAsrDetailedResult>;
+  transcribeMedicalAudioWithEngine?(
+    audioPath: string,
+    customTerms: string[] | null,
+    engineMode: string,
+  ): Promise<MedAsrDetailedResult>;
+  getAsrEngineStatus?(): Promise<AsrEngineStatus>;
+  importWhisperModel?(): Promise<WhisperImportResult | null>;
+  removeWhisperModel?(): Promise<WhisperRemoveResult>;
   cancelMedicalTranscription?(): Promise<boolean>;
   persistAudioFile?(audioPath: string, targetId: string): Promise<PersistedAudioResult>;
   addListener(eventName: string): void;
@@ -138,11 +192,14 @@ function requireModule(): PdfExportNativeModule {
 }
 
 export const PdfExport = {
-  startLiveAudioCapture(): Promise<string> | null {
+  startLiveAudioCapture(audioSourceMode?: string): Promise<string> | null {
     if (Platform.OS !== 'android') {
       return null;
     }
     const mod = requireModule();
+    if (audioSourceMode && mod.startLiveAudioCaptureWithSource) {
+      return mod.startLiveAudioCaptureWithSource(audioSourceMode);
+    }
     if (!mod.startLiveAudioCapture) {
       return null;
     }
@@ -179,11 +236,28 @@ export const PdfExport = {
     const mod = requireModule();
     return mod.transcribeMedicalAudio?.(audioPath) ?? null;
   },
-  transcribeMedicalAudioDetailed(audioPath: string): Promise<MedAsrDetailedResult> | null {
+  transcribeMedicalAudioDetailed(
+    audioPath: string,
+    customTerms?: string[],
+    engineMode?: string,
+  ): Promise<MedAsrDetailedResult> | null {
     if (Platform.OS !== 'android') {
       return null;
     }
     const mod = requireModule();
+    if (mod.transcribeMedicalAudioWithEngine) {
+      return mod.transcribeMedicalAudioWithEngine(
+        audioPath,
+        customTerms && customTerms.length > 0 ? customTerms : null,
+        engineMode ?? 'AUTO',
+      );
+    }
+    if (mod.transcribeMedicalAudioDetailedWithOptions) {
+      return mod.transcribeMedicalAudioDetailedWithOptions(
+        audioPath,
+        customTerms && customTerms.length > 0 ? customTerms : null,
+      );
+    }
     if (mod.transcribeMedicalAudioDetailed) {
       return mod.transcribeMedicalAudioDetailed(audioPath);
     }
@@ -192,6 +266,51 @@ export const PdfExport = {
       return null;
     }
     return plain.then(text => ({ text, nBest: [], uncertainWords: [] }));
+  },
+  getAsrEngineStatus(): Promise<AsrEngineStatus | null> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(null);
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.getAsrEngineStatus ? mod.getAsrEngineStatus() : Promise.resolve(null);
+  },
+  importWhisperModel(): Promise<WhisperImportResult | null> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(null);
+    }
+    const mod = requireModule();
+    if (!mod.importWhisperModel) {
+      return Promise.reject(new Error('Whisper model import is not available in this build.'));
+    }
+    return mod.importWhisperModel();
+  },
+  removeWhisperModel(): Promise<WhisperRemoveResult> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve({ removed: false, freedBytes: 0 });
+    }
+    const mod = requireModule();
+    if (!mod.removeWhisperModel) {
+      return Promise.reject(new Error('Whisper model removal is not available in this build.'));
+    }
+    return mod.removeWhisperModel();
+  },
+  addWhisperImportProgressListener(
+    callback: (event: WhisperImportProgressEvent) => void,
+  ): { remove: () => void } | null {
+    if (Platform.OS !== 'android') {
+      return null;
+    }
+    const mod = requireModule();
+    const emitter = new NativeEventEmitter(mod);
+    const sub = emitter.addListener('WhisperImportProgress', (event: unknown) => {
+      const e = event as Partial<WhisperImportProgressEvent>;
+      callback({
+        bytesCopied: e.bytesCopied ?? 0,
+        totalBytes: e.totalBytes ?? 1,
+        fraction: e.fraction ?? 0,
+      });
+    });
+    return { remove: () => sub.remove() };
   },
   cancelMedicalTranscription(): Promise<boolean> {
     if (Platform.OS !== 'android') {

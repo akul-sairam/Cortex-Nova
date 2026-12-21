@@ -28,11 +28,13 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.fieldtorecord.pdfexport.engine.PageSize
 import com.fieldtorecord.pdfexport.engine.PdfConfig
 import com.fieldtorecord.pdfexport.io.PdfExportManager
 import com.fieldtorecord.pdfexport.io.PdfExportResult
+import com.fieldtorecord.whisper.WhisperEngine
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -66,12 +68,19 @@ class PdfExportModule(
     private val liveCaptureLock = Any()
     private val medAsrSessionLock = Any()
     @Volatile private var pendingAuthPromise: Promise? = null
+    @Volatile private var pendingWhisperImportPromise: Promise? = null
+    @Volatile private var verifiedWhisperPath: String? = null
+    @Volatile private var verifiedWhisperSha256: String? = null
     @Volatile private var liveCapture: LiveAudioCapture? = null
     @Volatile private var melFilters: Array<SparseMelFilter>? = null
     @Volatile private var medAsrVocabulary: List<String>? = null
+    @Volatile private var medAsrLexicon: LoadedMedLexicon? = null
     @Volatile private var medAsrDecoder: MedAsrCtcBeamDecoder? = null
+    @Volatile private var medAsrDecoderTermsKey: String = ""
     @Volatile private var medAsrSession: OrtSession? = null
     @Volatile private var medAsrSessionOptions: OrtSession.SessionOptions? = null
+    @Volatile private var sileroVad: SileroVadOnnx? = null
+    private val whisperEngine = WhisperEngine()
     @Volatile private var medAsrModelVerified = false
     @Volatile private var medAsrCancelRequested = false
     @Volatile private var fftTables: FftTables? = null
@@ -137,6 +146,8 @@ class PdfExportModule(
         synchronized(liveCaptureLock) { liveCapture = null }
         pendingAuthPromise?.reject("MODULE_INVALIDATED", "App reloaded before authentication finished")
         pendingAuthPromise = null
+        pendingWhisperImportPromise?.reject("MODULE_INVALIDATED", "App reloaded before model import finished")
+        pendingWhisperImportPromise = null
         reactContext.removeActivityEventListener(this)
         medAsrCancelRequested = true
         releaseMedAsrSession()
@@ -152,6 +163,19 @@ class PdfExportModule(
             val authPromise = pendingAuthPromise ?: return
             pendingAuthPromise = null
             authPromise.resolve(resultCode == Activity.RESULT_OK)
+            return
+        }
+        if (requestCode == WHISPER_IMPORT_REQUEST_CODE) {
+            val importPromise = pendingWhisperImportPromise ?: return
+            pendingWhisperImportPromise = null
+            if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                importPromise.resolve(null)
+                return
+            }
+            val uri = data.data!!
+            scope.launch {
+                copyAndVerifyWhisperModel(uri, importPromise)
+            }
         }
     }
 
@@ -159,8 +183,11 @@ class PdfExportModule(
         synchronized(medAsrSessionLock) {
             runCatching { medAsrSession?.close() }
             runCatching { medAsrSessionOptions?.close() }
+            runCatching { sileroVad?.close() }
+            runCatching { whisperEngine.close() }
             medAsrSession = null
             medAsrSessionOptions = null
+            sileroVad = null
         }
     }
 
@@ -277,9 +304,14 @@ class PdfExportModule(
 
     @ReactMethod
     fun startLiveAudioCapture(promise: Promise) {
+        startLiveAudioCaptureWithSource("VOICE_RECOGNITION", promise)
+    }
+
+    @ReactMethod
+    fun startLiveAudioCaptureWithSource(audioSourceMode: String, promise: Promise) {
         scope.launch {
             try {
-                val path = startLiveCapture()
+                val path = startLiveCapture(audioSourceMode)
                 withContext(Dispatchers.Main) { promise.resolve(path) }
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
@@ -329,9 +361,276 @@ class PdfExportModule(
 
     @ReactMethod
     fun transcribeMedicalAudioDetailed(audioPath: String, promise: Promise) {
+        transcribeMedicalAudioDetailedWithOptions(audioPath, null, promise)
+    }
+
+    @ReactMethod
+    fun getAsrEngineStatus(promise: Promise) {
         scope.launch {
             try {
-                val detailed = transcribeMedicalAudioFileDetailed(audioPath)
+                val whisperFile = findWhisperModelFile()
+                val medAsrPresent = runCatching {
+                    reactContext.assets.list("medasr")?.contains("medasr_int8.onnx") == true
+                }.getOrDefault(false)
+                val whisperSha = whisperFile?.let { file ->
+                    if (verifiedWhisperPath == file.absolutePath && verifiedWhisperSha256 != null) {
+                        verifiedWhisperSha256
+                    } else {
+                        computeFileSha256(file).also {
+                            verifiedWhisperPath = file.absolutePath
+                            verifiedWhisperSha256 = it
+                        }
+                    }
+                } ?: ""
+                val shaVerified = whisperFile != null &&
+                    whisperFile.length() == WHISPER_SMALL_MODEL_BYTES &&
+                    whisperSha.equals(WHISPER_SMALL_MODEL_SHA256, ignoreCase = true)
+                val location = when {
+                    whisperFile == null -> ""
+                    whisperFile.absolutePath.startsWith(reactContext.filesDir.absolutePath) -> "internal"
+                    else -> "external"
+                }
+                val whisperReady = WhisperEngine.nativeLoaded && whisperFile != null
+                withContext(Dispatchers.Main) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("whisperNativeLoaded", WhisperEngine.nativeLoaded)
+                        putBoolean("whisperModelPresent", whisperFile != null)
+                        putString("whisperModelName", whisperFile?.name ?: "")
+                        putDouble("whisperModelBytes", (whisperFile?.length() ?: 0L).toDouble())
+                        putString("whisperSha256", whisperSha)
+                        putBoolean("whisperSha256Verified", shaVerified)
+                        putString("whisperLocation", location)
+                        putBoolean("medAsrReady", medAsrPresent)
+                        putString("activeDefaultEngine", if (whisperReady) "WHISPER" else "MEDASR")
+                    })
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    promise.reject("ASR_STATUS_ERROR", t.message ?: "Could not check ASR status", t)
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun importWhisperModel(promise: Promise) {
+        scope.launch(Dispatchers.Main) {
+            val activity = reactContext.currentActivity
+            if (activity == null) {
+                promise.reject("NO_ACTIVITY", "Cannot open file picker without an active Activity.")
+                return@launch
+            }
+            if (pendingWhisperImportPromise != null) {
+                promise.reject("BUSY", "A model import is already in progress.")
+                return@launch
+            }
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            pendingWhisperImportPromise = promise
+            try {
+                activity.startActivityForResult(intent, WHISPER_IMPORT_REQUEST_CODE)
+            } catch (t: Throwable) {
+                pendingWhisperImportPromise = null
+                promise.reject("PICKER_ERROR", t.message ?: "Could not open system file picker.", t)
+            }
+        }
+    }
+
+    private suspend fun copyAndVerifyWhisperModel(uri: Uri, promise: Promise) {
+        val modelDir = File(reactContext.filesDir, "whisper")
+        val targetFile = File(modelDir, WhisperEngine.DEFAULT_MODEL_FILENAME)
+        val tmpFile = File(modelDir, "${WhisperEngine.DEFAULT_MODEL_FILENAME}.tmp")
+        try {
+            check(modelDir.isDirectory || modelDir.mkdirs()) {
+                "Could not create private Whisper model directory."
+            }
+
+            // Query declared file size if the document provider exposes it.
+            val declaredSize: Long = runCatching {
+                reactContext.contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L
+                } ?: -1L
+            }.getOrDefault(-1L)
+
+            if (declaredSize > 0L && declaredSize != WHISPER_SMALL_MODEL_BYTES) {
+                val gotMb = "%.1f".format(declaredSize / 1048576.0)
+                val expMb = "%.1f".format(WHISPER_SMALL_MODEL_BYTES / 1048576.0)
+                throw IllegalArgumentException(
+                    "Wrong file selected ($gotMb MB). Expected ggml-small.en-q5_1.bin ($expMb MB / $WHISPER_SMALL_MODEL_BYTES bytes).",
+                )
+            }
+
+            val requiredBytes = WHISPER_SMALL_MODEL_BYTES + WHISPER_FREE_SPACE_MARGIN_BYTES
+            val freeBytes = modelDir.usableSpace
+            if (freeBytes < requiredBytes) {
+                val needMb = "%.0f".format(requiredBytes / 1048576.0)
+                val availMb = "%.0f".format(freeBytes / 1048576.0)
+                throw IllegalStateException(
+                    "Insufficient storage space: need ~$needMb MB free, only $availMb MB available.",
+                )
+            }
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            var totalCopied = 0L
+            var lastEmittedPct = -1
+            val expectedTotal = WHISPER_SMALL_MODEL_BYTES
+
+            emitDeviceEvent("WhisperImportProgress", Arguments.createMap().apply {
+                putDouble("bytesCopied", 0.0)
+                putDouble("totalBytes", expectedTotal.toDouble())
+                putDouble("fraction", 0.0)
+            })
+
+            val inputStream = reactContext.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Could not read the selected file.")
+            inputStream.use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        totalCopied += read
+                        if (totalCopied > WHISPER_SMALL_MODEL_BYTES + 1024L * 1024L) {
+                            throw IllegalArgumentException(
+                                "Selected file is larger than ggml-small.en-q5_1.bin (181.3 MB). Import aborted.",
+                            )
+                        }
+                        digest.update(buffer, 0, read)
+                        output.write(buffer, 0, read)
+                        val pct = ((totalCopied * 100L) / expectedTotal).toInt().coerceIn(0, 100)
+                        if (pct >= lastEmittedPct + 2 || totalCopied == expectedTotal) {
+                            lastEmittedPct = pct
+                            emitDeviceEvent("WhisperImportProgress", Arguments.createMap().apply {
+                                putDouble("bytesCopied", totalCopied.toDouble())
+                                putDouble("totalBytes", expectedTotal.toDouble())
+                                putDouble("fraction", (totalCopied.toDouble() / expectedTotal.toDouble()).coerceIn(0.0, 1.0))
+                            })
+                        }
+                    }
+                    output.fd.sync()
+                }
+            }
+
+            if (totalCopied != WHISPER_SMALL_MODEL_BYTES) {
+                val gotMb = "%.2f".format(totalCopied / 1048576.0)
+                throw IllegalArgumentException(
+                    "File size mismatch: copied $gotMb MB ($totalCopied bytes), expected $WHISPER_SMALL_MODEL_BYTES bytes.",
+                )
+            }
+
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }.uppercase()
+            if (actualSha != WHISPER_SMALL_MODEL_SHA256) {
+                throw IllegalStateException(
+                    "SHA-256 verification failed. The file may be corrupted or not ggml-small.en-q5_1.bin.\nGot: ${actualSha.take(16)}…",
+                )
+            }
+
+            synchronized(medAsrSessionLock) {
+                runCatching { whisperEngine.close() }
+                if (targetFile.exists()) {
+                    check(targetFile.delete()) { "Could not replace existing Whisper model file." }
+                }
+                check(tmpFile.renameTo(targetFile)) { "Could not finalize Whisper model import." }
+                verifiedWhisperPath = targetFile.absolutePath
+                verifiedWhisperSha256 = actualSha
+            }
+
+            withContext(Dispatchers.Main) {
+                promise.resolve(Arguments.createMap().apply {
+                    putString("modelName", targetFile.name)
+                    putDouble("modelBytes", totalCopied.toDouble())
+                    putString("sha256", actualSha)
+                    putBoolean("verified", true)
+                    putString("modelPath", targetFile.absolutePath)
+                })
+            }
+        } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            withContext(Dispatchers.Main) {
+                promise.reject("WHISPER_IMPORT_ERROR", t.message ?: "Failed to import Whisper model.", t)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun removeWhisperModel(promise: Promise) {
+        scope.launch {
+            try {
+                var freedBytes = 0L
+                var removedAny = false
+                synchronized(medAsrSessionLock) {
+                    runCatching { whisperEngine.close() }
+                    val dirs = listOfNotNull(
+                        File(reactContext.filesDir, "whisper"),
+                        reactContext.getExternalFilesDir("whisper"),
+                    )
+                    for (dir in dirs) {
+                        if (!dir.isDirectory) continue
+                        dir.listFiles()?.forEach { file ->
+                            if (file.isFile && (file.name.endsWith(".bin") || file.name.endsWith(".tmp"))) {
+                                val size = file.length()
+                                if (file.delete()) {
+                                    freedBytes += size
+                                    removedAny = true
+                                }
+                            }
+                        }
+                    }
+                    verifiedWhisperPath = null
+                    verifiedWhisperSha256 = null
+                }
+                withContext(Dispatchers.Main) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("removed", removedAny)
+                        putDouble("freedBytes", freedBytes.toDouble())
+                    })
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    promise.reject("WHISPER_REMOVE_ERROR", t.message ?: "Could not remove Whisper model.", t)
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun transcribeMedicalAudioDetailedWithOptions(
+        audioPath: String,
+        customTermsArray: ReadableArray?,
+        promise: Promise,
+    ) {
+        transcribeMedicalAudioWithEngine(audioPath, customTermsArray, "AUTO", promise)
+    }
+
+    @ReactMethod
+    fun transcribeMedicalAudioWithEngine(
+        audioPath: String,
+        customTermsArray: ReadableArray?,
+        engineMode: String,
+        promise: Promise,
+    ) {
+        val customTerms = if (customTermsArray == null) {
+            emptyList()
+        } else {
+            buildList {
+                for (i in 0 until customTermsArray.size()) {
+                    val value = customTermsArray.getString(i)?.trim()
+                    if (!value.isNullOrEmpty()) add(value)
+                }
+            }
+        }
+        scope.launch {
+            try {
+                val detailed = transcribeMedicalAudioFileDetailed(audioPath, customTerms, engineMode)
                 val nBestArr = Arguments.createArray()
                 for (alt in detailed.nBest) {
                     nBestArr.pushMap(Arguments.createMap().apply {
@@ -375,6 +674,15 @@ class PdfExportModule(
                         putArray("filteredSegments", segs)
                     }
                 }
+                val vadMap = detailed.vadMetrics?.let { vad ->
+                    Arguments.createMap().apply {
+                        putDouble("rawDurationS", vad.rawDurationS)
+                        putDouble("speechDurationS", vad.speechDurationS)
+                        putDouble("trimmedSilenceS", vad.trimmedSilenceS)
+                        putInt("segmentCount", vad.segmentCount)
+                        putString("backend", vad.backend)
+                    }
+                }
                 withContext(Dispatchers.Main) {
                     promise.resolve(Arguments.createMap().apply {
                         putString("text", detailed.text)
@@ -383,6 +691,10 @@ class PdfExportModule(
                         if (dspMap != null) {
                             putMap("dspMetrics", dspMap)
                         }
+                        if (vadMap != null) {
+                            putMap("vadMetrics", vadMap)
+                        }
+                        putString("engineUsed", detailed.engineUsed)
                     })
                 }
             } catch (t: Throwable) {
@@ -397,7 +709,17 @@ class PdfExportModule(
         }
     }
 
-    private fun startLiveCapture(): String {
+    private fun resolveAudioSource(mode: String): Int = when (mode.trim().uppercase()) {
+        "MIC" -> MediaRecorder.AudioSource.MIC
+        "UNPROCESSED" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+            MediaRecorder.AudioSource.UNPROCESSED
+        } else {
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        }
+        else -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+    }
+
+    private fun startLiveCapture(audioSourceMode: String = "VOICE_RECOGNITION"): String {
         val granted = ContextCompat.checkSelfPermission(
             reactContext,
             Manifest.permission.RECORD_AUDIO,
@@ -418,13 +740,26 @@ class PdfExportModule(
             if (minBufferSize <= 0) {
                 throw IllegalStateException("Android could not configure 16 kHz microphone capture")
             }
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            val preferredSource = resolveAudioSource(audioSourceMode)
+            val bufferSize = maxOf(minBufferSize * 2, 8192)
+            var recorder = AudioRecord(
+                preferredSource,
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBufferSize * 2, 8192),
+                bufferSize,
             )
+            // Graceful hardware fallback if UNPROCESSED or MIC fails to initialize on device.
+            if (recorder.state != AudioRecord.STATE_INITIALIZED && preferredSource != MediaRecorder.AudioSource.VOICE_RECOGNITION) {
+                recorder.release()
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize,
+                )
+            }
             val file = File(reactContext.cacheDir, "live-${UUID.randomUUID()}.wav")
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 recorder.release()
@@ -514,7 +849,28 @@ class PdfExportModule(
             (externalCacheRoot != null && file.path.startsWith(externalCacheRoot))
     }
 
-    private fun transcribeMedicalAudioFileDetailed(audioPath: String): MedAsrDecodeResult {
+    private fun findWhisperModelFile(): File? {
+        val candidateDirs = listOfNotNull(
+            File(reactContext.filesDir, "whisper"),
+            reactContext.getExternalFilesDir("whisper"),
+            File("/sdcard/Download/cortex_models"),
+        )
+        for (dir in candidateDirs) {
+            for (name in WhisperEngine.FALLBACK_MODEL_FILENAMES) {
+                val f = File(dir, name)
+                if (f.isFile && f.length() > 10_000_000L && f.canRead()) {
+                    return f
+                }
+            }
+        }
+        return null
+    }
+
+    private fun transcribeMedicalAudioFileDetailed(
+        audioPath: String,
+        customTerms: List<String> = emptyList(),
+        engineMode: String = "AUTO",
+    ): MedAsrDecodeResult {
         synchronized(liveCaptureLock) {
             check(liveCapture == null) { "Stop microphone recording before transcribing" }
         }
@@ -533,14 +889,100 @@ class PdfExportModule(
         val audio = MedAsrAudioPreprocessor.applyGentleProximityGate(dspResult.audio)
         val filters = loadMelFilters()
         val vocabulary = loadMedAsrVocabulary()
-        val decoder = loadMedAsrDecoder(vocabulary)
-        val modelFile = copyMedAsrModel()
-        val chunks = MedAsrAudioPreprocessor.splitAudioOnPauses(
-            audio = audio,
-            maxChunkSamples = MEDASR_CHUNK_SAMPLES,
-            overlapSamples = MEDASR_CHUNK_OVERLAP_SAMPLES,
-        )
+        val lexicon = loadMedAsrLexicon()
         val environment = OrtEnvironment.getEnvironment()
+
+        // Prefer Silero VAD v5 for speech gating & natural-boundary chunking; fallback cleanly to pause splitter.
+        var vadMetrics: VadMetrics? = null
+        val chunks: List<FloatArray> = synchronized(medAsrSessionLock) {
+            val vadRunner = runCatching { getOrCreateSileroVad(environment) }.getOrNull()
+            if (vadRunner != null) {
+                val segResult = runCatching {
+                    SileroVadSegmenter(
+                        vad = vadRunner,
+                        sampleRate = SAMPLE_RATE,
+                        maxChunkSamples = MEDASR_VAD_MAX_CHUNK_SAMPLES,
+                    ).segment(audio)
+                }.getOrNull()
+                if (segResult != null) {
+                    vadMetrics = segResult.metrics
+                    if (segResult.chunks.isNotEmpty()) {
+                        segResult.chunks
+                    } else {
+                        // Guard against very soft speech being completely dropped by VAD on quiet mics.
+                        MedAsrAudioPreprocessor.splitAudioOnPauses(
+                            audio = audio,
+                            maxChunkSamples = MEDASR_CHUNK_SAMPLES,
+                            overlapSamples = MEDASR_CHUNK_OVERLAP_SAMPLES,
+                        )
+                    }
+                } else {
+                    MedAsrAudioPreprocessor.splitAudioOnPauses(
+                        audio = audio,
+                        maxChunkSamples = MEDASR_CHUNK_SAMPLES,
+                        overlapSamples = MEDASR_CHUNK_OVERLAP_SAMPLES,
+                    )
+                }
+            } else {
+                MedAsrAudioPreprocessor.splitAudioOnPauses(
+                    audio = audio,
+                    maxChunkSamples = MEDASR_CHUNK_SAMPLES,
+                    overlapSamples = MEDASR_CHUNK_OVERLAP_SAMPLES,
+                )
+            }
+        }
+
+        // Branch B: On-device Whisper small.en (GGML Q5_1 via whisper.cpp) with EMS initial_prompt.
+        val normalizedMode = engineMode.trim().uppercase()
+        val whisperFile = if (normalizedMode == "MEDASR") null else findWhisperModelFile()
+        if (whisperFile != null && WhisperEngine.nativeLoaded) {
+            val promptTerms = ArrayList<String>()
+            if (lexicon != null) {
+                promptTerms.addAll(lexicon.displayNames.values)
+                promptTerms.addAll(lexicon.generics)
+            }
+            val initialPrompt = WhisperEngine.buildEmsInitialPrompt(promptTerms, customTerms)
+            val totalChunks = max(1, chunks.size)
+            val segments = ArrayList<String>(chunks.size)
+            synchronized(medAsrSessionLock) {
+                if (whisperEngine.loadModel(whisperFile)) {
+                    for ((index, chunk) in chunks.withIndex()) {
+                        if (medAsrCancelRequested) {
+                            throw IllegalStateException("Transcription cancelled by user")
+                        }
+                        if (chunk.size >= WINDOW_SIZE) {
+                            val leveled = MedAsrAudioPreprocessor.normalizeChunkAudio(chunk)
+                            val rawText = whisperEngine.transcribe(leveled, initialPrompt)
+                            if (rawText.isNotBlank()) {
+                                segments.add(rawText)
+                            }
+                        }
+                        emitDeviceEvent("MedAsrProgress", Arguments.createMap().apply {
+                            putInt("chunkIndex", index + 1)
+                            putInt("totalChunks", totalChunks)
+                            putDouble("fraction", (index + 1).toDouble() / totalChunks.toDouble())
+                        })
+                    }
+                    val merged = MedAsrClinicalItn.normalize(
+                        MedAsrAudioPreprocessor.mergeSegments(segments),
+                        lexicon,
+                        customTerms,
+                    )
+                    return MedAsrDecodeResult(
+                        text = merged,
+                        nBest = listOf(MedAsrAlternative(text = merged, score = 0.0, scoreGap = 0.0)),
+                        uncertainWords = emptyList(),
+                        dspMetrics = dspResult,
+                        vadMetrics = vadMetrics,
+                        engineUsed = "whisper:${whisperFile.name}",
+                    )
+                }
+            }
+        }
+
+        // Fallback / explicit MEDASR mode: bundled MedASR Conformer CTC INT8 ONNX.
+        val decoder = loadMedAsrDecoder(vocabulary, lexicon, customTerms)
+        val modelFile = copyMedAsrModel()
         val totalChunks = max(1, chunks.size)
         synchronized(medAsrSessionLock) {
             val session = getOrCreateMedAsrSession(environment, modelFile)
@@ -562,13 +1004,15 @@ class PdfExportModule(
                 })
             }
             if (chunkResults.isEmpty()) {
-                return MedAsrDecodeResult("", emptyList(), emptyList())
+                return MedAsrDecodeResult("", emptyList(), emptyList(), dspMetrics = dspResult, vadMetrics = vadMetrics, engineUsed = "medasr_int8")
             }
             if (chunkResults.size == 1) {
-                return chunkResults[0].copy(dspMetrics = dspResult)
+                return chunkResults[0].copy(dspMetrics = dspResult, vadMetrics = vadMetrics, engineUsed = "medasr_int8")
             }
             val mergedText = MedAsrClinicalItn.normalize(
                 MedAsrAudioPreprocessor.mergeSegments(chunkResults.map { it.text }),
+                lexicon,
+                customTerms,
             )
             // Reconcile per-chunk uncertain spans against exact positions in mergedText.
             val reconciled = ArrayList<MedAsrUncertainSpan>()
@@ -597,8 +1041,36 @@ class PdfExportModule(
                 nBest = listOf(MedAsrAlternative(text = mergedText, score = chunkResults[0].nBest.firstOrNull()?.score ?: 0.0, scoreGap = 0.0)),
                 uncertainWords = reconciled,
                 dspMetrics = dspResult,
+                vadMetrics = vadMetrics,
+                engineUsed = "medasr_int8",
             )
         }
+    }
+
+    private fun copySileroVadModel(): File? {
+        val dir = File(reactContext.filesDir, "vad")
+        val target = File(dir, "silero_vad.onnx")
+        if (target.isFile && target.length() > 100_000L) {
+            return target
+        }
+        return runCatching {
+            check(dir.isDirectory || dir.mkdirs())
+            val tmp = File(dir, "silero_vad.onnx.tmp")
+            reactContext.assets.open("vad/silero_vad.onnx").use { input ->
+                FileOutputStream(tmp).use { output -> input.copyTo(output) }
+            }
+            if (target.exists()) target.delete()
+            check(tmp.renameTo(target))
+            target
+        }.getOrNull()
+    }
+
+    private fun getOrCreateSileroVad(environment: OrtEnvironment): SileroVadOnnx? {
+        sileroVad?.let { return it }
+        val file = copySileroVadModel() ?: return null
+        return runCatching {
+            SileroVadOnnx(file, environment, SAMPLE_RATE).also { sileroVad = it }
+        }.getOrNull()
     }
 
     private fun getOrCreateMedAsrSession(environment: OrtEnvironment, modelFile: File): OrtSession {
@@ -803,11 +1275,43 @@ class PdfExportModule(
         }
     }
 
-    private fun loadMedAsrDecoder(vocabulary: List<String>): MedAsrCtcBeamDecoder {
-        medAsrDecoder?.let { return it }
+    private fun loadMedAsrLexicon(): LoadedMedLexicon? {
+        medAsrLexicon?.let { return it }
         synchronized(this) {
-            medAsrDecoder?.let { return it }
-            return MedAsrCtcBeamDecoder(vocabulary).also { medAsrDecoder = it }
+            medAsrLexicon?.let { return it }
+            return runCatching {
+                val json = reactContext.assets.open("medasr/med_lexicon.json")
+                    .bufferedReader(Charsets.UTF_8).use { it.readText() }
+                MedAsrLexicon.parse(json).also { medAsrLexicon = it }
+            }.getOrNull()
+        }
+    }
+
+    private fun loadMedAsrDecoder(
+        vocabulary: List<String>,
+        lexicon: LoadedMedLexicon?,
+        customTerms: List<String>,
+    ): MedAsrCtcBeamDecoder {
+        val termsKey = customTerms
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .sorted()
+            .joinToString("\u0000")
+        medAsrDecoder?.let { existing ->
+            if (medAsrDecoderTermsKey == termsKey) return existing
+        }
+        synchronized(this) {
+            medAsrDecoder?.let { existing ->
+                if (medAsrDecoderTermsKey == termsKey) return existing
+            }
+            return MedAsrCtcBeamDecoder(
+                vocabulary = vocabulary,
+                lexicon = lexicon,
+                customTerms = customTerms,
+            ).also {
+                medAsrDecoder = it
+                medAsrDecoderTermsKey = termsKey
+            }
         }
     }
 
@@ -1551,7 +2055,11 @@ class PdfExportModule(
         const val MIN_FREE_DISK_BYTES = 5L * 1024L * 1024L
         const val MAX_WAV_DATA_BYTES = 16000L * 2L * 1800L
         const val DEVICE_CREDENTIAL_REQUEST_CODE = 4208
+        const val WHISPER_IMPORT_REQUEST_CODE = 4209
         const val STALE_RECORDING_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+        const val WHISPER_SMALL_MODEL_BYTES = 190098681L
+        const val WHISPER_SMALL_MODEL_SHA256 = "BFDFF4894DCB76BBF647D56263EA2A96645423F1669176F4844A1BF8E478AD30"
+        const val WHISPER_FREE_SPACE_MARGIN_BYTES = 32L * 1024L * 1024L
         const val FFT_SIZE = 512
         const val FFT_BITS = 9
         const val WINDOW_SIZE = 400
@@ -1563,5 +2071,6 @@ class PdfExportModule(
         const val MEDASR_MODEL_SHA256 = "11DE0FB59CAC1BFE89ABC43A685408A6EBA8CD29826B761BE0991F27E5A0441B"
         const val MEDASR_CHUNK_SAMPLES = MedAsrAudioPreprocessor.DEFAULT_MAX_CHUNK_SAMPLES
         const val MEDASR_CHUNK_OVERLAP_SAMPLES = MedAsrAudioPreprocessor.DEFAULT_OVERLAP_SAMPLES
+        const val MEDASR_VAD_MAX_CHUNK_SAMPLES = 28 * SAMPLE_RATE
     }
 }

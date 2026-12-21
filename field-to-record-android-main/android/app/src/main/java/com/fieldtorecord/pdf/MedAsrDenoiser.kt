@@ -43,7 +43,7 @@ object MedAsrDenoiser {
     private const val OVER_SUBTRACT = 1.35
     private const val MIN_SPECTRAL_GAIN = 0.22
     private const val GAIN_SMOOTH_PREV = 0.65
-    private const val CLEAN_SNR_BYPASS_DB = 24.0
+    private const val CLEAN_SNR_BYPASS_DB = 20.0
     private const val MIN_NOISE_FLOOR_RMS = 0.002f
     private const val SIREN_WINDOW_SAMPLES = 8000 // 500 ms
     private const val SIREN_HOP_SAMPLES = 4000 // 250 ms
@@ -154,7 +154,7 @@ object MedAsrDenoiser {
         val im = DoubleArray(FFT_SIZE)
 
         val lowVocalBin = max(1, (250.0 * FFT_SIZE / sampleRate).toInt())
-        val highVocalBin = min(HALF_BINS - 1, (3600.0 * FFT_SIZE / sampleRate).toInt())
+        val highVocalBin = min(HALF_BINS - 1, (5000.0 * FFT_SIZE / sampleRate).toInt())
 
         for (w in 0 until winCount) {
             val start = w * SIREN_HOP_SAMPLES
@@ -165,7 +165,7 @@ object MedAsrDenoiser {
                 sumSq += v * v
             }
             val rms = sqrt(sumSq / (end - start)).toFloat()
-            if (rms < 0.01f) continue
+            if (rms < 0.02f) continue
 
             // Inspect centered 512-sample FFT frames inside the 500 ms window.
             var totalPeakRatio = 0.0
@@ -200,7 +200,7 @@ object MedAsrDenoiser {
             // Only flag strongly tonal narrow-band tones (sirens/beeps) or overwhelmingly non-vocal bursts.
             val reason = when {
                 avgPeakRatio > 0.42 -> "narrowband_siren"
-                avgOutBand > 0.80 -> "non_vocal_noise"
+                avgOutBand > 0.88 -> "non_vocal_noise"
                 else -> null
             }
             if (reason != null) {

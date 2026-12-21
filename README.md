@@ -10,7 +10,7 @@ Record emergency dictation, filter siren/background noise, transcribe with on-de
 [![Network](https://img.shields.io/badge/Release_APK-Zero_Network-16A34A?style=flat-square)](#security-privacy--footprint)
 [![React Native](https://img.shields.io/badge/React_Native-0.88.2-61DAFB?style=flat-square&logo=react&logoColor=black)](#offline-models--runtime-stack)
 [![ASR](https://img.shields.io/badge/On--Device_ASR-MedASR_INT8_ONNX-2563EB?style=flat-square)](#offline-models--runtime-stack)
-[![Reference Stack](https://img.shields.io/badge/Reference_Backend-Python_3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#b-optional-python-reference-backend)
+[![VAD](https://img.shields.io/badge/On--Device_VAD-Silero_VAD_v5_ONNX-7C3AED?style=flat-square)](#offline-models--runtime-stack)
 
 [Highlights](#key-highlights) · [How It Works](#how-it-works) · [App Screens](#app-screens) · [Models](#offline-models--runtime-stack) · [Quick Start](#quick-start) · [Structure](#project-structure) · [Architecture](ARCHITECTURE.md) · [Benchmarks](BENCHMARKS.md)
 
@@ -21,7 +21,7 @@ Record emergency dictation, filter siren/background noise, transcribe with on-de
 Built for ambulances, tunnels, basements, rural responses, and disaster zones where connectivity fails or PHI must never leave the device.
 
 > [!IMPORTANT]
-> **Standalone by default:** The Android app runs **100% on-device** with zero network calls—release APKs strip `INTERNET`, `ACCESS_NETWORK_STATE`, and `ACCESS_WIFI_STATE` at manifest-merge time. The Python stack (`edge_server/`, `speech-to-text-engine-main/`, `Field-to-Record-main/`) is an **optional reference backend** kept for benchmarking, NLP parity testing, and future hospital sync.
+> **100% Standalone Android:** The active app lives solely in `field-to-record-android-main/` + `json_to_pdf/` and runs **100% on-device** with zero network calls—release APKs strip `INTERNET`, `ACCESS_NETWORK_STATE`, and `ACCESS_WIFI_STATE` at manifest-merge time. The legacy Python backend (`edge_server/`, `speech-to-text-engine-main/`, `Field-to-Record-main/`, `start_backend.*`) has been moved to `archive/` and is not used.
 
 ---
 
@@ -80,13 +80,9 @@ For the full security/keystore diagram and future store-and-forward hospital syn
 | **Clinical Lexicon** | Shared JSON lexicon (`med_lexicon.json`) | Brand-to-generic & combination drug catalog, allergy classes, dose safety rules (byte-identical to `shared/med_lexicon.json`) | `field-to-record-android-main/src/data/med_lexicon.json` |
 | **PDF & QR Engine** | `android.graphics.pdf.PdfDocument` + pure-Kotlin `QrCodeEncoder.kt` | Linked Gradle module `:pdfexport`; zero backend or external binary required | `json_to_pdf/pdfexport/` |
 
-### Optional Python Reference Stack
+### Archived Legacy Python Stack (`archive/`)
 
-| Component | Model / Package | Runtime Details | Location |
-| :--- | :--- | :--- | :--- |
-| **Reference ASR** | `faster-whisper` (`Systran/faster-whisper-base.en`) | CTranslate2 INT8 CPU, 4 threads, `beam_size=3` (`STT_BEAM_SIZE`), EMS `initial_prompt` + hotwords, hallucination guards | `speech-to-text-engine-main/models/faster-whisper-base.en/` |
-| **VAD & Isolation** | Silero VAD v5 (`silero_vad.onnx`) + `isolation.py` | 16 kHz mono 32 ms frames, hysteresis segmenter, silence gate, spectral denoising & siren tone gate | `speech-to-text-engine-main/models/silero_vad.onnx` |
-| **Reference NLP** | Deterministic rules + optional `d4data/biomedical-ner-all` | Backend-only Hugging Face NER auto-activates when cached locally (`MEDICSCRIBE_USE_NER=1` to require); not bundled in the APK | `Field-to-Record-main/nlp/` |
+The former Python backend (`edge_server/`, `speech-to-text-engine-main/`, `Field-to-Record-main/`, `start_backend.ps1`, `start_backend.sh`) has been archived under `archive/` and is no longer part of the active standalone Android app. `silero_vad.onnx` has been promoted directly into `field-to-record-android-main/android/app/src/main/assets/vad/silero_vad.onnx` for on-device speech segmentation.
 
 ---
 

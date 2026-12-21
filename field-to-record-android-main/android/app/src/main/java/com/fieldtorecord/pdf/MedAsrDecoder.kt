@@ -1,5 +1,6 @@
 package com.fieldtorecord.pdf
 
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -7,6 +8,177 @@ import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
+
+/**
+ * Dynamically parsed medical lexicon loaded from the shared `med_lexicon.json` asset.
+ * Keeps RN extraction/correction and Kotlin MedASR hotword/rescoring strictly in sync.
+ */
+data class LoadedMedLexicon(
+    val brands: Set<String>,
+    val generics: Set<String>,
+    val aliases: Set<String>,
+    val allHotwords: List<String>,
+    val phoneticPhrases: Map<String, String>,
+    val knownTypos: Map<String, String>,
+    val displayNames: Map<String, String>,
+) {
+    val allExactTerms: Set<String> = brands + generics
+}
+
+object MedAsrLexicon {
+    // Pairs where silent auto-rewrite or N-best LASA flipping is clinically dangerous.
+    val LASA_GROUPS: List<List<String>> = listOf(
+        listOf("hydralazine", "hydroxyzine"),
+        listOf("morphine", "hydromorphone"),
+        listOf("epinephrine", "ephedrine"),
+        listOf("dopamine", "dobutamine"),
+        listOf("lorazepam", "diazepam"),
+        listOf("lidocaine", "bupivacaine"),
+        listOf("fentanyl", "sufentanil", "alfentanil"),
+        listOf("ceftriaxone", "cefepime"),
+        listOf("atropine", "adenosine"),
+        listOf("heparin", "aspirin"),
+        listOf("epinephrine", "norepinephrine"),
+        listOf("hypotension", "hypertension"),
+        listOf("hypoglycemia", "hyperglycemia"),
+        listOf("metoprolol", "metoclopramide"),
+        listOf("dexamethasone", "desmopressin"),
+    )
+
+    val LASA_LOOKUP: Map<String, Set<String>> = buildMap {
+        for (group in LASA_GROUPS) {
+            for (term in group) {
+                val peers = getOrPut(term) { LinkedHashSet<String>() } as MutableSet<String>
+                for (peer in group) {
+                    if (peer != term) peers.add(peer)
+                }
+            }
+        }
+    }
+
+    val LASA_TERMS: Set<String> = LASA_LOOKUP.keys
+
+    fun isLasaTerm(term: String): Boolean = term.trim().lowercase() in LASA_TERMS
+
+    fun parse(jsonText: String): LoadedMedLexicon {
+        val root = JSONObject(jsonText)
+        val brands = LinkedHashSet<String>()
+        val generics = LinkedHashSet<String>()
+        val aliases = LinkedHashSet<String>()
+        val hotwords = LinkedHashSet<String>()
+        val phoneticPhrases = LinkedHashMap<String, String>()
+        val knownTypos = LinkedHashMap<String, String>()
+        val displayNames = LinkedHashMap<String, String>()
+
+        val singleBrands = root.optJSONArray("single_brands")
+        if (singleBrands != null) {
+            for (i in 0 until singleBrands.length()) {
+                val item = singleBrands.optJSONObject(i) ?: continue
+                val brand = item.optString("brand").trim().lowercase()
+                val display = item.optString("display").trim().ifEmpty { brand }
+                val generic = item.optString("generic").trim().lowercase()
+                val requireCue = item.optBoolean("require_strength_or_cue", false)
+                if (brand.isNotEmpty() && !requireCue) {
+                    brands.add(brand)
+                    hotwords.add(brand)
+                    displayNames[brand] = display
+                }
+                if (generic.isNotEmpty()) {
+                    generics.add(generic)
+                    hotwords.add(generic)
+                }
+                val aliasArr = item.optJSONArray("aliases")
+                if (aliasArr != null) {
+                    for (j in 0 until aliasArr.length()) {
+                        val alias = aliasArr.optString(j).trim().lowercase()
+                        if (alias.isEmpty()) continue
+                        aliases.add(alias)
+                        hotwords.add(alias)
+                        if (alias.contains(' ')) {
+                            if (brand !in LASA_TERMS && generic !in LASA_TERMS) {
+                                phoneticPhrases[alias] = display
+                            }
+                        } else if (!alias.contains('-') && alias.none { it.isDigit() } &&
+                            alias != brand && alias != generic &&
+                            brand !in LASA_TERMS && generic !in LASA_TERMS
+                        ) {
+                            knownTypos[alias] = display
+                        }
+                    }
+                }
+            }
+        }
+
+        val comboBrands = root.optJSONArray("combination_brands")
+        if (comboBrands != null) {
+            for (i in 0 until comboBrands.length()) {
+                val item = comboBrands.optJSONObject(i) ?: continue
+                val brand = item.optString("brand").trim().lowercase()
+                val display = item.optString("display").trim().ifEmpty { brand }
+                if (brand.isNotEmpty()) {
+                    brands.add(brand)
+                    hotwords.add(brand)
+                    displayNames[brand] = display
+                }
+                val ingredients = item.optJSONArray("default_ingredients")
+                if (ingredients != null) {
+                    for (j in 0 until ingredients.length()) {
+                        val ing = ingredients.optJSONObject(j)?.optString("generic")?.trim()?.lowercase().orEmpty()
+                        if (ing.isNotEmpty()) {
+                            generics.add(ing)
+                            hotwords.add(ing)
+                        }
+                    }
+                }
+                val aliasArr = item.optJSONArray("aliases")
+                if (aliasArr != null) {
+                    for (j in 0 until aliasArr.length()) {
+                        val alias = aliasArr.optString(j).trim().lowercase()
+                        if (alias.isEmpty()) continue
+                        aliases.add(alias)
+                        hotwords.add(alias)
+                        if (alias.contains(' ')) {
+                            phoneticPhrases[alias] = display
+                        } else if (!alias.contains('-') && alias.none { it.isDigit() } && alias != brand) {
+                            knownTypos[alias] = display
+                        }
+                    }
+                }
+            }
+        }
+
+        val phrasesObj = root.optJSONObject("phonetic_brand_phrases")
+        if (phrasesObj != null) {
+            val keys = phrasesObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next().trim().lowercase()
+                val targetRaw = phrasesObj.optString(key).trim()
+                if (key.isEmpty() || targetRaw.isEmpty()) continue
+                val targetLow = targetRaw.lowercase()
+                // Never auto-rewrite phrases targeting LASA drugs!
+                if (targetLow in LASA_TERMS) continue
+                val display = displayNames[targetLow] ?: targetRaw
+                aliases.add(key)
+                hotwords.add(key)
+                if (key.contains(' ')) {
+                    phoneticPhrases[key] = display
+                } else {
+                    knownTypos[key] = display
+                }
+            }
+        }
+
+        return LoadedMedLexicon(
+            brands = brands,
+            generics = generics,
+            aliases = aliases,
+            allHotwords = hotwords.toList(),
+            phoneticPhrases = phoneticPhrases,
+            knownTypos = knownTypos,
+            displayNames = displayNames,
+        )
+    }
+}
 
 /**
  * Pure-Kotlin audio conditioning and pause-aware chunking for MedASR (16 kHz mono).
@@ -505,23 +677,29 @@ object MedAsrClinicalItn {
     private val SPOKEN_AGE_RE = Regex("\\b(\\d{1,3})\\s+years?\\s+old\\b", RegexOption.IGNORE_CASE)
     private val PHONETIC_BRAND_REPLACEMENTS: List<Pair<Regex, String>> = listOf(
         Regex("\\bcall\\s+pole\\b|\\bcal\\s+pol\\b", RegexOption.IGNORE_CASE) to "Calpol",
-        Regex("\\beco\\s+sprin\\b", RegexOption.IGNORE_CASE) to "Ecosprin",
-        Regex("\\bcombi\\s+flam\\b", RegexOption.IGNORE_CASE) to "Combiflam",
+        Regex("\\bpara\\s+(?:set|sit)\\s+a\\s+mall\\b", RegexOption.IGNORE_CASE) to "paracetamol",
+        Regex("\\beco\\s+sprin\\b|\\becho\\s+sprin\\b|\\bechosprin\\b|\\bekosprin\\b", RegexOption.IGNORE_CASE) to "Ecosprin",
+        Regex("\\bcombi\\s+flam\\b|\\bcomby\\s+flam\\b", RegexOption.IGNORE_CASE) to "Combiflam",
         Regex("\\bduo\\s+lin\\b", RegexOption.IGNORE_CASE) to "Duolin",
-        Regex("\\bpan\\s+d\\b", RegexOption.IGNORE_CASE) to "Pan-D",
+        Regex("\\bpan\\s+d\\b|\\bpand\\b", RegexOption.IGNORE_CASE) to "Pan-D",
+        Regex("\\bderi\\s+phyllin\\b|\\bderiphylin\\b|\\bderiphylline\\b", RegexOption.IGNORE_CASE) to "Deriphyllin",
+        Regex("\\bon\\s+dan\\s+sa\\s+tron\\b", RegexOption.IGNORE_CASE) to "ondansetron",
+        Regex("\\bsal\\s+but\\s+a\\s+mol\\b", RegexOption.IGNORE_CASE) to "salbutamol",
         Regex("\\bnitro\\s+stat\\b", RegexOption.IGNORE_CASE) to "Nitrostat",
         Regex("\\bdolo[-]?650\\b", RegexOption.IGNORE_CASE) to "Dolo 650",
         Regex("\\bcalpol[-]?650\\b", RegexOption.IGNORE_CASE) to "Calpol 650",
         Regex("\\bcalpol[-]?500\\b", RegexOption.IGNORE_CASE) to "Calpol 500",
+        Regex("\\baugmentin[-]?625\\b", RegexOption.IGNORE_CASE) to "Augmentin 625",
     )
     private val BRAND_SPOKEN_STRENGTH_RE = Regex(
-        "\\b(calpol|dolo|crocin|tylenol|panadol|ecosprin|disprin|augmentin|brufen|advil|motrin|voveran|sorbitrate|clopitab|plavix|pan|pantocid|lasix|zofran|emeset)\\s+" +
+        "\\b(calpol|dolo|crocin|tylenol|panadol|ecosprin|disprin|augmentin|brufen|advil|motrin|voveran|sorbitrate|clopitab|plavix|pan|pantocid|lasix|zofran|emeset|metformin|glycomet)\\s+" +
             "(one|two|three|four|five|six|seven|eight|nine)\\s+" +
             "(2[0-9]|3[0-9]|4[0-9]|5[0-9]|6[0-9]|7[0-9]|8[0-9]|9[0-9]|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\\b",
         RegexOption.IGNORE_CASE,
     )
     private val SPOKEN_ABBREV_REPLACEMENTS: List<Pair<Regex, String>> = listOf(
         Regex("\\bS\\s+P\\s+O\\s+2\\b|\\bsp\\s*02\\b", RegexOption.IGNORE_CASE) to "SpO2",
+        Regex("\\bSpO\\s*2(\\d{2,3})\\s*%", RegexOption.IGNORE_CASE) to "SpO2 $1%",
         Regex("\\bE\\s+C\\s+G\\b", RegexOption.IGNORE_CASE) to "ECG",
         Regex("\\bE\\s+K\\s+G\\b", RegexOption.IGNORE_CASE) to "EKG",
         Regex("\\bB\\s+V\\s+M\\b", RegexOption.IGNORE_CASE) to "BVM",
@@ -533,6 +711,8 @@ object MedAsrClinicalItn {
         Regex("\\bT\\s+X\\s+A\\b", RegexOption.IGNORE_CASE) to "TXA",
         Regex("\\bR\\s+O\\s+S\\s+C\\b", RegexOption.IGNORE_CASE) to "ROSC",
         Regex("\\bB\\s+P\\b(?=\\s+(?:is|of|\\d))", RegexOption.IGNORE_CASE) to "BP",
+        Regex("\\bH\\s+R\\b(?=\\s+(?:is|of|\\d))", RegexOption.IGNORE_CASE) to "HR",
+        Regex("\\bR\\s+R\\b(?=\\s+(?:is|of|\\d))", RegexOption.IGNORE_CASE) to "RR",
         Regex("\\b(left|right|bilateral)\\s+A\\s+C\\b", RegexOption.IGNORE_CASE) to "$1 AC",
         Regex("\\b(\\d{2})\\s+gauge\\b", RegexOption.IGNORE_CASE) to "$1G",
         Regex("\\b12\\s+lead\\b", RegexOption.IGNORE_CASE) to "12-lead",
@@ -542,6 +722,71 @@ object MedAsrClinicalItn {
         Regex("(?<=\\b(?:mg|mcg|mL|L|units?|g)\\s)p\\s+o\\b", RegexOption.IGNORE_CASE) to "PO",
         Regex("(?<=\\b(?:mg|mcg|mL|L|units?|g)\\s)s\\s+l\\b", RegexOption.IGNORE_CASE) to "SL",
         Regex("\\bi\\s+v\\s+(access|line|push|fluid|fluids|bolus|drip|infusion)\\b", RegexOption.IGNORE_CASE) to "IV $1",
+    )
+
+    // Unambiguous non-LASA spelling normalization applied automatically after decoding.
+    private val SAFE_UNAMBIGUOUS_TYPOS: Map<String, String> = mapOf(
+        "paracetomal" to "paracetamol",
+        "paracetomol" to "paracetamol",
+        "paracetamole" to "paracetamol",
+        "parasetamol" to "paracetamol",
+        "parasetamole" to "paracetamol",
+        "acetaminofen" to "acetaminophen",
+        "ibuprofin" to "ibuprofen",
+        "ibuproffen" to "ibuprofen",
+        "ondansatron" to "ondansetron",
+        "ondansetran" to "ondansetron",
+        "ondansetrom" to "ondansetron",
+        "ondensetron" to "ondansetron",
+        "ondansetrin" to "ondansetron",
+        "ketamin" to "ketamine",
+        "ketaminne" to "ketamine",
+        "ketameen" to "ketamine",
+        "midazolm" to "midazolam",
+        "midazolan" to "midazolam",
+        "midazolum" to "midazolam",
+        "amiodaron" to "amiodarone",
+        "amioderone" to "amiodarone",
+        "amiodorone" to "amiodarone",
+        "furosemid" to "furosemide",
+        "frusemide" to "furosemide",
+        "furosimide" to "furosemide",
+        "salbutmol" to "salbutamol",
+        "salbutamal" to "salbutamol",
+        "albutrol" to "albuterol",
+        "albuteral" to "albuterol",
+        "nitroglycerine" to "nitroglycerin",
+        "nitroglyserin" to "nitroglycerin",
+        "tranexemic" to "tranexamic",
+        "tranexmic" to "tranexamic",
+        "echosprin" to "Ecosprin",
+        "ekosprin" to "Ecosprin",
+        "calpal" to "Calpol",
+        "crosin" to "Crocin",
+        "brufin" to "Brufen",
+        "voveron" to "Voveran",
+        "disprine" to "Disprin",
+        "sorbitrat" to "Sorbitrate",
+        "astalin" to "Asthalin",
+        "emiset" to "Emeset",
+        "benadril" to "Benadryl",
+        "tylenal" to "Tylenol",
+        "augmentine" to "Augmentin",
+        "ogmentin" to "Augmentin",
+        "deriphylin" to "Deriphyllin",
+        "deriphylline" to "Deriphyllin",
+        "glycomit" to "Glycomet",
+        "sp02" to "SpO2",
+        "intraveneous" to "intravenous",
+        "intravenus" to "intravenous",
+        "intramusclar" to "intramuscular",
+        "intraoseous" to "intraosseous",
+        "defibrilation" to "defibrillation",
+        "intubaton" to "intubation",
+        "anaphalaxis" to "anaphylaxis",
+        "tourniket" to "tourniquet",
+        "torniquet" to "tourniquet",
+        "dyspnoea" to "dyspnea",
     )
 
     private fun toInt(token: String): Int {
@@ -555,14 +800,22 @@ object MedAsrClinicalItn {
     private fun daypartToAmPm(phrase: String): String =
         if (phrase.lowercase().contains("morning")) "AM" else "PM"
 
-    fun normalize(text: String): String {
+    fun normalize(
+        text: String,
+        lexicon: LoadedMedLexicon? = null,
+        customTerms: Collection<String> = emptyList(),
+    ): String {
         if (text.isBlank()) return text.trim()
         // Preserve paragraph breaks verbatim.
         val paragraphs = text.replace(Regex("\\r\\n?"), "\n").split(Regex("\\n{2,}"))
-        return paragraphs.joinToString("\n\n") { normalizeParagraph(it) }.trim()
+        return paragraphs.joinToString("\n\n") { normalizeParagraph(it, lexicon, customTerms) }.trim()
     }
 
-    private fun normalizeParagraph(input: String): String {
+    private fun normalizeParagraph(
+        input: String,
+        lexicon: LoadedMedLexicon?,
+        customTerms: Collection<String>,
+    ): String {
         var out = input.trim()
         if (out.isEmpty()) return ""
 
@@ -620,6 +873,46 @@ object MedAsrClinicalItn {
         // 2b. Spoken commercial brands & brand-paired tablet strengths (e.g. "Calpol six fifty").
         for ((pattern, replacement) in PHONETIC_BRAND_REPLACEMENTS) {
             out = pattern.replace(out, replacement)
+        }
+        // Apply any additional multi-word phonetic phrases dynamically loaded from med_lexicon.json.
+        if (lexicon != null && lexicon.phoneticPhrases.isNotEmpty()) {
+            for ((phrase, display) in lexicon.phoneticPhrases) {
+                if (MedAsrLexicon.isLasaTerm(display)) continue
+                val regex = Regex("\\b${Regex.escape(phrase).replace(" ", "\\s+")}\\b", RegexOption.IGNORE_CASE)
+                out = regex.replace(out, display)
+            }
+        }
+        // Apply unambiguous, non-LASA single-word typo normalization (built-in + lexicon).
+        val typoMap = if (lexicon == null || lexicon.knownTypos.isEmpty()) {
+            SAFE_UNAMBIGUOUS_TYPOS
+        } else {
+            LinkedHashMap<String, String>(SAFE_UNAMBIGUOUS_TYPOS).apply {
+                for ((typo, display) in lexicon.knownTypos) {
+                    if (!MedAsrLexicon.isLasaTerm(display)) {
+                        putIfAbsent(typo, display)
+                    }
+                }
+            }
+        }
+        out = Regex("\\b[A-Za-z][A-Za-z0-9]{3,}\\b").replace(out) { m ->
+            val raw = m.value
+            val low = raw.lowercase()
+            val target = typoMap[low] ?: return@replace raw
+            if (MedAsrLexicon.isLasaTerm(target)) return@replace raw
+            if (raw[0].isUpperCase() && target[0].isLowerCase()) {
+                target.replaceFirstChar { it.uppercaseChar() }
+            } else {
+                target
+            }
+        }
+        // Restore casing for user-added custom terms.
+        if (customTerms.isNotEmpty()) {
+            for (term in customTerms) {
+                val cleaned = term.trim()
+                if (cleaned.length < 3 || MedAsrLexicon.isLasaTerm(cleaned)) continue
+                val regex = Regex("\\b${Regex.escape(cleaned)}\\b", RegexOption.IGNORE_CASE)
+                out = regex.replace(out, cleaned)
+            }
         }
         out = BRAND_SPOKEN_STRENGTH_RE.replace(out) { m ->
             val brand = m.groupValues[1]
@@ -680,22 +973,24 @@ data class MedAsrDecodeResult(
     val nBest: List<MedAsrAlternative>,
     val uncertainWords: List<MedAsrUncertainSpan>,
     val dspMetrics: DspDenoiseResult? = null,
+    val vadMetrics: VadMetrics? = null,
+    val engineUsed: String = "medasr_int8",
 )
 
 /**
  * Lightweight CTC prefix beam search decoder with a context-aware EMS hotword trie,
- * abbreviation and multi-word clinical phrase boosting, case-insensitive beam merging,
- * and N-best / word-uncertainty extraction for clinical review.
- *
- * Hotword scoring uses a conservative, nearly length-flat cap so longer look-alike /
- * sound-alike (LASA) drugs never overwhelm shorter peers purely from word length.
+ * dynamic `med_lexicon.json` + custom user terms loading, early-prefix & 1-edit phonetic
+ * boosting, context-independent abbreviation bonuses, LASA-safe N-best medical rescoring,
+ * case-insensitive beam merging, and word-uncertainty extraction for clinical review.
  */
 class MedAsrCtcBeamDecoder(
     private val vocabulary: List<String>,
     hotwords: Collection<String> = DEFAULT_EMS_HOTWORDS,
-    private val beamWidth: Int = 16,
-    private val topK: Int = 12,
-    private val maxWordBonus: Double = 1.45,
+    private val lexicon: LoadedMedLexicon? = null,
+    private val customTerms: Collection<String> = emptyList(),
+    private val beamWidth: Int = 28,
+    private val topK: Int = 20,
+    private val maxWordBonus: Double = 1.55,
 ) {
     private class TrieNode {
         val children = HashMap<Char, TrieNode>()
@@ -713,15 +1008,22 @@ class MedAsrCtcBeamDecoder(
         val prevWord: String,
         val inClinicalContext: Boolean,
         val inBraceTag: Boolean,
+        val fuzzyUsed: Boolean = false,
     ) {
         fun partialBonus(maxWordBonus: Double): Double {
             val wordLen = wordBuf.length
-            if (wordLen < 4 || node == null) return 0.0
+            if (wordLen < 2 || node == null) return 0.0
             val ctxBoost = if (inClinicalContext) CONTEXT_EXTRA_BONUS else 0.0
-            return if (node.isEnd) {
-                min(maxWordBonus, 0.72 + 0.05 * max(0, wordLen - 4) + ctxBoost)
+            val fuzzyScale = if (fuzzyUsed) FUZZY_MATCH_SCALE else 1.0
+            return if (node.isEnd && wordLen >= 4) {
+                min(maxWordBonus, (0.80 + 0.05 * max(0, wordLen - 4) + ctxBoost) * fuzzyScale)
             } else {
-                min(0.45, (wordLen - 3) * 0.14)
+                val base = when (wordLen) {
+                    2 -> 0.10
+                    3 -> 0.22
+                    else -> min(0.55, 0.22 + (wordLen - 3) * 0.11)
+                }
+                base * fuzzyScale
             }
         }
 
@@ -745,7 +1047,11 @@ class MedAsrCtcBeamDecoder(
 
     private val trieRoot = TrieNode()
     private val shortAbbrevs = HashSet<String>()
+    private val unconditionalAbbrevs = HashSet<String>()
     private val clinicalBigrams = HashSet<String>()
+    private val knownMedicalWords = HashSet<String>()
+    private val fragmentedPhrases = HashSet<String>()
+    private val normalizedCustomTerms = LinkedHashSet<String>()
     private val blankId = 0
     private val tokenCount = vocabulary.size
     private val controlTokenIds: Set<Int>
@@ -760,7 +1066,23 @@ class MedAsrCtcBeamDecoder(
         }
         controlTokenIds = controls
 
-        for (rawWord in hotwords) {
+        val combinedHotwords = LinkedHashSet<String>()
+        combinedHotwords.addAll(hotwords)
+        if (lexicon != null) {
+            combinedHotwords.addAll(lexicon.allHotwords)
+            for (phrase in lexicon.phoneticPhrases.keys) {
+                fragmentedPhrases.add(phrase.lowercase())
+            }
+        }
+        for (custom in customTerms) {
+            val cleaned = custom.trim().lowercase()
+            if (cleaned.length >= 2) {
+                normalizedCustomTerms.add(cleaned)
+                combinedHotwords.add(cleaned)
+            }
+        }
+
+        for (rawWord in combinedHotwords) {
             val cleaned = rawWord.trim().lowercase()
             if (cleaned.isEmpty()) continue
             if (cleaned.contains(' ') || cleaned.contains('-')) {
@@ -771,6 +1093,7 @@ class MedAsrCtcBeamDecoder(
                 for (part in parts) {
                     if (part.length >= 4 && part.all { it.isLetter() }) {
                         insertWord(part)
+                        knownMedicalWords.add(part)
                     }
                 }
                 continue
@@ -781,17 +1104,32 @@ class MedAsrCtcBeamDecoder(
             }
             if (cleaned.length >= 4 && cleaned.any { it.isDigit() } && cleaned.all { it.isLetterOrDigit() }) {
                 shortAbbrevs.add(cleaned)
+                unconditionalAbbrevs.add(cleaned)
+                knownMedicalWords.add(cleaned)
                 continue
             }
             if (cleaned.length < 4 || !cleaned.all { it.isLetter() }) continue
             insertWord(cleaned)
+            knownMedicalWords.add(cleaned)
         }
         for (abbrev in DEFAULT_SHORT_ABBREVS) {
             shortAbbrevs.add(abbrev)
         }
+        for (abbrev in UNCONDITIONAL_SHORT_ABBREVS) {
+            shortAbbrevs.add(abbrev)
+            unconditionalAbbrevs.add(abbrev)
+        }
         for (phrase in DEFAULT_CLINICAL_PHRASES) {
             clinicalBigrams.add(phrase)
         }
+        // Always track well-known fragmented ASR spellings so N-best rescoring penalizes them.
+        fragmentedPhrases.addAll(
+            listOf(
+                "para set a mall", "para sit a mall", "call pole", "cal pol",
+                "eco sprin", "echo sprin", "combi flam", "comby flam",
+                "duo lin", "deri phyllin", "on dan sa tron", "sal but a mol",
+            ),
+        )
     }
 
     private fun insertWord(word: String) {
@@ -990,30 +1328,34 @@ class MedAsrCtcBeamDecoder(
             }
         }
 
-        // Rank and deduplicate after formatting + ITN.
+        // Rank and deduplicate after formatting + ITN, then run LASA-safe medical N-best rescoring.
         val rawRanked = mergedByFolded.values
             .map { (acoustic, display, hw) ->
-                val formatted = MedAsrClinicalItn.normalize(formatDecodedTokens(display))
+                val rawFormatted = formatDecodedTokens(display)
+                val formatted = MedAsrClinicalItn.normalize(rawFormatted, lexicon, customTerms)
                 val totalScore = acoustic + hw.totalBonus(maxWordBonus)
-                formatted to totalScore
+                Triple(formatted, totalScore, rawFormatted)
             }
             .sortedByDescending { it.second }
 
-        val deduped = LinkedHashMap<String, Pair<String, Double>>()
-        for ((text, score) in rawRanked) {
-            val normKey = text.lowercase()
+        val deduped = LinkedHashMap<String, Triple<String, Double, String>>()
+        for (item in rawRanked) {
+            val normKey = item.first.lowercase()
             val prev = deduped[normKey]
-            if (prev == null || score > prev.second) {
-                deduped[normKey] = text to score
+            if (prev == null || item.second > prev.second) {
+                deduped[normKey] = item
             }
         }
 
-        val sorted = deduped.values.sortedByDescending { it.second }.take(max(1, nBestCount))
-        if (sorted.isEmpty()) {
+        val candidates = deduped.values
+            .sortedByDescending { it.second }
+            .take(max(5, nBestCount))
+        if (candidates.isEmpty()) {
             return MedAsrDecodeResult("", emptyList(), emptyList())
         }
-        val bestScore = sorted[0].second
-        val nBest = sorted.map { (text, score) ->
+        val rescored = rescoreNBest(candidates).take(max(1, nBestCount))
+        val bestScore = rescored[0].second
+        val nBest = rescored.map { (text, score) ->
             MedAsrAlternative(text = text, score = score, scoreGap = bestScore - score)
         }
         val uncertain = extractUncertainSpans(nBest)
@@ -1022,6 +1364,97 @@ class MedAsrCtcBeamDecoder(
             nBest = nBest,
             uncertainWords = uncertain,
         )
+    }
+
+    /**
+     * Public helper to rescore N-best text hypotheses using domain medical lexicon,
+     * clinical bigrams, abbreviations, and fragmented-spelling penalties.
+     *
+     * Strictly LASA-safe: never flips an acoustic leader to a look-alike/sound-alike peer.
+     */
+    fun rescoreCandidates(alternatives: List<Pair<String, Double>>): List<Pair<String, Double>> {
+        if (alternatives.isEmpty()) return emptyList()
+        val wrapped = alternatives.map { (text, score) ->
+            Triple(MedAsrClinicalItn.normalize(text, lexicon, customTerms), score, text)
+        }
+        return rescoreNBest(wrapped)
+    }
+
+    private fun rescoreNBest(
+        candidates: List<Triple<String, Double, String>>,
+    ): List<Pair<String, Double>> {
+        if (candidates.isEmpty()) return emptyList()
+        val acousticLeader = candidates[0].first
+        val scored = candidates.mapIndexed { idx, (text, baseScore, rawText) ->
+            val bonus = medicalHypothesisBonus(text, rawText)
+            Triple(text, baseScore + bonus, idx)
+        }.sortedByDescending { it.second }
+
+        // LASA safety guard: if the top rescored candidate differs from the acoustic leader
+        // solely by swapping drugs inside the same LASA group, keep the acoustic leader first.
+        val topText = scored[0].first
+        if (!topText.equals(acousticLeader, ignoreCase = true) && isLasaOnlySwap(acousticLeader, topText)) {
+            val leaderEntry = scored.firstOrNull { it.first.equals(acousticLeader, ignoreCase = true) }
+            if (leaderEntry != null) {
+                val reordered = ArrayList<Pair<String, Double>>(scored.size)
+                reordered.add(leaderEntry.first to leaderEntry.second)
+                for (entry in scored) {
+                    if (entry !== leaderEntry) {
+                        reordered.add(entry.first to entry.second)
+                    }
+                }
+                return reordered
+            }
+        }
+        return scored.map { it.first to it.second }
+    }
+
+    private fun medicalHypothesisBonus(formattedText: String, rawText: String): Double {
+        val tokens = formattedText
+            .lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return 0.0
+        var bonus = 0.0
+        for (i in tokens.indices) {
+            val tok = tokens[i]
+            if (tok in knownMedicalWords || tok in normalizedCustomTerms ||
+                (lexicon != null && tok in lexicon.allExactTerms)
+            ) {
+                bonus += 0.55
+            } else if (tok in unconditionalAbbrevs) {
+                bonus += 0.30
+            }
+            if (i + 1 < tokens.size) {
+                val bg = "$tok ${tokens[i + 1]}"
+                if (bg in clinicalBigrams) {
+                    bonus += 0.25
+                }
+            }
+        }
+        val rawLow = rawText.lowercase()
+        for (frag in fragmentedPhrases) {
+            if (rawLow.contains(frag)) {
+                bonus -= 0.35
+            }
+        }
+        return bonus
+    }
+
+    private fun isLasaOnlySwap(a: String, b: String): Boolean {
+        val toksA = a.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+        val toksB = b.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+        if (toksA.size != toksB.size) return false
+        var sawLasaSwap = false
+        for (i in toksA.indices) {
+            val ta = toksA[i]
+            val tb = toksB[i]
+            if (ta == tb) continue
+            val peers = MedAsrLexicon.LASA_LOOKUP[ta] ?: return false
+            if (tb !in peers) return false
+            sawLasaSwap = true
+        }
+        return sawLasaSwap
     }
 
     private fun extractUncertainSpans(nBest: List<MedAsrAlternative>): List<MedAsrUncertainSpan> {
@@ -1135,12 +1568,15 @@ class MedAsrCtcBeamDecoder(
         var prevWord = state.prevWord
         var inClinicalContext = state.inClinicalContext
         var inBraceTag = state.inBraceTag
+        var fuzzyUsed = state.fuzzyUsed
 
         fun finishWord() {
             if (wordBuf.isNotEmpty()) {
                 val finished = wordBuf
                 if (finished.length >= 4 && node?.isEnd == true) {
-                    completed += completedWordBonus(finished.length, inClinicalContext)
+                    completed += completedWordBonus(finished.length, inClinicalContext, fuzzyUsed)
+                } else if (finished in unconditionalAbbrevs) {
+                    completed += SHORT_ABBREV_BASE_BONUS + if (inClinicalContext) CONTEXT_EXTRA_BONUS else 0.0
                 } else if (finished in shortAbbrevs && inClinicalContext) {
                     completed += SHORT_ABBREV_BONUS
                 }
@@ -1152,6 +1588,7 @@ class MedAsrCtcBeamDecoder(
             }
             node = trieRoot
             wordBuf = ""
+            fuzzyUsed = false
         }
 
         for (rawChar in token) {
@@ -1169,11 +1606,31 @@ class MedAsrCtcBeamDecoder(
                 continue
             }
             val ch = rawChar.lowercaseChar()
+            val curNode = node
+            if (ch.isLetter() && curNode != null) {
+                val exactChild = curNode.children[ch]
+                if (exactChild != null) {
+                    node = exactChild
+                } else if (!fuzzyUsed && wordBuf.length >= 2) {
+                    // Single phonetic-group substitution keeps 1-edit drug slips alive in the beam.
+                    val eqGroup = PHONETIC_EQUIV[ch]
+                    val fallbackChild = eqGroup?.firstNotNullOfOrNull { alt -> curNode.children[alt] }
+                    if (fallbackChild != null) {
+                        node = fallbackChild
+                        fuzzyUsed = true
+                    } else {
+                        node = null
+                    }
+                } else {
+                    node = null
+                }
+            } else {
+                node = null
+            }
             wordBuf += ch
-            node = if (ch.isLetter()) node?.children?.get(ch) else null
         }
 
-        return HotwordState(completed, node, wordBuf, prevWord, inClinicalContext, inBraceTag)
+        return HotwordState(completed, node, wordBuf, prevWord, inClinicalContext, inBraceTag, fuzzyUsed)
     }
 
     /**
@@ -1181,21 +1638,54 @@ class MedAsrCtcBeamDecoder(
      */
     internal fun hotwordScore(rawPrefix: String): Double {
         if (rawPrefix.isEmpty()) return 0.0
-        val finalState = advanceHotwordState(HotwordState(0.0, trieRoot, "", "", false, false), rawPrefix)
+        val finalState = advanceHotwordState(HotwordState(0.0, trieRoot, "", "", false, false, false), rawPrefix)
         return finalState.totalBonus(maxWordBonus)
     }
 
-    private fun completedWordBonus(length: Int, inClinicalContext: Boolean): Double {
+    private fun completedWordBonus(length: Int, inClinicalContext: Boolean, fuzzyUsed: Boolean = false): Double {
         val ctxBoost = if (inClinicalContext) CONTEXT_EXTRA_BONUS else 0.0
-        return min(maxWordBonus, 0.72 + 0.05 * max(0, length - 4) + ctxBoost)
+        val raw = min(maxWordBonus, 0.80 + 0.05 * max(0, length - 4) + ctxBoost)
+        return if (fuzzyUsed) min(0.95, raw * FUZZY_MATCH_SCALE) else raw
     }
 
     companion object {
         private const val NEG_INF = -1e18
         private const val CONTEXT_EXTRA_BONUS = 0.30
+        private const val SHORT_ABBREV_BASE_BONUS = 0.42
         private const val SHORT_ABBREV_BONUS = 0.55
         private const val PHRASE_BIGRAM_BONUS = 0.35
+        private const val FUZZY_MATCH_SCALE = 0.65
         private const val UNCERTAINTY_SCORE_GAP = 2.5
+
+        private val PHONETIC_EQUIV: Map<Char, List<Char>> = mapOf(
+            'c' to listOf('k', 's', 'q'),
+            'k' to listOf('c', 'q'),
+            'q' to listOf('k', 'c'),
+            's' to listOf('z', 'c'),
+            'z' to listOf('s'),
+            'f' to listOf('p', 'v'),
+            'v' to listOf('w', 'f'),
+            'w' to listOf('v'),
+            'p' to listOf('b', 'f'),
+            'b' to listOf('p'),
+            't' to listOf('d'),
+            'd' to listOf('t'),
+            'g' to listOf('j'),
+            'j' to listOf('g'),
+            'i' to listOf('y', 'e'),
+            'y' to listOf('i'),
+            'e' to listOf('i', 'a'),
+            'a' to listOf('e', 'o', 'u'),
+            'o' to listOf('a', 'u'),
+            'u' to listOf('o', 'a'),
+        )
+
+        // Core short clinical abbreviations boosted even at sentence start or after pauses.
+        private val UNCONDITIONAL_SHORT_ABBREVS = setOf(
+            "txa", "ecg", "ekg", "gcs", "spo2", "etco2", "rosc", "nkda",
+            "bp", "hr", "rr", "iv", "po", "sl", "im", "io", "mg", "mcg",
+            "bvm", "aed", "cpr", "dnr", "dni", "acls", "rsi",
+        )
 
         private val CLINICAL_CONTEXT_CUES = setOf(
             "mg", "mcg", "ml", "milligrams", "milligram", "micrograms", "microgram",
@@ -1235,6 +1725,8 @@ class MedAsrCtcBeamDecoder(
             "chief complaint", "mg iv", "mcg iv", "mg im", "mg po", "mg sl",
             "mg kg", "mcg kg", "ml iv", "ml hr", "iv access", "io access",
             "peripheral iv", "arterial line", "central line", "end tidal",
+            "dolo 650", "calpol 650", "calpol 500", "augmentin 625", "metformin 500",
+            "ecosprin 75", "ecosprin 150", "paracetamol 650", "paracetamol 500",
         )
 
         private fun logSumExp(a: Double, b: Double): Double {

@@ -151,6 +151,9 @@ export type HistoryItem = {
   note?: ClinicalNote;
 };
 
+export type AudioSourceMode = 'VOICE_RECOGNITION' | 'MIC' | 'UNPROCESSED';
+export type AsrEngineMode = 'AUTO' | 'WHISPER' | 'MEDASR';
+
 export type ClinicianProfile = {
   clinicianName: string;
   unitCallSign: string;

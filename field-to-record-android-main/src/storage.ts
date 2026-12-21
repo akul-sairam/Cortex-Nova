@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearLocalLedger } from './localLedger';
 import { PdfExport } from './native/PdfExport';
-import type { ClinicalNote, ClinicianProfile, HistoryItem } from './types';
+import type { AsrEngineMode, AudioSourceMode, ClinicalNote, ClinicianProfile, HistoryItem } from './types';
 import { secureGetItem, secureRemoveItem, secureSetItem } from './utils/secureStorage';
 
 const INDEX_KEY = 'notes-index-v3';
@@ -10,6 +10,9 @@ const NOTE_PREFIX = 'note-payload-v3:';
 const PROFILE_KEY = 'clinician-profile-v1';
 const MEDASR_TERMS_KEY = 'medasr-terms-accepted-v1';
 const HISTORY_LOCK_KEY = 'history-device-lock-v1';
+const CUSTOM_TERMS_KEY = 'custom-medical-terms-v1';
+const AUDIO_SOURCE_KEY = 'mic-audio-source-v1';
+const ASR_ENGINE_KEY = 'asr-engine-mode-v1';
 const MAX_HISTORY_ITEMS = 1000;
 
 export const DEFAULT_PROFILE: ClinicianProfile = {
@@ -249,4 +252,66 @@ export async function saveHistoryLockEnabled(enabled: boolean): Promise<void> {
   } else {
     await AsyncStorage.removeItem(HISTORY_LOCK_KEY);
   }
+}
+
+export async function loadCustomTerms(): Promise<string[]> {
+  try {
+    const raw = await AsyncStorage.getItem(CUSTOM_TERMS_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return Array.from(
+      new Set(
+        parsed
+          .map(item => (typeof item === 'string' ? item.trim() : ''))
+          .filter(Boolean),
+      ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCustomTerms(terms: string[]): Promise<string[]> {
+  const normalized = Array.from(
+    new Set(terms.map(t => t.trim()).filter(t => t.length >= 2)),
+  );
+  await AsyncStorage.setItem(CUSTOM_TERMS_KEY, JSON.stringify(normalized));
+  return normalized;
+}
+
+export async function loadAudioSourceMode(): Promise<AudioSourceMode> {
+  try {
+    const raw = await AsyncStorage.getItem(AUDIO_SOURCE_KEY);
+    if (raw === 'MIC' || raw === 'UNPROCESSED' || raw === 'VOICE_RECOGNITION') {
+      return raw;
+    }
+    return 'VOICE_RECOGNITION';
+  } catch {
+    return 'VOICE_RECOGNITION';
+  }
+}
+
+export async function saveAudioSourceMode(mode: AudioSourceMode): Promise<void> {
+  await AsyncStorage.setItem(AUDIO_SOURCE_KEY, mode);
+}
+
+export async function loadAsrEngineMode(): Promise<AsrEngineMode> {
+  try {
+    const raw = await AsyncStorage.getItem(ASR_ENGINE_KEY);
+    if (raw === 'WHISPER' || raw === 'MEDASR' || raw === 'AUTO') {
+      return raw;
+    }
+    return 'AUTO';
+  } catch {
+    return 'AUTO';
+  }
+}
+
+export async function saveAsrEngineMode(mode: AsrEngineMode): Promise<void> {
+  await AsyncStorage.setItem(ASR_ENGINE_KEY, mode);
 }
