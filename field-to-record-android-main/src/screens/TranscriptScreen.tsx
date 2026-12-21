@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   BackHandler,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -44,6 +45,26 @@ import { colors, spacing, font, radius } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Transcript'>;
 
+function HeaderBackButton({ onPress }: { onPress: () => void }) {
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      style={styles.headerBackButton}
+      accessibilityRole="button"
+      accessibilityLabel="Go back"
+      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+      <View style={styles.headerBackArrowWrap}>
+        <View style={styles.headerBackChevron} />
+        <View style={styles.headerBackStem} />
+      </View>
+    </TouchableOpacity>
+  );
+}
+
+const renderHeaderBackButton = (onPress: () => void) => () => (
+  <HeaderBackButton onPress={onPress} />
+);
+
 export default function TranscriptScreen({ navigation, route }: Props) {
   const { audioPath } = route.params;
   const insets = useSafeAreaInsets();
@@ -65,9 +86,13 @@ export default function TranscriptScreen({ navigation, route }: Props) {
   const [engineUsed, setEngineUsed] = useState<string>('');
   const [showNoiseLog, setShowNoiseLog] = useState(false);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [discardModalVisible, setDiscardModalVisible] = useState(false);
+  const [discardModalHasSaved, setDiscardModalHasSaved] = useState(false);
   const mountedRef = useRef(true);
   const transcribingRef = useRef(false);
+  const persistingRef = useRef(false);
   const persistedAudioRef = useRef(false);
+  const persistedPathsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -218,12 +243,17 @@ export default function TranscriptScreen({ navigation, route }: Props) {
   }, [load]);
 
   useEffect(() => {
+    const persistedPaths = persistedPathsRef.current;
     return () => {
       Sound.stopPlayer().catch(() => {});
       Sound.removePlayBackListener();
       Sound.removePlaybackEndListener();
-      // Delete temp cache WAV unless persisted into filesDir/audio/ or still transcribing.
-      if (!transcribingRef.current && !persistedAudioRef.current) {
+      // Delete temp cache WAV only when leaving TranscriptScreen (never while mounted underneath Note/Pdf).
+      if (
+        !transcribingRef.current &&
+        !persistingRef.current &&
+        !persistedPaths.has(audioPath)
+      ) {
         PdfExport.deleteLocalFile(audioPath).catch(() => {});
       }
     };
@@ -246,14 +276,8 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       navigation.goBack();
       return;
     }
-    Alert.alert(
-      'Discard transcript?',
-      'Leaving now will discard this transcript and delete the temporary audio recording.',
-      [
-        { text: 'Keep editing', style: 'cancel' },
-        { text: 'Discard', style: 'destructive', onPress: () => navigation.goBack() },
-      ],
-    );
+    setDiscardModalHasSaved(persistedAudioRef.current);
+    setDiscardModalVisible(true);
   }, [loading, navigation, text]);
 
   useEffect(() => {
@@ -261,11 +285,21 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       return;
     }
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!navigation.isFocused()) {
+        return false;
+      }
       confirmDiscard();
       return true;
     });
     return () => sub.remove();
-  }, [confirmDiscard]);
+  }, [confirmDiscard, navigation]);
+
+  useLayoutEffect(() => {
+    navigation.setOptions({
+      headerBackVisible: false,
+      headerLeft: renderHeaderBackButton(confirmDiscard),
+    });
+  }, [confirmDiscard, navigation]);
 
   const formatMs = (ms: number): string => {
     const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -329,15 +363,21 @@ export default function TranscriptScreen({ navigation, route }: Props) {
     if (Platform.OS !== 'android') {
       return undefined;
     }
+    persistingRef.current = true;
     try {
       const res = await PdfExport.persistAudioFile(audioPath, recordId);
       if (res) {
         persistedAudioRef.current = true;
-        PdfExport.deleteLocalFile(audioPath).catch(() => {});
+        persistedPathsRef.current.add(res.audioPath);
         return res;
       }
     } catch {
       // Non-fatal: transcript can still be saved even if audio archiving fails.
+    } finally {
+      persistingRef.current = false;
+      if (!mountedRef.current && !persistedPathsRef.current.has(audioPath)) {
+        PdfExport.deleteLocalFile(audioPath).catch(() => {});
+      }
     }
     return undefined;
   };
@@ -670,6 +710,51 @@ export default function TranscriptScreen({ navigation, route }: Props) {
           </View>
         ) : null}
       </View>
+
+      <Modal
+        visible={discardModalVisible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setDiscardModalVisible(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalBox}>
+            <StatusBadge
+              label={discardModalHasSaved ? 'COPY SAVED ON-DEVICE' : 'UNSAVED RECORDING'}
+              tone={discardModalHasSaved ? 'warning' : 'danger'}
+            />
+            <Text style={styles.modalTitle}>
+              {discardModalHasSaved ? 'Leave transcript screen?' : 'Discard transcript?'}
+            </Text>
+            <Text style={styles.modalBody}>
+              {discardModalHasSaved
+                ? 'Any handover note or draft you already saved keeps its own archived audio recording. Leaving now clears only this temporary transcript screen and its temp audio copy.'
+                : 'Leaving now will discard this transcript and delete the temporary audio recording.'}
+            </Text>
+            <View style={styles.modalActions}>
+              <View style={styles.halfButton}>
+                <Button
+                  title={discardModalHasSaved ? 'STAY HERE' : 'KEEP EDITING'}
+                  variant="outline"
+                  compact
+                  onPress={() => setDiscardModalVisible(false)}
+                />
+              </View>
+              <View style={styles.halfButton}>
+                <Button
+                  title={discardModalHasSaved ? 'LEAVE' : 'DISCARD'}
+                  variant={discardModalHasSaved ? 'primary' : 'danger'}
+                  compact
+                  onPress={() => {
+                    setDiscardModalVisible(false);
+                    navigation.goBack();
+                  }}
+                />
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -734,4 +819,50 @@ const styles = StyleSheet.create({
   footer: { padding: spacing.md, backgroundColor: colors.surface, borderTopWidth: 1.5, borderTopColor: colors.border, gap: spacing.sm },
   footerRow: { flexDirection: 'row', gap: spacing.sm },
   halfButton: { flex: 1 },
+  headerBackButton: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: spacing.xs,
+  },
+  headerBackArrowWrap: {
+    width: 18,
+    height: 18,
+    justifyContent: 'center',
+  },
+  headerBackChevron: {
+    width: 10,
+    height: 10,
+    borderLeftWidth: 2.2,
+    borderBottomWidth: 2.2,
+    borderColor: colors.text,
+    transform: [{ rotate: '45deg' }],
+    marginLeft: 2,
+  },
+  headerBackStem: {
+    position: 'absolute',
+    left: 2,
+    width: 15,
+    height: 2.2,
+    backgroundColor: colors.text,
+    borderRadius: 1,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    justifyContent: 'center',
+    padding: spacing.md,
+  },
+  modalBox: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    padding: spacing.md,
+    gap: spacing.sm,
+  },
+  modalTitle: { fontSize: font.title, fontWeight: '900', color: colors.text },
+  modalBody: { fontSize: font.body, color: colors.textMuted, lineHeight: 23 },
+  modalActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
 });

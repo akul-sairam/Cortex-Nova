@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  AppState,
+  Keyboard,
+  Platform,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import {
   createNativeStackNavigator,
@@ -66,6 +76,61 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
   const [recordingSeconds, setRecordingSeconds] = useState<number | null>(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [historyUnlocked, setHistoryUnlocked] = useState(false);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const [keyboardOffset, setKeyboardOffset] = useState(0);
+  const keyboardVisibleRef = useRef(false);
+  const lastKeyboardHeightRef = useRef(0);
+  const shellSizeRef = useRef({ width: 0, height: 0 });
+  const restingHeightRef = useRef(0);
+
+  const computeKeyboardOffset = useCallback((imeHeight: number, currentHeight: number) => {
+    if (imeHeight <= 0) {
+      return 0;
+    }
+    const shrunk =
+      restingHeightRef.current > 0
+        ? Math.max(0, restingHeightRef.current - currentHeight)
+        : 0;
+    return Math.max(0, imeHeight - shrunk);
+  }, []);
+
+  const handleShellLayout = useCallback(
+    (e: LayoutChangeEvent) => {
+      const { width, height } = e.nativeEvent.layout;
+      const widthChanged =
+        shellSizeRef.current.width > 0 &&
+        Math.abs(width - shellSizeRef.current.width) > 1;
+      shellSizeRef.current = { width, height };
+      if (widthChanged || !keyboardVisibleRef.current) {
+        restingHeightRef.current = height;
+      } else {
+        setKeyboardOffset(computeKeyboardOffset(lastKeyboardHeightRef.current, height));
+      }
+    },
+    [computeKeyboardOffset],
+  );
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, e => {
+      const h = e.endCoordinates?.height ?? 0;
+      keyboardVisibleRef.current = true;
+      lastKeyboardHeightRef.current = h;
+      setKeyboardVisible(true);
+      setKeyboardOffset(computeKeyboardOffset(h, shellSizeRef.current.height));
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      keyboardVisibleRef.current = false;
+      lastKeyboardHeightRef.current = 0;
+      setKeyboardVisible(false);
+      setKeyboardOffset(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [computeKeyboardOffset]);
 
   const handleSelectTab = useCallback(
     async (tab: BottomTabKey) => {
@@ -119,14 +184,21 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
   }, [navigation, refreshStatus]);
 
   return (
-    <SafeAreaView style={styles.shell} edges={['top', 'bottom']}>
+    <SafeAreaView
+      style={styles.shell}
+      edges={['top', 'bottom']}
+      onLayout={handleShellLayout}>
       <TopStatusHeader
         pendingCount={pendingCount}
         recordingSeconds={recordingSeconds}
       />
 
       {/* Keep tabs mounted so switching tabs never stops recording or discards edits/search. */}
-      <View style={styles.body}>
+      <View
+        style={[
+          styles.body,
+          keyboardOffset > 0 ? { paddingBottom: keyboardOffset } : undefined,
+        ]}>
         <View style={[styles.tabPane, activeTab !== 'Record' && styles.hiddenPane]}>
           <RecordScreen
             onAudioRecorded={audioPath =>
@@ -167,11 +239,13 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
         </View>
       </View>
 
-      <BottomNavBar
-        activeTab={activeTab}
-        onSelect={handleSelectTab}
-        pendingCount={pendingCount}
-      />
+      {!keyboardVisible ? (
+        <BottomNavBar
+          activeTab={activeTab}
+          onSelect={handleSelectTab}
+          pendingCount={pendingCount}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
