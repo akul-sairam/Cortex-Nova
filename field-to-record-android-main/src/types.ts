@@ -169,7 +169,7 @@ export type LedgerVerifyResult = {
   reasons?: string[];
 };
 
-export type BottomTabKey = 'Record' | 'ViewRecords' | 'Profile';
+export type BottomTabKey = 'Record' | 'ViewRecords' | 'Queue' | 'Profile';
 
 export type RootStackParamList = {
   MainTabs: { initialTab?: BottomTabKey } | undefined;

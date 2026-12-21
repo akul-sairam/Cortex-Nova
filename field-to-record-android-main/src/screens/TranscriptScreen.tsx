@@ -93,6 +93,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
   const persistingRef = useRef(false);
   const persistedAudioRef = useRef(false);
   const persistedPathsRef = useRef<Set<string>>(new Set());
+  const lastExtractRef = useRef<{ text: string; id: string } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -695,10 +696,15 @@ export default function TranscriptScreen({ navigation, route }: Props) {
                 title="EXTRACT HANDOVER"
                 onPress={async () => {
                   await stopPlaybackIfNeeded();
-                  const recId = `REC-${Date.now()}`;
+                  const cleaned = text.trim();
+                  const recId =
+                    lastExtractRef.current && lastExtractRef.current.text === cleaned
+                      ? lastExtractRef.current.id
+                      : `REC-${Date.now()}`;
+                  lastExtractRef.current = { text: cleaned, id: recId };
                   const persisted = await persistAudioIfAvailable(recId);
                   navigation.navigate('Note', {
-                    transcript: text.trim(),
+                    transcript: cleaned,
                     draftId: recId,
                     audioPath: persisted?.audioPath,
                     audioSha256: persisted?.audioSha256,

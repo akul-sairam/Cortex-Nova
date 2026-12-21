@@ -3,6 +3,9 @@ package com.fieldtorecord.pdf
 import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -11,7 +14,11 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -20,6 +27,9 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.ActivityEventListener
@@ -67,6 +77,11 @@ class PdfExportModule(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val liveCaptureLock = Any()
     private val medAsrSessionLock = Any()
+    private val networkLock = Any()
+    @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var connectivityManager: ConnectivityManager? = null
+    @Volatile private var lastNetworkSignature: String? = null
+    private var networkMonitorCount = 0
     @Volatile private var pendingAuthPromise: Promise? = null
     @Volatile private var pendingWhisperImportPromise: Promise? = null
     @Volatile private var verifiedWhisperPath: String? = null
@@ -149,6 +164,7 @@ class PdfExportModule(
         pendingWhisperImportPromise?.reject("MODULE_INVALIDATED", "App reloaded before model import finished")
         pendingWhisperImportPromise = null
         reactContext.removeActivityEventListener(this)
+        synchronized(networkLock) { unregisterNetworkCallbackLocked() }
         medAsrCancelRequested = true
         releaseMedAsrSession()
         scope.cancel()
@@ -1875,6 +1891,260 @@ class PdfExportModule(
     }
 
     @ReactMethod
+    fun getNetworkStatus(promise: Promise) {
+        try {
+            promise.resolve(buildNetworkStatusMap(readNetworkSnapshot()))
+        } catch (t: Throwable) {
+            promise.reject("NETWORK_STATUS_ERROR", t.message ?: "Could not read network status", t)
+        }
+    }
+
+    @ReactMethod
+    fun startNetworkMonitoring(promise: Promise) {
+        try {
+            val snapshot = readNetworkSnapshot()
+            synchronized(networkLock) {
+                networkMonitorCount += 1
+                if (networkCallback == null) {
+                    val cm = reactContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    if (cm != null) {
+                        val callback = object : ConnectivityManager.NetworkCallback() {
+                            override fun onAvailable(network: Network) {
+                                publishConnectivityIfChanged()
+                            }
+
+                            override fun onLost(network: Network) {
+                                publishConnectivityIfChanged(lostNetwork = network)
+                            }
+
+                            override fun onCapabilitiesChanged(
+                                network: Network,
+                                networkCapabilities: NetworkCapabilities,
+                            ) {
+                                publishConnectivityIfChanged()
+                            }
+
+                            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+                                publishConnectivityIfChanged()
+                            }
+                        }
+                        cm.registerDefaultNetworkCallback(callback)
+                        connectivityManager = cm
+                        networkCallback = callback
+                    }
+                }
+                lastNetworkSignature = snapshot.signature()
+            }
+            promise.resolve(buildNetworkStatusMap(snapshot))
+        } catch (t: Throwable) {
+            promise.reject("NETWORK_MONITOR_ERROR", t.message ?: "Could not monitor network status", t)
+        }
+    }
+
+    @ReactMethod
+    fun stopNetworkMonitoring(promise: Promise) {
+        synchronized(networkLock) {
+            if (networkMonitorCount > 0) {
+                networkMonitorCount -= 1
+            }
+            if (networkMonitorCount == 0) {
+                unregisterNetworkCallbackLocked()
+            }
+        }
+        promise.resolve(true)
+    }
+
+    @ReactMethod
+    fun showOfflineNotification(title: String, message: String, promise: Promise) {
+        try {
+            val posted = OfflineNotificationHelper.showOfflineAlert(reactContext, title, message)
+            promise.resolve(posted)
+        } catch (t: Throwable) {
+            promise.reject("NOTIFICATION_ERROR", t.message ?: "Could not post offline notification", t)
+        }
+    }
+
+    @ReactMethod
+    fun cancelOfflineNotification(promise: Promise) {
+        try {
+            OfflineNotificationHelper.cancelOfflineAlert(reactContext)
+            promise.resolve(true)
+        } catch (t: Throwable) {
+            promise.reject("NOTIFICATION_ERROR", t.message ?: "Could not cancel offline notification", t)
+        }
+    }
+
+    private data class NetworkSnapshot(
+        val connected: Boolean,
+        val hasInternetCapability: Boolean,
+        val validated: Boolean,
+        val transport: String,
+        val airplaneMode: Boolean,
+        val internetPermissionDeclared: Boolean,
+        val checkedAtMs: Long,
+    ) {
+        fun signature(): String = "$connected|$hasInternetCapability|$validated|$transport|$airplaneMode"
+    }
+
+    private fun readNetworkSnapshot(lostNetwork: Network? = null): NetworkSnapshot {
+        val cm = reactContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val activeNetwork = cm?.activeNetwork
+        val network = if (activeNetwork != null && activeNetwork == lostNetwork) null else activeNetwork
+        val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+        val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val transport = when {
+            caps == null -> "None"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> "Other"
+        }
+        val airplaneMode = runCatching {
+            Settings.Global.getInt(reactContext.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+        }.getOrDefault(false)
+        val declaredInternet = runCatching {
+            val pkgInfo = reactContext.packageManager.getPackageInfo(
+                reactContext.packageName,
+                PackageManager.GET_PERMISSIONS,
+            )
+            pkgInfo.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
+        }.getOrDefault(false)
+        return NetworkSnapshot(
+            connected = hasInternet && validated,
+            hasInternetCapability = hasInternet,
+            validated = validated,
+            transport = transport,
+            airplaneMode = airplaneMode,
+            internetPermissionDeclared = declaredInternet,
+            checkedAtMs = System.currentTimeMillis(),
+        )
+    }
+
+    private fun buildNetworkStatusMap(snapshot: NetworkSnapshot) = Arguments.createMap().apply {
+        putBoolean("connected", snapshot.connected)
+        putBoolean("hasInternetCapability", snapshot.hasInternetCapability)
+        putBoolean("validated", snapshot.validated)
+        putString("transport", snapshot.transport)
+        putBoolean("airplaneMode", snapshot.airplaneMode)
+        putBoolean("internetPermissionDeclared", snapshot.internetPermissionDeclared)
+        putDouble("checkedAtMs", snapshot.checkedAtMs.toDouble())
+    }
+
+    private fun publishConnectivityIfChanged(lostNetwork: Network? = null) {
+        val snapshot = runCatching { readNetworkSnapshot(lostNetwork) }.getOrNull() ?: return
+        val sig = snapshot.signature()
+        val shouldEmit = synchronized(networkLock) {
+            if (lastNetworkSignature == sig) {
+                false
+            } else {
+                lastNetworkSignature = sig
+                true
+            }
+        }
+        if (shouldEmit) {
+            emitDeviceEvent("NetworkStatusChanged", buildNetworkStatusMap(snapshot))
+        }
+    }
+
+    private fun unregisterNetworkCallbackLocked() {
+        val cb = networkCallback
+        val cm = connectivityManager
+        networkCallback = null
+        connectivityManager = null
+        lastNetworkSignature = null
+        networkMonitorCount = 0
+        if (cb != null && cm != null) {
+            runCatching { cm.unregisterNetworkCallback(cb) }
+        }
+    }
+
+    @ReactMethod
+    fun showOfflineReminderNotification(title: String, body: String, promise: Promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    reactContext,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    promise.resolve(false)
+                    return
+                }
+            }
+            val manager = NotificationManagerCompat.from(reactContext)
+            if (!manager.areNotificationsEnabled()) {
+                promise.resolve(false)
+                return
+            }
+            ensureOfflineNotificationChannel()
+            val launchIntent = reactContext.packageManager
+                .getLaunchIntentForPackage(reactContext.packageName)
+                ?.apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+            val contentIntent = launchIntent?.let {
+                PendingIntent.getActivity(
+                    reactContext,
+                    OFFLINE_REMINDER_NOTIFICATION_ID,
+                    it,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+            val smallIcon = if (reactContext.applicationInfo.icon != 0) {
+                reactContext.applicationInfo.icon
+            } else {
+                android.R.drawable.stat_notify_sync
+            }
+            val notification = NotificationCompat.Builder(reactContext, OFFLINE_REMINDER_CHANNEL_ID)
+                .setSmallIcon(smallIcon)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .apply {
+                    if (contentIntent != null) {
+                        setContentIntent(contentIntent)
+                    }
+                }
+                .build()
+            manager.notify(OFFLINE_REMINDER_NOTIFICATION_ID, notification)
+            promise.resolve(true)
+        } catch (t: Throwable) {
+            promise.reject("NOTIFICATION_ERROR", t.message ?: "Could not show notification", t)
+        }
+    }
+
+    @ReactMethod
+    fun cancelOfflineReminderNotification(promise: Promise) {
+        try {
+            NotificationManagerCompat.from(reactContext).cancel(OFFLINE_REMINDER_NOTIFICATION_ID)
+            promise.resolve(true)
+        } catch (_: Throwable) {
+            promise.resolve(false)
+        }
+    }
+
+    private fun ensureOfflineNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = reactContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            if (nm.getNotificationChannel(OFFLINE_REMINDER_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    OFFLINE_REMINDER_CHANNEL_ID,
+                    "Offline Sync Reminders",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Reminds you to reconnect so pending records reach the hospital."
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    @ReactMethod
     fun getSecurityPosture(promise: Promise) {
         try {
             val km = reactContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -2056,6 +2326,8 @@ class PdfExportModule(
         const val MAX_WAV_DATA_BYTES = 16000L * 2L * 1800L
         const val DEVICE_CREDENTIAL_REQUEST_CODE = 4208
         const val WHISPER_IMPORT_REQUEST_CODE = 4209
+        const val OFFLINE_REMINDER_NOTIFICATION_ID = 4210
+        const val OFFLINE_REMINDER_CHANNEL_ID = "cortex_nova_offline_sync"
         const val STALE_RECORDING_MAX_AGE_MS = 24L * 60L * 60L * 1000L
         const val WHISPER_SMALL_MODEL_BYTES = 190098681L
         const val WHISPER_SMALL_MODEL_SHA256 = "BFDFF4894DCB76BBF647D56263EA2A96645423F1669176F4844A1BF8E478AD30"

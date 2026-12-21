@@ -26,7 +26,8 @@ import {
   applyMedicalTermSuggestion,
   findMedicalTermSuggestions,
 } from '../medicalTermCorrector';
-import { replaceLocalDraft, saveHistoryItem } from '../storage';
+import { saveHistoryItem } from '../storage';
+import { dispatchGeneratedJson } from '../jsonPipeline';
 import { WARNING_LABELS } from '../utils/pdfPayload';
 import Button from '../components/Button';
 import Card from '../components/Card';
@@ -165,15 +166,14 @@ export default function NoteScreen({ navigation, route }: Props) {
         const isOffline = !enriched.auditHash || enriched.auditHash === 'UNSEALED-OFFLINE';
         setCurrentVerificationValid(isOffline ? null : true);
         try {
-          await saveHistoryItem({
-            id: enriched.encounterId || draftId || `LOC-${Date.now()}`,
+          await dispatchGeneratedJson({
+            note: enriched,
             title: summarize(enriched),
-            time: enriched.timestamp || new Date().toISOString(),
-            status: isOffline ? 'pending' : 'local',
             transcript: enriched.transcript || transcript,
+            status: isOffline ? 'pending' : 'local',
+            previousId: draftId,
             audioPath: enriched.audioPath,
             audioSha256: enriched.audioSha256,
-            note: enriched,
           });
         } catch (storageErr) {
           Alert.alert('Local cache warning', String(storageErr));
@@ -223,19 +223,14 @@ export default function NoteScreen({ navigation, route }: Props) {
       const sealed = await extractNote(targetTranscript, oldId || undefined);
       setNote(sealed);
       setCurrentVerificationValid(true);
-      await replaceLocalDraft(oldId, {
-        id: sealed.encounterId || oldId,
+      await dispatchGeneratedJson({
+        note: sealed,
         title: summarize(sealed),
-        time: sealed.timestamp || new Date().toISOString(),
-        status: 'local',
         transcript: targetTranscript,
+        status: 'local',
+        previousId: oldId || undefined,
         audioPath: note?.audioPath ?? audioPath,
         audioSha256: note?.audioSha256 ?? audioSha256,
-        note: {
-          ...sealed,
-          audioPath: note?.audioPath ?? audioPath,
-          audioSha256: note?.audioSha256 ?? audioSha256,
-        },
       });
       Alert.alert('Sealed on-device', `Record sealed in local SHA-256 ledger as ${sealed.encounterId}.`);
     } catch (e) {
@@ -316,19 +311,14 @@ export default function NoteScreen({ navigation, route }: Props) {
       setNote(updated);
       setEditing(false);
       setDraftNote(null);
-      await saveHistoryItem({
-        id: updated.encounterId || `LOC-${Date.now()}`,
+      await dispatchGeneratedJson({
+        note: updated,
         title: summarize(updated),
-        time: updated.timestamp || new Date().toISOString(),
-        status: updated.auditHash === 'UNSEALED-OFFLINE' ? 'pending' : 'local',
         transcript: updated.transcript || transcript,
+        status: updated.auditHash === 'UNSEALED-OFFLINE' ? 'pending' : 'local',
+        previousId: target.encounterId || draftId,
         audioPath: note?.audioPath ?? audioPath,
         audioSha256: note?.audioSha256 ?? audioSha256,
-        note: {
-          ...updated,
-          audioPath: note?.audioPath ?? audioPath,
-          audioSha256: note?.audioSha256 ?? audioSha256,
-        },
       });
       Alert.alert(
         reviewStatus === 'APPROVED' ? 'Signed off' : 'Amendment saved',

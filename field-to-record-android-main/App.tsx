@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppState,
   Keyboard,
+  PermissionsAndroid,
   Platform,
   StatusBar,
   StyleSheet,
@@ -10,6 +11,7 @@ import {
   View,
   type LayoutChangeEvent,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NavigationContainer } from '@react-navigation/native';
 import {
   createNativeStackNavigator,
@@ -22,11 +24,27 @@ import {
 } from 'react-native-safe-area-context';
 import type { BottomTabKey, RootStackParamList } from './src/types';
 import { countPendingDrafts, loadHistoryLockEnabled } from './src/storage';
+import {
+  loadServerEndpoint,
+  loadServerQueueState,
+  promotePendingToSent,
+  saveServerEndpoint,
+  subscribeServerQueue,
+  syncServerQueue,
+  type ServerQueueState,
+} from './src/serverQueue';
 import { PdfExport } from './src/native/PdfExport';
+import {
+  getOfflineDurationMs,
+  LAST_ONLINE_STORAGE_KEY,
+  OFFLINE_REMINDER_CUTOFF_MS,
+  shouldSendOfflineReminder,
+} from './src/utils/offlineReminder';
 import TopStatusHeader from './src/components/TopStatusHeader';
 import BottomNavBar from './src/components/BottomNavBar';
 import RecordScreen from './src/screens/RecordScreen';
 import HistoryScreen from './src/screens/HistoryScreen';
+import ServerQueueScreen from './src/screens/ServerQueueScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import TranscriptScreen from './src/screens/TranscriptScreen';
 import NoteScreen from './src/screens/NoteScreen';
@@ -73,6 +91,22 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
     route.params?.initialTab ?? 'Record',
   );
   const [pendingCount, setPendingCount] = useState(0);
+  const [queueState, setQueueState] = useState<ServerQueueState>({
+    pending: [],
+    sent: [],
+    sentCount: 0,
+    lastSyncedAt: null,
+  });
+  const [serverEndpoint, setServerEndpoint] = useState('');
+  const [isOnline, setIsOnline] = useState<boolean | null>(null);
+  const [syncingQueue, setSyncingQueue] = useState(false);
+  const syncingQueueRef = useRef(false);
+  const lastOnlineAtRef = useRef<number | null>(null);
+  const offlineNotifiedRef = useRef(false);
+  const notificationPermissionAskedRef = useRef(false);
+  const pendingQueueCountRef = useRef(0);
+  const prevOnlineRef = useRef<boolean | null>(null);
+  const prevPendingCountRef = useRef(0);
   const [recordingSeconds, setRecordingSeconds] = useState<number | null>(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [historyUnlocked, setHistoryUnlocked] = useState(false);
@@ -157,8 +191,210 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
   );
 
   const refreshStatus = useCallback(async () => {
-    setPendingCount(await countPendingDrafts());
+    const [pendingDrafts, loadedQueue, loadedEndpoint] = await Promise.all([
+      countPendingDrafts(),
+      loadServerQueueState(),
+      loadServerEndpoint(),
+    ]);
+    setPendingCount(pendingDrafts);
+    setQueueState(loadedQueue);
+    setServerEndpoint(loadedEndpoint);
   }, []);
+
+  const triggerQueueSync = useCallback(async (endpointOverride?: string) => {
+    if (syncingQueueRef.current) {
+      return;
+    }
+    const latest = await loadServerQueueState();
+    if (latest.pending.length === 0) {
+      return;
+    }
+    const targetEndpoint = (endpointOverride ?? (await loadServerEndpoint())).trim();
+    syncingQueueRef.current = true;
+    setSyncingQueue(true);
+    try {
+      if (targetEndpoint) {
+        const result = await syncServerQueue(targetEndpoint);
+        setQueueState(result.state);
+      } else {
+        const updated = await promotePendingToSent();
+        setQueueState(updated);
+      }
+    } finally {
+      syncingQueueRef.current = false;
+      setSyncingQueue(false);
+    }
+  }, []);
+
+  const handleSaveEndpoint = useCallback(
+    async (url: string) => {
+      const saved = await saveServerEndpoint(url);
+      setServerEndpoint(saved);
+      if (saved && isOnline === true) {
+        triggerQueueSync(saved).catch(() => {});
+      }
+    },
+    [isOnline, triggerQueueSync],
+  );
+
+  useEffect(() => {
+    const unsubQueue = subscribeServerQueue(setQueueState);
+    let active = true;
+    const netSub = PdfExport.addNetworkStatusListener(status => {
+      if (active) {
+        setIsOnline(status.connected);
+      }
+    });
+    const appSub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') {
+        PdfExport.getNetworkStatus()
+          .then(status => {
+            if (active && status) {
+              setIsOnline(status.connected);
+            }
+          })
+          .catch(() => {});
+      }
+    });
+    return () => {
+      active = false;
+      unsubQueue();
+      netSub?.remove();
+      appSub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    pendingQueueCountRef.current = queueState.pending.length;
+  }, [queueState.pending.length]);
+
+  // Load persisted last-online timestamp and request POST_NOTIFICATIONS on Android 13+.
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(LAST_ONLINE_STORAGE_KEY)
+      .then(raw => {
+        if (!active || !raw) {
+          return;
+        }
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          lastOnlineAtRef.current = lastOnlineAtRef.current ?? parsed;
+        }
+      })
+      .catch(() => {});
+
+    if (
+      Platform.OS === 'android' &&
+      typeof Platform.Version === 'number' &&
+      Platform.Version >= 33 &&
+      !notificationPermissionAskedRef.current
+    ) {
+      notificationPermissionAskedRef.current = true;
+      PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS)
+        .then(granted => {
+          if (!granted) {
+            return PermissionsAndroid.request(
+              PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+              {
+                title: 'Offline Sync Reminders',
+                message:
+                  'Allow notifications so Cortex Nova can remind you to reconnect when offline so records reach the hospital.',
+                buttonPositive: 'Allow',
+                buttonNegative: 'Not now',
+              },
+            );
+          }
+          return PermissionsAndroid.RESULTS.GRANTED;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Track last-online time and trigger a local reminder once offline duration > cutoff (40s dev).
+  useEffect(() => {
+    const checkOfflineReminder = (online: boolean | null, checkedAtMs?: number) => {
+      if (online === true) {
+        const ts = checkedAtMs ?? Date.now();
+        lastOnlineAtRef.current = ts;
+        AsyncStorage.setItem(LAST_ONLINE_STORAGE_KEY, String(ts)).catch(() => {});
+        if (offlineNotifiedRef.current) {
+          offlineNotifiedRef.current = false;
+        }
+        PdfExport.cancelOfflineReminderNotification().catch(() => {});
+        return;
+      }
+      if (online === false) {
+        const nowMs = Date.now();
+        if (
+          shouldSendOfflineReminder({
+            isOnline: online,
+            lastOnlineAt: lastOnlineAtRef.current,
+            nowMs,
+            cutoffMs: OFFLINE_REMINDER_CUTOFF_MS,
+            alreadyNotified: offlineNotifiedRef.current,
+          })
+        ) {
+          offlineNotifiedRef.current = true;
+          const offlineSecs = Math.round(
+            getOfflineDurationMs(lastOnlineAtRef.current, nowMs) / 1000,
+          );
+          const pendingCnt = pendingQueueCountRef.current;
+          const body =
+            pendingCnt > 0
+              ? `Offline for ${offlineSecs}s. Connect to the internet so ${pendingCnt} pending record${pendingCnt === 1 ? '' : 's'} can reach the hospital.`
+              : `Offline for ${offlineSecs}s. Connect to the internet so handover records can reach the hospital.`;
+          PdfExport.showOfflineReminderNotification(
+            'Reconnect to internet',
+            body,
+          ).catch(() => {});
+        }
+      }
+    };
+
+    checkOfflineReminder(isOnline);
+    const reminderId = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        checkOfflineReminder(isOnline);
+      }
+    }, 5000);
+    return () => clearInterval(reminderId);
+  }, [isOnline]);
+
+  // Continuously check internet status while foregrounded and move pending
+  // records to Sent whenever online (keeps in Pending while offline).
+  useEffect(() => {
+    const checkOnline = () => {
+      PdfExport.getNetworkStatus()
+        .then(status => {
+          if (status) {
+            setIsOnline(status.connected);
+          }
+        })
+        .catch(() => {});
+    };
+    const pollId = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        checkOnline();
+      }
+    }, 3000);
+    return () => {
+      clearInterval(pollId);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isOnline !== true || queueState.pending.length === 0 || syncingQueueRef.current) {
+      prevOnlineRef.current = isOnline;
+      prevPendingCountRef.current = queueState.pending.length;
+      return;
+    }
+    prevOnlineRef.current = isOnline;
+    prevPendingCountRef.current = queueState.pending.length;
+    triggerQueueSync(serverEndpoint).catch(() => {});
+  }, [isOnline, queueState.pending.length, serverEndpoint, triggerQueueSync]);
 
   const appStateRef = useRef(AppState.currentState);
 
@@ -204,7 +440,9 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
             onAudioRecorded={audioPath =>
               navigation.navigate('Transcript', { audioPath })
             }
-            onSubmitText={transcript => navigation.navigate('Note', { transcript })}
+            onSubmitText={(transcript, draftId) =>
+              navigation.navigate('Note', { transcript, draftId })
+            }
             onRecordingTimerChange={setRecordingSeconds}
             onPendingUpdated={refreshStatus}
           />
@@ -228,6 +466,21 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
           />
         </View>
 
+        <View style={[styles.tabPane, activeTab !== 'Queue' && styles.hiddenPane]}>
+          <ServerQueueScreen
+            queueState={queueState}
+            serverEndpoint={serverEndpoint}
+            isOnline={isOnline}
+            syncing={syncingQueue}
+            onSyncNow={() => {
+              triggerQueueSync().catch(() => {});
+            }}
+            onSaveEndpoint={url => {
+              handleSaveEndpoint(url).catch(() => {});
+            }}
+          />
+        </View>
+
         <View style={[styles.tabPane, activeTab !== 'Profile' && styles.hiddenPane]}>
           <ProfileScreen
             pendingCount={pendingCount}
@@ -244,6 +497,7 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
           activeTab={activeTab}
           onSelect={handleSelectTab}
           pendingCount={pendingCount}
+          queuePendingCount={queueState.pending.length}
         />
       ) : null}
     </SafeAreaView>

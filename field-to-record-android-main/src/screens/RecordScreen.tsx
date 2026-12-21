@@ -22,7 +22,7 @@ import { colors, spacing, font, radius } from '../theme';
 
 type Props = {
   onAudioRecorded: (audioPath: string) => void;
-  onSubmitText: (transcript: string) => void;
+  onSubmitText: (transcript: string, draftId: string) => void;
   onRecordingTimerChange: (seconds: number | null) => void;
   onPendingUpdated: () => void;
 };
@@ -86,6 +86,7 @@ export default function RecordScreen({
   const notesCardYRef = useRef(0);
   const isNotesFocusedRef = useRef(false);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypedExtractRef = useRef<{ text: string; id: string } | null>(null);
 
   const scrollToTypedNotes = useCallback((delayMs = 80) => {
     if (scrollTimerRef.current) {
@@ -385,7 +386,12 @@ export default function RecordScreen({
       return;
     }
     Keyboard.dismiss();
-    onSubmitText(cleaned);
+    const recordId =
+      lastTypedExtractRef.current && lastTypedExtractRef.current.text === cleaned
+        ? lastTypedExtractRef.current.id
+        : `LOC-${Date.now()}-${Math.random().toString(16).slice(2, 6).toUpperCase()}`;
+    lastTypedExtractRef.current = { text: cleaned, id: recordId };
+    onSubmitText(cleaned, recordId);
   };
 
   const handleSaveDraft = async () => {
@@ -404,6 +410,7 @@ export default function RecordScreen({
         transcript: cleaned,
       });
       setTypedText('');
+      lastTypedExtractRef.current = null;
       onPendingUpdated();
       Alert.alert('Saved locally', 'Draft saved offline. Open History or Profile to seal on-device later.');
     } catch (e) {

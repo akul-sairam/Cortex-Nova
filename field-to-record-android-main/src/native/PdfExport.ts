@@ -20,6 +20,16 @@ export type LiveAudioEvent = {
   error?: string;
 };
 
+export type NetworkStatusEvent = {
+  connected: boolean;
+  hasInternetCapability?: boolean;
+  validated?: boolean;
+  transport?: string;
+  airplaneMode?: boolean;
+  internetPermissionDeclared?: boolean;
+  checkedAtMs?: number;
+};
+
 export type MedAsrProgressEvent = {
   chunkIndex: number;
   totalChunks: number;
@@ -151,6 +161,11 @@ type PdfExportNativeModule = {
   encryptSensitiveText?(plainText: string): Promise<string>;
   decryptSensitiveText?(envelope: string): Promise<string>;
   getSecurityPosture?(): Promise<SecurityPosture>;
+  getNetworkStatus?(): Promise<NetworkStatusEvent>;
+  startNetworkMonitoring?(): Promise<NetworkStatusEvent>;
+  stopNetworkMonitoring?(): Promise<boolean>;
+  showOfflineNotification?(title: string, message: string): Promise<boolean>;
+  cancelOfflineNotification?(): Promise<boolean>;
   confirmDeviceCredential?(title: string, description: string): Promise<boolean>;
   compressQrPayload?(rawJson: string): Promise<string>;
   decompressQrPayload?(payload: string): Promise<string>;
@@ -469,6 +484,71 @@ export const PdfExport = {
     }
     const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
     return mod?.getSecurityPosture ? mod.getSecurityPosture() : Promise.resolve(null);
+  },
+  getNetworkStatus(): Promise<NetworkStatusEvent | null> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(null);
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.getNetworkStatus ? mod.getNetworkStatus() : Promise.resolve(null);
+  },
+  addNetworkStatusListener(
+    callback: (event: NetworkStatusEvent) => void,
+  ): { remove: () => void } | null {
+    if (Platform.OS !== 'android') {
+      return null;
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    if (!mod?.startNetworkMonitoring) {
+      return null;
+    }
+    const emitter = new NativeEventEmitter(mod);
+    const sub = emitter.addListener('NetworkStatusChanged', (event: unknown) => {
+      const e = event as Partial<NetworkStatusEvent>;
+      if (typeof e.connected === 'boolean') {
+        callback({
+          connected: e.connected,
+          hasInternetCapability: e.hasInternetCapability,
+          validated: e.validated,
+          transport: e.transport,
+          airplaneMode: e.airplaneMode,
+          internetPermissionDeclared: e.internetPermissionDeclared,
+          checkedAtMs: e.checkedAtMs,
+        });
+      }
+    });
+    let active = true;
+    mod
+      .startNetworkMonitoring()
+      .then(status => {
+        if (active && typeof status?.connected === 'boolean') {
+          callback(status);
+        }
+      })
+      .catch(() => {});
+    return {
+      remove: () => {
+        active = false;
+        sub.remove();
+        mod.stopNetworkMonitoring?.().catch(() => {});
+      },
+    };
+  },
+  cancelOfflineNotification(): Promise<boolean> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(false);
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.cancelOfflineNotification ? mod.cancelOfflineNotification() : Promise.resolve(false);
+  },
+  showOfflineNotification(title: string, message: string): Promise<boolean> {
+    if (Platform.OS !== 'android') {
+      return Promise.resolve(false);
+    }
+    const mod = NativeModules.PdfExportModule as PdfExportNativeModule | undefined;
+    return mod?.showOfflineNotification
+      ? mod.showOfflineNotification(title, message)
+      : Promise.resolve(false);
   },
   confirmDeviceCredential(title: string, description: string): Promise<boolean> {
     if (Platform.OS !== 'android') {

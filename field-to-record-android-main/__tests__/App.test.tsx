@@ -62,6 +62,19 @@ import {
   saveHistoryItem,
 } from '../src/storage';
 import { buildPdfJsonFromNote } from '../src/utils/pdfPayload';
+import {
+  clearServerQueue,
+  enqueueServerJson,
+  loadServerQueueState,
+  saveServerEndpoint,
+  syncServerQueue,
+} from '../src/serverQueue';
+import { dispatchGeneratedJson } from '../src/jsonPipeline';
+import { loadSavedPdfRef, savePdfRef } from '../src/storage';
+import {
+  getOfflineDurationMs,
+  shouldSendOfflineReminder,
+} from '../src/utils/offlineReminder';
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -106,9 +119,11 @@ test('renders standalone Cortex Nova 3-tab layout cleanly', async () => {
   collectText(tree?.toJSON() ?? null, textParts);
   const serialized = textParts.join(' ');
   expect(serialized).toContain('CORTEX NOVA');
-  expect(serialized).toContain('ON-DEVICE');
+  expect(serialized).toMatch(/ONLINE|OFFLINE/);
+  expect(serialized).toContain('Last:');
   expect(serialized).toContain('RECORD');
   expect(serialized).toContain('HISTORY');
+  expect(serialized).toContain('QUEUE');
   expect(serialized).toContain('PROFILE');
   expect(serialized).toContain('TAP TO RECORD');
   expect(serialized).toContain('TYPED NOTES');
@@ -256,4 +271,185 @@ test('on-device oxygen extraction preserves non-performed statuses', async () =>
       }),
     );
   }
+});
+
+test('server queue keeps pending without endpoint, retries same ID, removes only on confirm', async () => {
+  const samplePayload = {
+    resourceType: 'Bundle',
+    encounterId: 'REC-1',
+    auditHash: 'hash1',
+    entry: [],
+  };
+  const fetchSpy = jest.fn();
+  (globalThis as { fetch?: unknown }).fetch = fetchSpy;
+
+  await clearServerQueue();
+  await saveServerEndpoint('');
+  await enqueueServerJson({
+    id: 'REC-1',
+    title: 'Morphine 4 mg IV',
+    payload: samplePayload,
+  });
+  await enqueueServerJson({
+    id: 'REC-1',
+    title: 'Morphine 4 mg IV (updated)',
+    payload: samplePayload,
+  });
+
+  // Without a configured server endpoint, record stays pending and fetch is never called.
+  const noEndpointRes = await syncServerQueue();
+  expect(noEndpointRes.skippedReason).toBe('no_endpoint');
+  expect(fetchSpy).not.toHaveBeenCalled();
+
+  const before = await loadServerQueueState();
+  expect(before.pending).toHaveLength(1);
+  expect(before.pending[0].id).toBe('REC-1');
+  expect(before.pending[0].status).toBe('pending');
+  expect(before.pending[0].title).toBe('Morphine 4 mg IV (updated)');
+  expect(before.sentCount).toBe(0);
+
+  // Configure endpoint: unconfirmed 200 response must keep record pending.
+  await saveServerEndpoint('https://server.test/api/records');
+  fetchSpy.mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    json: async () => ({ saved: false }),
+  });
+  const unconfirmed = await syncServerQueue();
+  expect(unconfirmed.confirmed).toBe(0);
+  expect(unconfirmed.failed).toBe(1);
+  expect(unconfirmed.state.pending).toHaveLength(1);
+  expect(unconfirmed.state.pending[0].attempts).toBe(1);
+  expect(unconfirmed.state.pending[0].id).toBe('REC-1');
+
+  // Retry must reuse the exact same ID in Idempotency-Key & body, then remove on confirmation.
+  fetchSpy.mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    json: async () => ({ saved: true, id: 'REC-1' }),
+  });
+  const confirmed = await syncServerQueue();
+  expect(confirmed.confirmed).toBe(1);
+  expect(confirmed.state.pending).toHaveLength(0);
+  expect(confirmed.state.sent).toHaveLength(1);
+  expect(confirmed.state.sent[0].id).toBe('REC-1');
+  expect(confirmed.state.sent[0].status).toBe('sent');
+  expect(confirmed.state.sent[0].sentAt).toBeTruthy();
+  expect(confirmed.state.sentCount).toBe(1);
+  expect(confirmed.state.lastSyncedAt).toBeTruthy();
+
+  const firstCallInit = fetchSpy.mock.calls[0][1] as { headers: Record<string, string>; body: string };
+  const secondCallInit = fetchSpy.mock.calls[1][1] as { headers: Record<string, string>; body: string };
+  expect(firstCallInit.headers['Idempotency-Key']).toBe('REC-1');
+  expect(secondCallInit.headers['Idempotency-Key']).toBe('REC-1');
+  expect(JSON.parse(firstCallInit.body).encounterId).toBe('REC-1');
+  expect(JSON.parse(secondCallInit.body).encounterId).toBe('REC-1');
+
+  // Saved PDF ref is persisted and reused by the same record ID.
+  await savePdfRef({
+    recordId: 'REC-1',
+    cacheKey: 'LETTER||payload',
+    fileName: 'REC-1.pdf',
+    filePath: '/cache/REC-1.pdf',
+    uri: 'file:///cache/REC-1.pdf',
+    pageCount: 1,
+    sizeBytes: 1234,
+    durationMs: 25,
+  });
+  const loadedPdf = await loadSavedPdfRef('REC-1');
+  expect(loadedPdf?.fileName).toBe('REC-1.pdf');
+  expect(loadedPdf?.recordId).toBe('REC-1');
+});
+
+test('dispatchGeneratedJson deduplicates History amendments and queues same root ID', async () => {
+  await clearServerQueue();
+  await dispatchGeneratedJson({
+    note: {
+      resourceType: 'Bundle',
+      encounterId: 'REC-77',
+      auditHash: 'h1',
+      timestamp: '2026-12-22T01:00:00Z',
+      entry: [],
+    },
+    title: 'Initial note',
+    transcript: 'Given aspirin 324 mg PO.',
+    status: 'local',
+  });
+  await dispatchGeneratedJson({
+    note: {
+      resourceType: 'Bundle',
+      encounterId: 'REC-77#v2',
+      auditHash: 'h2',
+      timestamp: '2026-12-22T01:05:00Z',
+      entry: [],
+    },
+    title: 'Amended note v2',
+    transcript: 'Given aspirin 324 mg PO.',
+    status: 'local',
+    previousId: 'REC-77',
+  });
+
+  const history = await loadHistory();
+  expect(history).toHaveLength(1);
+  expect(history[0].id).toBe('REC-77#v2');
+  expect(history[0].title).toBe('Amended note v2');
+
+  const queue = await loadServerQueueState();
+  expect(queue.pending).toHaveLength(1);
+  expect(queue.pending[0].id).toBe('REC-77');
+  expect(queue.pending[0].title).toBe('Amended note v2');
+});
+
+test('offline reminder triggers only when offline duration strictly exceeds cutoff', () => {
+  const base = 1_000_000;
+  expect(getOfflineDurationMs(base, base + 40_000)).toBe(40_000);
+  // At exactly 40s (not exceeded), do not notify.
+  expect(
+    shouldSendOfflineReminder({
+      isOnline: false,
+      lastOnlineAt: base,
+      nowMs: base + 40_000,
+      cutoffMs: 40_000,
+      alreadyNotified: false,
+    }),
+  ).toBe(false);
+  // Past 40s offline, send notification.
+  expect(
+    shouldSendOfflineReminder({
+      isOnline: false,
+      lastOnlineAt: base,
+      nowMs: base + 41_000,
+      cutoffMs: 40_000,
+      alreadyNotified: false,
+    }),
+  ).toBe(true);
+  // Never spam again during same offline episode.
+  expect(
+    shouldSendOfflineReminder({
+      isOnline: false,
+      lastOnlineAt: base,
+      nowMs: base + 90_000,
+      cutoffMs: 40_000,
+      alreadyNotified: true,
+    }),
+  ).toBe(false);
+  // Never notify when online or lastOnlineAt unknown.
+  expect(
+    shouldSendOfflineReminder({
+      isOnline: true,
+      lastOnlineAt: base,
+      nowMs: base + 90_000,
+      cutoffMs: 40_000,
+      alreadyNotified: false,
+    }),
+  ).toBe(false);
+  expect(
+    shouldSendOfflineReminder({
+      isOnline: false,
+      lastOnlineAt: null,
+      nowMs: base + 90_000,
+      cutoffMs: 40_000,
+      alreadyNotified: false,
+    }),
+  ).toBe(false);
 });

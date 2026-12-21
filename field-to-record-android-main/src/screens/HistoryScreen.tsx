@@ -11,11 +11,8 @@ import {
   View,
 } from 'react-native';
 import { extractNote, getHistory } from '../api';
-import {
-  deleteHistoryItem,
-  loadHistoryNote,
-  replaceLocalDraft,
-} from '../storage';
+import { deleteHistoryItem, loadHistoryNote } from '../storage';
+import { dispatchGeneratedJson } from '../jsonPipeline';
 import type { ClinicalNote, HistoryItem, LedgerVerifyResult } from '../types';
 import Card from '../components/Card';
 import StatusBadge from '../components/StatusBadge';
@@ -247,22 +244,15 @@ export default function HistoryScreen({
       setSyncingId(item.id);
       try {
         const extracted = await extractNote(item.transcript, item.id);
-        const sealedItem: HistoryItem = {
-          id: extracted.encounterId || item.id,
+        await dispatchGeneratedJson({
+          note: extracted,
           title: extracted.title || item.title,
-          time: extracted.timestamp || new Date().toISOString(),
-          status: 'local',
           transcript: item.transcript,
+          status: 'local',
+          previousId: item.id,
           audioPath: item.audioPath,
           audioSha256: item.audioSha256,
-          hasNote: true,
-          note: {
-            ...extracted,
-            audioPath: extracted.audioPath ?? item.audioPath,
-            audioSha256: extracted.audioSha256 ?? item.audioSha256,
-          },
-        };
-        await replaceLocalDraft(item.id, sealedItem);
+        });
         onRecordsChanged();
         await load(false);
       } catch (e: unknown) {

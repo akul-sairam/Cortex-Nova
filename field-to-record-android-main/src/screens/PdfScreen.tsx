@@ -13,9 +13,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { RootStackParamList } from '../types';
 import { verifyLocalChain } from '../api';
 import { PdfExport, type PdfExportOutput } from '../native/PdfExport';
+import { loadSavedPdfRef, rootEncounterId, savePdfRef } from '../storage';
 import { buildFhirR4Bundle } from '../utils/fhirExport';
 import { buildPdfJsonFromNote } from '../utils/pdfPayload';
 import { buildHandoverQrPayload } from '../utils/qrCode';
+import { sha256Hex } from '../utils/sha256';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import QrCodeMatrix from '../components/QrCodeMatrix';
@@ -102,7 +104,50 @@ export default function PdfScreen({ route }: Props) {
     [includeTranscript, note, transcript, verificationValid],
   );
   const cacheKey = `${pageSize}|${watermark ?? ''}|${payloadString}`;
-  const prefix = note.encounterId || `Handover_${Date.now()}`;
+  const prefix = useMemo(
+    () =>
+      rootEncounterId(note.encounterId || '') ||
+      `Handover_${sha256Hex(note.auditHash || note.transcript || payloadString).slice(0, 12).toUpperCase()}`,
+    [note.auditHash, note.encounterId, note.transcript, payloadString],
+  );
+
+  useEffect(() => {
+    let active = true;
+    loadSavedPdfRef(prefix)
+      .then(saved => {
+        if (active && saved && saved.cacheKey === cacheKey) {
+          const restored: PdfExportOutput = {
+            uri: saved.uri,
+            filePath: saved.filePath,
+            fileName: saved.fileName,
+            pageCount: saved.pageCount,
+            sizeBytes: saved.sizeBytes,
+            durationMs: saved.durationMs,
+          };
+          cacheRef.current = { key: cacheKey, output: restored };
+          setLastOutput(restored);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [cacheKey, prefix]);
+
+  const persistPdfOutput = async (out: PdfExportOutput) => {
+    cacheRef.current = { key: cacheKey, output: out };
+    setLastOutput(out);
+    await savePdfRef({
+      recordId: prefix,
+      cacheKey,
+      fileName: out.fileName,
+      filePath: out.filePath,
+      uri: out.uri,
+      pageCount: out.pageCount,
+      sizeBytes: out.sizeBytes,
+      durationMs: out.durationMs,
+    }).catch(() => {});
+  };
 
   let badgeLabel = 'DRAFT';
   let badgeTone: 'success' | 'warning' | 'danger' = 'warning';
@@ -130,9 +175,22 @@ export default function PdfScreen({ route }: Props) {
     if (cacheRef.current && cacheRef.current.key === cacheKey) {
       return cacheRef.current.output;
     }
+    const saved = await loadSavedPdfRef(prefix);
+    if (saved && saved.cacheKey === cacheKey) {
+      const restored: PdfExportOutput = {
+        uri: saved.uri,
+        filePath: saved.filePath,
+        fileName: saved.fileName,
+        pageCount: saved.pageCount,
+        sizeBytes: saved.sizeBytes,
+        durationMs: saved.durationMs,
+      };
+      cacheRef.current = { key: cacheKey, output: restored };
+      setLastOutput(restored);
+      return restored;
+    }
     const out = await PdfExport.exportToCache(payloadString, prefix, { pageSize, watermark });
-    cacheRef.current = { key: cacheKey, output: out };
-    setLastOutput(out);
+    await persistPdfOutput(out);
     return out;
   };
 
@@ -151,7 +209,7 @@ export default function PdfScreen({ route }: Props) {
   const saveToDownloads = () =>
     runAction('save', async () => {
       const out = await PdfExport.exportToDownloads(payloadString, prefix, { pageSize, watermark });
-      setLastOutput(out);
+      await persistPdfOutput(out);
       const isLegacyAndroid =
         Platform.OS === 'android' && typeof Platform.Version === 'number' && Platform.Version < 29;
       const destLabel = isLegacyAndroid

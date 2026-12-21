@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { extractNote, verifyLocalChain } from '../api';
+import { dispatchGeneratedJson } from '../jsonPipeline';
 import {
   PdfExport,
   type AsrEngineStatus,
@@ -27,7 +28,6 @@ import {
   loadHistory,
   loadHistoryLockEnabled,
   loadProfile,
-  replaceLocalDraft,
   saveAsrEngineMode,
   saveAudioSourceMode,
   saveCustomTerms,
@@ -234,20 +234,14 @@ export default function ProfileScreen({
       for (const draft of drafts) {
         try {
           const extracted = await extractNote(draft.transcript!, draft.id);
-          await replaceLocalDraft(draft.id, {
-            id: extracted.encounterId || draft.id,
+          await dispatchGeneratedJson({
+            note: extracted,
             title: extracted.title || draft.title,
-            time: extracted.timestamp || new Date().toISOString(),
+            transcript: draft.transcript!,
             status: 'local',
-            transcript: draft.transcript,
+            previousId: draft.id,
             audioPath: draft.audioPath,
             audioSha256: draft.audioSha256,
-            hasNote: true,
-            note: {
-              ...extracted,
-              audioPath: extracted.audioPath ?? draft.audioPath,
-              audioSha256: extracted.audioSha256 ?? draft.audioSha256,
-            },
           });
           sealed++;
         } catch {

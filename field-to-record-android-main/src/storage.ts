@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearLocalLedger } from './localLedger';
 import { PdfExport } from './native/PdfExport';
+import { clearServerQueue } from './serverQueue';
 import type { AsrEngineMode, AudioSourceMode, ClinicalNote, ClinicianProfile, HistoryItem } from './types';
 import { secureGetItem, secureRemoveItem, secureSetItem } from './utils/secureStorage';
 
@@ -10,6 +11,7 @@ const NOTE_PREFIX = 'note-payload-v3:';
 const PROFILE_KEY = 'clinician-profile-v1';
 const MEDASR_TERMS_KEY = 'medasr-terms-accepted-v1';
 const HISTORY_LOCK_KEY = 'history-device-lock-v1';
+const PDF_REFS_KEY = 'pdf-refs-v1';
 const CUSTOM_TERMS_KEY = 'custom-medical-terms-v1';
 const AUDIO_SOURCE_KEY = 'mic-audio-source-v1';
 const ASR_ENGINE_KEY = 'asr-engine-mode-v1';
@@ -51,11 +53,54 @@ function toIndexEntry(item: HistoryItem): HistoryItem {
   };
 }
 
+export function rootEncounterId(id: string): string {
+  const trimmed = (id || '').trim();
+  const hashIdx = trimmed.indexOf('#');
+  return hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+}
+
+function amendmentVersion(id: string): number {
+  const match = /#v(\d+)$/i.exec((id || '').trim());
+  return match ? Number(match[1]) : 0;
+}
+
+function shouldReplaceHistoryEntry(existing: HistoryItem, candidate: HistoryItem): boolean {
+  const existingVer = amendmentVersion(existing.id);
+  const candidateVer = amendmentVersion(candidate.id);
+  if (candidateVer !== existingVer) {
+    return candidateVer > existingVer;
+  }
+  const existingTime = Date.parse(existing.time) || 0;
+  const candidateTime = Date.parse(candidate.time) || 0;
+  if (candidateTime !== existingTime) {
+    return candidateTime > existingTime;
+  }
+  return Boolean(candidate.hasNote && !existing.hasNote);
+}
+
+function deduplicateHistory(items: HistoryItem[]): HistoryItem[] {
+  const byRoot = new Map<string, HistoryItem>();
+  const order: string[] = [];
+  for (const item of items) {
+    const key = rootEncounterId(item.id);
+    const existing = byRoot.get(key);
+    if (!existing) {
+      byRoot.set(key, item);
+      order.push(key);
+    } else if (shouldReplaceHistoryEntry(existing, item)) {
+      byRoot.set(key, item);
+    }
+  }
+  return order.map(k => byRoot.get(k)!);
+}
+
 async function readIndexOrMigrate(): Promise<HistoryItem[]> {
   const rawIndex = await secureGetItem(INDEX_KEY);
   if (rawIndex) {
     const parsed = JSON.parse(rawIndex) as HistoryItem[];
-    return Array.isArray(parsed) ? parsed.map(toIndexEntry) : [];
+    return Array.isArray(parsed)
+      ? deduplicateHistory(parsed.map(toIndexEntry))
+      : [];
   }
 
   const rawLegacy = await secureGetItem(LEGACY_HISTORY_KEY);
@@ -73,10 +118,11 @@ async function readIndexOrMigrate(): Promise<HistoryItem[]> {
       );
     }
   }
-  await secureSetItem(INDEX_KEY, JSON.stringify(indexEntries));
+  const deduped = deduplicateHistory(indexEntries);
+  await secureSetItem(INDEX_KEY, JSON.stringify(deduped));
   // Remove legacy duplicate PHI after successful migration.
   await secureRemoveItem(LEGACY_HISTORY_KEY);
-  return indexEntries;
+  return deduped;
 }
 
 export async function loadHistory(): Promise<HistoryItem[]> {
@@ -109,7 +155,14 @@ export async function countPendingDrafts(): Promise<number> {
 
 export async function saveHistoryItem(item: HistoryItem): Promise<void> {
   const list = await loadHistory();
-  const filtered = list.filter(existing => existing.id !== item.id);
+  const targetRoot = rootEncounterId(item.id);
+  const removed = list.filter(
+    existing =>
+      existing.id !== item.id && rootEncounterId(existing.id) === targetRoot,
+  );
+  const filtered = list.filter(
+    existing => rootEncounterId(existing.id) !== targetRoot,
+  );
   const updated = [toIndexEntry(item), ...filtered];
 
   // Never evict pending unsynced drafts; only trim oldest sealed records past soft limit.
@@ -130,6 +183,9 @@ export async function saveHistoryItem(item: HistoryItem): Promise<void> {
       JSON.stringify(compactNotePayload(item.note)),
     );
   }
+  for (const oldVersion of removed) {
+    await secureRemoveItem(`${NOTE_PREFIX}${oldVersion.id}`);
+  }
   for (const stale of dropped) {
     await secureRemoveItem(`${NOTE_PREFIX}${stale.id}`);
   }
@@ -140,11 +196,20 @@ export async function replaceLocalDraft(
   sealedItem: HistoryItem,
 ): Promise<void> {
   const list = await loadHistory();
-  const filtered = list.filter(item => item.id !== draftId && item.id !== sealedItem.id);
+  const draftRoot = rootEncounterId(draftId);
+  const sealedRoot = rootEncounterId(sealedItem.id);
+  const removed = list.filter(item => {
+    const r = rootEncounterId(item.id);
+    return item.id !== sealedItem.id && (r === draftRoot || r === sealedRoot);
+  });
+  const filtered = list.filter(item => {
+    const r = rootEncounterId(item.id);
+    return r !== draftRoot && r !== sealedRoot;
+  });
   const kept = [toIndexEntry(sealedItem), ...filtered];
   await secureSetItem(INDEX_KEY, JSON.stringify(kept));
-  if (draftId !== sealedItem.id) {
-    await secureRemoveItem(`${NOTE_PREFIX}${draftId}`);
+  for (const oldItem of removed) {
+    await secureRemoveItem(`${NOTE_PREFIX}${oldItem.id}`);
   }
   if (sealedItem.note) {
     await secureSetItem(
@@ -154,12 +219,64 @@ export async function replaceLocalDraft(
   }
 }
 
+export type SavedPdfRef = {
+  recordId: string;
+  cacheKey: string;
+  fileName: string;
+  filePath: string;
+  uri: string;
+  pageCount: number;
+  sizeBytes: number;
+  durationMs: number;
+};
+
+async function readPdfRefs(): Promise<Record<string, SavedPdfRef>> {
+  try {
+    const raw = await secureGetItem(PDF_REFS_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, SavedPdfRef>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function loadSavedPdfRef(recordId: string): Promise<SavedPdfRef | null> {
+  if (!recordId.trim()) {
+    return null;
+  }
+  const refs = await readPdfRefs();
+  return refs[recordId] ?? null;
+}
+
+export async function savePdfRef(ref: SavedPdfRef): Promise<void> {
+  if (!ref.recordId.trim()) {
+    return;
+  }
+  const refs = await readPdfRefs();
+  refs[ref.recordId] = ref;
+  await secureSetItem(PDF_REFS_KEY, JSON.stringify(refs));
+}
+
 export async function deleteHistoryItem(id: string): Promise<void> {
   const list = await loadHistory();
   const target = list.find(item => item.id === id);
   const next = list.filter(item => item.id !== id);
   await secureSetItem(INDEX_KEY, JSON.stringify(next));
   await secureRemoveItem(`${NOTE_PREFIX}${id}`);
+  const refs = await readPdfRefs();
+  if (refs[id]) {
+    const pdfPath = refs[id].filePath;
+    delete refs[id];
+    await secureSetItem(PDF_REFS_KEY, JSON.stringify(refs));
+    if (pdfPath) {
+      await PdfExport.deleteLocalFile(pdfPath).catch(() => {});
+    }
+  }
   if (target?.audioPath) {
     await PdfExport.deleteLocalFile(target.audioPath).catch(() => {});
   }
@@ -175,7 +292,9 @@ export async function clearAllLocalRecords(): Promise<void> {
   }
   await secureRemoveItem(INDEX_KEY);
   await secureRemoveItem(LEGACY_HISTORY_KEY);
+  await secureRemoveItem(PDF_REFS_KEY);
   await clearLocalLedger();
+  await clearServerQueue();
 }
 
 export async function exportLocalBackupJson(): Promise<string> {

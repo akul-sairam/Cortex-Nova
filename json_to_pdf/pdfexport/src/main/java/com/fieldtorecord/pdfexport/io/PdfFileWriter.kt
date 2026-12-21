@@ -55,13 +55,38 @@ object PdfFileWriter {
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            val existingUri = runCatching {
+                resolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Downloads._ID),
+                    "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?",
+                    arrayOf(safeName, "${Environment.DIRECTORY_DOWNLOADS}/"),
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val id = cursor.getLong(0)
+                        Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id.toString())
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+            val isExisting = existingUri != null
+            val uri = existingUri ?: resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Could not create MediaStore download")
             val stream = try {
-                resolver.openOutputStream(uri)
-                    ?: throw IllegalStateException("Could not open MediaStore output stream")
+                if (isExisting) {
+                    runCatching {
+                        resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 1) }, null, null)
+                    }
+                    resolver.openOutputStream(uri, "wt")
+                } else {
+                    resolver.openOutputStream(uri)
+                } ?: throw IllegalStateException("Could not open MediaStore output stream")
             } catch (t: Throwable) {
-                runCatching { resolver.delete(uri, null, null) }
+                if (!isExisting) {
+                    runCatching { resolver.delete(uri, null, null) }
+                }
                 throw t
             }
             return DownloadDestination(
@@ -79,7 +104,9 @@ object PdfFileWriter {
                         }
                 },
                 onAbort = {
-                    runCatching { resolver.delete(uri, null, null) }
+                    if (!isExisting) {
+                        runCatching { resolver.delete(uri, null, null) }
+                    }
                 },
             )
         }
