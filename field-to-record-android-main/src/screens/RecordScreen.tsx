@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -9,7 +9,7 @@ import {
   Alert,
   TextInput,
   ScrollView,
-  KeyboardAvoidingView,
+  Keyboard,
   Linking,
   BackHandler,
 } from 'react-native';
@@ -82,6 +82,37 @@ export default function RecordScreen({
   const recordingRef = useRef(false);
   const nativeRecordingRef = useRef(false);
   const liveSubscriptionRef = useRef<{ remove: () => void } | null>(null);
+  const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const notesCardYRef = useRef(0);
+  const isNotesFocusedRef = useRef(false);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scrollToTypedNotes = useCallback((delayMs = 80) => {
+    if (scrollTimerRef.current) {
+      clearTimeout(scrollTimerRef.current);
+    }
+    scrollTimerRef.current = setTimeout(() => {
+      scrollViewRef.current?.scrollTo({
+        y: Math.max(0, notesCardYRef.current - spacing.xs),
+        animated: true,
+      });
+    }, delayMs);
+  }, []);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const sub = Keyboard.addListener(showEvent, () => {
+      if (isNotesFocusedRef.current) {
+        scrollToTypedNotes(90);
+      }
+    });
+    return () => {
+      sub.remove();
+      if (scrollTimerRef.current) {
+        clearTimeout(scrollTimerRef.current);
+      }
+    };
+  }, [scrollToTypedNotes]);
 
   useEffect(() => {
     recordingRef.current = recording;
@@ -352,6 +383,7 @@ export default function RecordScreen({
       Alert.alert('Empty text', 'Enter clinical dictation text first.');
       return;
     }
+    Keyboard.dismiss();
     onSubmitText(cleaned);
   };
 
@@ -361,6 +393,7 @@ export default function RecordScreen({
       Alert.alert('Empty text', 'Enter text before saving an offline draft.');
       return;
     }
+    Keyboard.dismiss();
     try {
       await saveHistoryItem({
         id: `DRAFT-${Date.now()}`,
@@ -378,12 +411,12 @@ export default function RecordScreen({
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <View style={styles.container}>
       <ScrollView
+        ref={scrollViewRef}
         contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled">
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled>
         <View style={styles.heading}>
           <Text style={styles.title}>FIELD DICTATION</Text>
           <Text style={styles.subtitle}>Speak naturally. Review the transcript before handover.</Text>
@@ -463,39 +496,52 @@ export default function RecordScreen({
           ) : null}
         </Card>
 
-        <Card>
-          <View style={styles.sectionHeading}>
-            <View>
-              <Text style={styles.sectionTitle}>TYPED NOTES</Text>
-              <Text style={styles.sectionHint}>For text dictation or a quick correction</Text>
+        <View
+          onLayout={e => {
+            notesCardYRef.current = e.nativeEvent.layout.y;
+          }}>
+          <Card>
+            <View style={styles.sectionHeading}>
+              <View>
+                <Text style={styles.sectionTitle}>TYPED NOTES</Text>
+                <Text style={styles.sectionHint}>For text dictation or a quick correction</Text>
+              </View>
             </View>
-          </View>
-          <TextInput
-            style={styles.input}
-            multiline
-            value={typedText}
-            onChangeText={setTypedText}
-            placeholder="Type or paste medication, dose, route, time, procedures, or observations..."
-            placeholderTextColor={colors.textMuted}
-            textAlignVertical="top"
-            accessibilityLabel="Typed clinical notes"
-          />
-          <View style={styles.textButtons}>
-            <Button
-              title="SAVE DRAFT"
-              variant="secondary"
-              onPress={handleSaveDraft}
-              disabled={!typedText.trim()}
+            <TextInput
+              style={styles.input}
+              multiline
+              scrollEnabled
+              value={typedText}
+              onChangeText={setTypedText}
+              onFocus={() => {
+                isNotesFocusedRef.current = true;
+                scrollToTypedNotes(120);
+              }}
+              onBlur={() => {
+                isNotesFocusedRef.current = false;
+              }}
+              placeholder="Type or paste medication, dose, route, time, procedures, or observations..."
+              placeholderTextColor={colors.textMuted}
+              textAlignVertical="top"
+              accessibilityLabel="Typed clinical notes"
             />
-            <Button
-              title="EXTRACT JSON"
-              onPress={handleExtractText}
-              disabled={!typedText.trim()}
-            />
-          </View>
-        </Card>
+            <View style={styles.textButtons}>
+              <Button
+                title="SAVE DRAFT"
+                variant="secondary"
+                onPress={handleSaveDraft}
+                disabled={!typedText.trim()}
+              />
+              <Button
+                title="EXTRACT JSON"
+                onPress={handleExtractText}
+                disabled={!typedText.trim()}
+              />
+            </View>
+          </Card>
+        </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -549,7 +595,7 @@ const styles = StyleSheet.create({
   sectionTitle: { color: colors.text, fontSize: font.title, fontWeight: '900' },
   sectionHint: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.xs },
   input: {
-    minHeight: 132,
+    height: 160,
     borderWidth: 1.5,
     borderColor: colors.border,
     borderRadius: radius.sm,
