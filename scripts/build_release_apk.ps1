@@ -17,7 +17,6 @@ if (-not $env:JAVA_HOME) {
 $GradleArgs = @(
     ":pdfexport:testDebugUnitTest",
     ":app:assembleRelease",
-    "--offline",
     "-PenableAbiSplits",
     "-PreactNativeArchitectures=$Arch"
 )

@@ -1,5 +1,11 @@
 Offline speech recognition uses:
 
+Whisper small.en Q5_1 GGML model
+OpenAI Whisper model weights, converted and quantized to GGML format by whisper.cpp.
+The model is distributed under the MIT License. See WHISPER-MIT.txt.
+Model asset: ../whisper/ggml-small.en-q5_1.bin
+Source: https://huggingface.co/characteragent/whisper-small-ggml/tree/dd0dd0a8da1de989590da570482eb37a61c66106
+
 MedASR int8 ONNX model
 Quantized derivative of google/medasr by Mohammed K. A. Abed.
 The bundled model file is modified by INT8 dynamic quantization.

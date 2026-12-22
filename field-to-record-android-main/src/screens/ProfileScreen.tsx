@@ -56,9 +56,6 @@ export default function ProfileScreen({
   const [audioSourceMode, setAudioSourceMode] = useState<AudioSourceMode>('VOICE_RECOGNITION');
   const [asrEngineMode, setAsrEngineMode] = useState<AsrEngineMode>('AUTO');
   const [asrStatus, setAsrStatus] = useState<AsrEngineStatus | null>(null);
-  const [importingWhisper, setImportingWhisper] = useState(false);
-  const [importProgress, setImportProgress] = useState(0);
-  const [removingWhisper, setRemovingWhisper] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [sealingDrafts, setSealingDrafts] = useState(false);
   const [localLedgerCheck, setLocalLedgerCheck] = useState<LedgerVerifyResult | null>(null);
@@ -91,74 +88,6 @@ export default function ProfileScreen({
     setAsrEngineMode(savedEngine);
     setAsrStatus(engineStatus);
   }, []);
-
-  const handleImportWhisper = async () => {
-    if (importingWhisper) {
-      return;
-    }
-    setImportingWhisper(true);
-    setImportProgress(0);
-    const sub = PdfExport.addWhisperImportProgressListener(evt => {
-      setImportProgress(Math.max(0, Math.min(1, evt.fraction)));
-    });
-    try {
-      const result = await PdfExport.importWhisperModel();
-      if (!result) {
-        return; // User cancelled picker
-      }
-      const nextStatus = await PdfExport.getAsrEngineStatus().catch(() => null);
-      setAsrStatus(nextStatus);
-      setAsrEngineMode('AUTO');
-      await saveAsrEngineMode('AUTO');
-      Alert.alert(
-        'Whisper small.en Ready',
-        `Imported ${result.modelName} (${(result.modelBytes / 1048576).toFixed(1)} MB)\nSHA-256 verified:\n${result.sha256.slice(0, 16)}…`,
-      );
-    } catch (e: unknown) {
-      Alert.alert(
-        'Whisper import failed',
-        e instanceof Error ? e.message : String(e),
-      );
-    } finally {
-      sub?.remove();
-      setImportingWhisper(false);
-      setImportProgress(0);
-    }
-  };
-
-  const handleRemoveWhisper = () => {
-    Alert.alert(
-      'Remove Whisper model?',
-      'This deletes ggml-small.en-q5_1.bin (~181 MB) from this phone. Cortex Nova will immediately fall back to built-in MedASR INT8.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            setRemovingWhisper(true);
-            try {
-              const res = await PdfExport.removeWhisperModel();
-              const nextStatus = await PdfExport.getAsrEngineStatus().catch(() => null);
-              setAsrStatus(nextStatus);
-              if (asrEngineMode === 'WHISPER') {
-                setAsrEngineMode('AUTO');
-                await saveAsrEngineMode('AUTO');
-              }
-              Alert.alert(
-                'Model removed',
-                `Freed ${(res.freedBytes / 1048576).toFixed(1)} MB. Active ASR is now MedASR INT8 (Built-in).`,
-              );
-            } catch (e: unknown) {
-              Alert.alert('Remove failed', e instanceof Error ? e.message : String(e));
-            } finally {
-              setRemovingWhisper(false);
-            }
-          },
-        },
-      ],
-    );
-  };
 
   const handleSaveVoiceSettings = async () => {
     try {
@@ -403,49 +332,10 @@ export default function ProfileScreen({
               </Text>
             ) : (
               <Text style={styles.bodyText}>
-                Built-in MedASR INT8 works 100% offline right away. Import ggml-small.en-q5_1.bin (181.3 MB) from Downloads for stronger noisy & Indian-accent recognition.
+                {asrStatus?.whisperModelError ||
+                  'Whisper small.en is bundled with this APK. On first use, the verified model is copied to private app storage (~181 MB); no separate download or import is needed.'}
               </Text>
             )}
-            {importingWhisper ? (
-              <View style={styles.importProgressWrap}>
-                <View style={styles.importProgressTrack}>
-                  <View
-                    style={[
-                      styles.importProgressFill,
-                      { width: `${Math.max(4, Math.min(100, importProgress * 100))}%` },
-                    ]}
-                  />
-                </View>
-                <Text style={styles.bodyText}>
-                  Copying & verifying SHA-256… {Math.round(importProgress * 100)}%
-                </Text>
-              </View>
-            ) : null}
-            <View style={styles.gap} />
-            <Button
-              title={
-                importingWhisper
-                  ? `IMPORTING… ${Math.round(importProgress * 100)}%`
-                  : asrStatus?.whisperModelPresent
-                  ? 'RE-IMPORT WHISPER MODEL (.bin)'
-                  : 'IMPORT WHISPER MODEL (.bin)'
-              }
-              variant={asrStatus?.whisperModelPresent ? 'secondary' : 'primary'}
-              loading={importingWhisper}
-              disabled={importingWhisper || removingWhisper}
-              onPress={handleImportWhisper}
-            />
-            {asrStatus?.whisperModelPresent ? (
-              <View style={styles.syncButton}>
-                <Button
-                  title={removingWhisper ? 'REMOVING…' : 'REMOVE WHISPER MODEL (FREE 181 MB)'}
-                  variant="outline"
-                  loading={removingWhisper}
-                  disabled={importingWhisper || removingWhisper}
-                  onPress={handleRemoveWhisper}
-                />
-              </View>
-            ) : null}
           </View>
           <Text style={styles.fieldLabel}>ON-DEVICE SPEECH ENGINE</Text>
           <View style={styles.sourceRow}>
@@ -472,7 +362,8 @@ export default function ProfileScreen({
           </View>
           {asrEngineMode === 'WHISPER' && !asrStatus?.whisperModelPresent ? (
             <Text style={styles.bodyText}>
-              Whisper .bin is not imported yet — recordings will safely fall back to built-in MedASR INT8 until you import it.
+              {asrStatus?.whisperModelError ||
+                'Whisper is bundled with this APK but is not available in app storage yet. Check that the device has at least 213 MB of free space.'}
             </Text>
           ) : null}
           <Text style={styles.fieldLabel}>CUSTOM MEDICAL TERMS (COMMA OR NEWLINE SEPARATED)</Text>
@@ -686,9 +577,6 @@ const styles = StyleSheet.create({
   sourceChipText: { color: colors.textMuted, fontSize: font.small, fontWeight: '800' },
   sourceChipTextActive: { color: '#FFFFFF' },
   asrStatusBox: { marginTop: spacing.sm, padding: spacing.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
-  importProgressWrap: { marginTop: spacing.sm, gap: 4 },
-  importProgressTrack: { height: 8, backgroundColor: colors.background, borderRadius: radius.round, overflow: 'hidden' },
-  importProgressFill: { height: '100%', backgroundColor: colors.primary },
   syncButton: { marginTop: spacing.sm },
   modalContainer: { flex: 1, backgroundColor: colors.background, padding: spacing.md, gap: spacing.sm },
   licenseTabs: { flexGrow: 0, maxHeight: 44 },

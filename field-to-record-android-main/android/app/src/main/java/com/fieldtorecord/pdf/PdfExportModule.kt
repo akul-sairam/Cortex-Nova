@@ -71,6 +71,7 @@ class PdfExportModule(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val liveCaptureLock = Any()
     private val medAsrSessionLock = Any()
+    private val bundledWhisperModelLock = Any()
     private val networkLock = Any()
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var connectivityManager: ConnectivityManager? = null
@@ -80,6 +81,7 @@ class PdfExportModule(
     @Volatile private var pendingWhisperImportPromise: Promise? = null
     @Volatile private var verifiedWhisperPath: String? = null
     @Volatile private var verifiedWhisperSha256: String? = null
+    @Volatile private var whisperModelProvisioningError: String? = null
     @Volatile private var liveCapture: LiveAudioCapture? = null
     @Volatile private var melFilters: Array<SparseMelFilter>? = null
     @Volatile private var medAsrVocabulary: List<String>? = null
@@ -100,6 +102,8 @@ class PdfExportModule(
     }
 
     private data class SparseMelFilter(val indices: IntArray, val weights: DoubleArray)
+
+    private class WhisperModelStorageException(message: String) : Exception(message)
 
     private class FftTables(
         val hann: DoubleArray,
@@ -410,6 +414,7 @@ class PdfExportModule(
                         putString("whisperSha256", whisperSha)
                         putBoolean("whisperSha256Verified", shaVerified)
                         putString("whisperLocation", location)
+                        putString("whisperModelError", whisperModelProvisioningError ?: "")
                         putBoolean("medAsrReady", medAsrPresent)
                         putString("activeDefaultEngine", if (whisperReady) "WHISPER" else "MEDASR")
                     })
@@ -860,6 +865,12 @@ class PdfExportModule(
     }
 
     private fun findWhisperModelFile(): File? {
+        val bundledModel = try {
+            ensureBundledWhisperModel()
+        } catch (e: WhisperModelStorageException) {
+            whisperModelProvisioningError = e.message
+            return null
+        }
         val candidateDirs = listOfNotNull(
             File(reactContext.filesDir, "whisper"),
             reactContext.getExternalFilesDir("whisper"),
@@ -873,7 +884,85 @@ class PdfExportModule(
                 }
             }
         }
-        return null
+        return bundledModel
+    }
+
+    private fun ensureBundledWhisperModel(): File {
+        val modelDir = File(reactContext.filesDir, "whisper")
+        val targetFile = File(modelDir, WhisperEngine.DEFAULT_MODEL_FILENAME)
+        synchronized(bundledWhisperModelLock) {
+            if (targetFile.isFile && targetFile.length() == WHISPER_SMALL_MODEL_BYTES) {
+                val sha256 = if (
+                    verifiedWhisperPath == targetFile.absolutePath &&
+                    verifiedWhisperSha256 != null
+                ) {
+                    verifiedWhisperSha256!!
+                } else {
+                    computeFileSha256(targetFile).also {
+                        verifiedWhisperPath = targetFile.absolutePath
+                        verifiedWhisperSha256 = it
+                    }
+                }
+                if (sha256.equals(WHISPER_SMALL_MODEL_SHA256, ignoreCase = true)) {
+                    whisperModelProvisioningError = null
+                    return targetFile
+                }
+            }
+
+            check(modelDir.isDirectory || modelDir.mkdirs()) {
+                "Could not create private Whisper model directory."
+            }
+            val tmpFile = File(modelDir, "${WhisperEngine.DEFAULT_MODEL_FILENAME}.tmp")
+            try {
+                check(!tmpFile.exists() || tmpFile.delete()) {
+                    "Could not remove an incomplete Whisper model copy."
+                }
+                if (targetFile.exists()) {
+                    check(targetFile.delete()) { "Could not replace the invalid Whisper model copy." }
+                }
+                if (
+                    modelDir.usableSpace <
+                    WHISPER_SMALL_MODEL_BYTES + WHISPER_FREE_SPACE_MARGIN_BYTES
+                ) {
+                    throw WhisperModelStorageException(
+                        "Insufficient storage space to prepare the bundled Whisper model (~213 MB required).",
+                    )
+                }
+                val digest = MessageDigest.getInstance("SHA-256")
+                var totalCopied = 0L
+                reactContext.assets.open(WHISPER_MODEL_ASSET_PATH).use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            totalCopied += read
+                            check(totalCopied <= WHISPER_SMALL_MODEL_BYTES) {
+                                "Bundled Whisper model is larger than expected."
+                            }
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
+                        }
+                        output.fd.sync()
+                    }
+                }
+                check(totalCopied == WHISPER_SMALL_MODEL_BYTES) {
+                    "Bundled Whisper model size mismatch: expected $WHISPER_SMALL_MODEL_BYTES bytes, got $totalCopied."
+                }
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                check(actualSha.equals(WHISPER_SMALL_MODEL_SHA256, ignoreCase = true)) {
+                    "Bundled Whisper model failed SHA-256 verification."
+                }
+
+                check(tmpFile.renameTo(targetFile)) { "Could not finalize the bundled Whisper model copy." }
+                verifiedWhisperPath = targetFile.absolutePath
+                verifiedWhisperSha256 = actualSha
+                whisperModelProvisioningError = null
+                return targetFile
+            } finally {
+                tmpFile.delete()
+            }
+        }
     }
 
     private fun transcribeMedicalAudioFileDetailed(
@@ -2237,6 +2326,7 @@ class PdfExportModule(
         const val DEVICE_CREDENTIAL_REQUEST_CODE = 4208
         const val WHISPER_IMPORT_REQUEST_CODE = 4209
         const val STALE_RECORDING_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+        const val WHISPER_MODEL_ASSET_PATH = "whisper/ggml-small.en-q5_1.bin"
         const val WHISPER_SMALL_MODEL_BYTES = 190098681L
         const val WHISPER_SMALL_MODEL_SHA256 = "BFDFF4894DCB76BBF647D56263EA2A96645423F1669176F4844A1BF8E478AD30"
         const val WHISPER_FREE_SPACE_MARGIN_BYTES = 32L * 1024L * 1024L

@@ -82,6 +82,7 @@ export type AsrEngineStatus = {
   whisperSha256?: string;
   whisperSha256Verified?: boolean;
   whisperLocation?: 'internal' | 'external' | '';
+  whisperModelError?: string;
   medAsrReady: boolean;
   activeDefaultEngine: 'WHISPER' | 'MEDASR';
 };

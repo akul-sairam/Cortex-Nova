@@ -14,18 +14,23 @@ document without a laptop or network.
 | Playback of the recording | Done |
 | History saved on the phone | Done |
 | Error and "try again" screens | Done |
-| Live preview, MedASR final transcription, audio playback, PDF export | Available offline |
+| Live preview, Whisper/MedASR final transcription, audio playback, PDF export | Available offline |
 | Basic offline event extraction | Common medication events and oxygen therapy/flow rate; unsealed and requires review |
 | Full structured clinical extraction and audit ledger | Optional edge backend |
 
 Vosk provides a quick, general-English live preview. After recording, the app
-uses the bundled INT8 MedASR model for a medical-domain final pass; both run
-locally and do not require an account, laptop, internet connection, or speech
-server. MedASR's first transcription copies its approximately 107 MB model to
-private app storage. The app asks the user to accept the included model terms
-before each MedASR run. The live preview may differ from the final transcript.
-Long recordings are inferred in 30-second windows with 2-second overlap to
-limit memory use.
+uses the bundled Whisper small.en Q5_1 model or bundled INT8 MedASR model for a
+medical-domain final pass; both run locally and do not require an account,
+laptop, internet connection, or speech server. Whisper's first use copies its
+approximately 181 MB model from the APK to private app storage and verifies its
+SHA-256; no separate model import is needed. The model is downloaded and
+verified during the APK build, so the build machine needs internet access the
+first time. The installed app does not download the model. MedASR's first
+transcription copies its approximately 107 MB model to private app storage.
+The app asks the user to accept the included MedASR model terms before each
+MedASR run. The live preview may differ from the final transcript. Long
+recordings are inferred in 30-second windows with 2-second overlap to limit
+memory use.
 
 This is an educational/demo project, not a medical device or clinical
 decision-support system. Do not use it for diagnosis, treatment, or patient
@@ -33,15 +38,17 @@ care. Verify medication names, doses, routes, and times manually. MedASR's
 model card reports 30-second transcription in under 10 seconds and roughly
 300 MB peak memory on one mid-range phone; these figures have not been
 independently verified and performance on other devices is unknown. The APK
-is larger because it bundles both offline models.
+is larger because it bundles all offline speech models.
 
-The MedASR weights and quantized derivative are subject to Google's HAI-DEF
-Terms of Use and Prohibited Use Policy. Copies are included in
-`android/app/src/main/assets/licenses/`. Read `NOTICE.txt` before distributing
-the APK. Offline notes use limited local rules to recognize supported
-medications and oxygen therapy/flow rate; they remain unsealed and may omit
-other event types or details. The optional edge backend provides the fuller
-clinical extraction pipeline and audit ledger.
+The Whisper small.en weights and quantized derivative are distributed under
+the MIT License; attribution and the license are included in
+`android/app/src/main/assets/licenses/`. The MedASR weights and quantized
+derivative are subject to Google's HAI-DEF Terms of Use and Prohibited Use
+Policy. Copies are included in `android/app/src/main/assets/licenses/`. Read
+`NOTICE.txt` before distributing the APK. Offline notes use limited local
+rules to recognize supported medications and oxygen therapy/flow rate; they
+remain unsealed and may omit other event types or details. The optional edge
+backend provides the fuller clinical extraction pipeline and audit ledger.
 
 The bundled ONNX graph was inspected directly: it expects `input_features`
 with shape `[1, time_steps, 128]` plus a Boolean `attention_mask`, and returns
@@ -132,6 +139,7 @@ App.tsx                     Navigation (screens and header)
 android/app/src/main/
   assets/
     medasr/                 INT8 ONNX model, 512-token vocabulary, mel filters
+    whisper/                Whisper small.en Q5_1 model (downloaded at build time)
     licenses/               HAI-DEF terms/policy, required NOTICE, third-party licenses
     vosk-model-small-en-us-0.15.zip
   java/com/fieldtorecord/pdf/

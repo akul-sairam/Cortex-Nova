@@ -84,7 +84,12 @@ android {
 
     namespace "com.fieldtorecord"
     androidResources {
-        noCompress += ["onnx"]
+        noCompress += ["onnx", "bin"]
+    }
+    sourceSets {
+        main {
+            assets.srcDir(layout.buildDirectory.dir("generated/whisperAssets"))
+        }
     }
     testOptions {
         unitTests.returnDefaultValues = true
@@ -177,6 +182,70 @@ tasks.register("syncMedLexiconAsset", Copy) {
     from("${project.projectDir}/../../src/data/med_lexicon.json")
     into("${project.projectDir}/src/main/assets/medasr")
 }
+
+def whisperModelAssetPath = "whisper/ggml-small.en-q5_1.bin"
+def whisperModelBytes = 190098681L
+def whisperModelSha256 = "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"
+def whisperModelUrl = "https://huggingface.co/characteragent/whisper-small-ggml/resolve/dd0dd0a8da1de989590da570482eb37a61c66106/ggml-small.en-q5_1.bin"
+def whisperAssetsDirectory = layout.buildDirectory.dir("generated/whisperAssets")
+
+tasks.register("downloadWhisperModel") {
+    outputs.dir(whisperAssetsDirectory)
+    outputs.upToDateWhen { false }
+    doLast {
+        def assetDirectory = whisperAssetsDirectory.get().asFile
+        def modelFile = new File(assetDirectory, whisperModelAssetPath)
+        def modelDirectory = modelFile.parentFile
+        if (!modelDirectory.isDirectory() && !modelDirectory.mkdirs()) {
+            throw new GradleException("Could not create generated Whisper assets directory: ${modelDirectory}")
+        }
+
+        def sha256 = { File file ->
+            def digest = java.security.MessageDigest.getInstance("SHA-256")
+            file.withInputStream { input ->
+                byte[] buffer = new byte[65536]
+                int read
+                while ((read = input.read(buffer)) != -1) {
+                    digest.update(buffer, 0, read)
+                }
+            }
+            digest.digest().collect { String.format("%02x", it) }.join()
+        }
+
+        if (!modelFile.isFile() || modelFile.length() != whisperModelBytes ||
+            !sha256(modelFile).equalsIgnoreCase(whisperModelSha256)) {
+            def tempFile = new File(modelDirectory, "${modelFile.name}.tmp")
+            tempFile.delete()
+            try {
+                def connection = new URL(whisperModelUrl).openConnection()
+                connection.connectTimeout = 30000
+                connection.readTimeout = 120000
+                connection.getInputStream().withCloseable { input ->
+                    tempFile.withOutputStream { output ->
+                        byte[] buffer = new byte[65536]
+                        int read
+                        while ((read = input.read(buffer)) != -1) {
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                if (tempFile.length() != whisperModelBytes ||
+                    !sha256(tempFile).equalsIgnoreCase(whisperModelSha256)) {
+                    throw new GradleException("Downloaded Whisper model failed size or SHA-256 verification.")
+                }
+                if (modelFile.exists() && !modelFile.delete()) {
+                    throw new GradleException("Could not replace the existing Whisper model asset.")
+                }
+                if (!tempFile.renameTo(modelFile)) {
+                    throw new GradleException("Could not finalize the downloaded Whisper model asset.")
+                }
+            } finally {
+                tempFile.delete()
+            }
+        }
+    }
+}
+
 tasks.named("preBuild") {
-    dependsOn("syncMedLexiconAsset")
+    dependsOn("syncMedLexiconAsset", "downloadWhisperModel")
 }

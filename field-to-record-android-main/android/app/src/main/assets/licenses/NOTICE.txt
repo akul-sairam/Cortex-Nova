@@ -4,6 +4,10 @@ MedASR is a quantized derivative of Google's MedASR model. The model weights
 and derivatives are subject to the Health AI Developer Foundations Terms of
 Use and Prohibited Use Policy included with this app.
 
+Whisper small.en model weights are distributed under the MIT License.
+The GGML conversion and Q5_1 quantization are from whisper.cpp.
+See WHISPER-MIT.txt.
+
 This app is not a medical device or clinical
 decision-support system. Do not use its output for diagnosis, treatment, or
 patient care. Speech recognition can mishear medication names, doses, routes,
