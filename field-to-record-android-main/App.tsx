@@ -202,11 +202,17 @@ function MainTabsScreen({
       // Never block instant emergency access to Record.
       if (tab === 'Record' || historyUnlocked) {
         setActiveTab(tab);
+        if (tab === 'Profile' && isOnline === true && accessState.status === 'APPROVED') {
+          verifyAccessWhenOnline().catch(() => {});
+        }
         return;
       }
       const lockOn = await loadHistoryLockEnabled();
       if (!lockOn) {
         setActiveTab(tab);
+        if (tab === 'Profile' && isOnline === true && accessState.status === 'APPROVED') {
+          verifyAccessWhenOnline().catch(() => {});
+        }
         return;
       }
       const ok = await PdfExport.confirmDeviceCredential(
@@ -216,9 +222,12 @@ function MainTabsScreen({
       if (ok) {
         setHistoryUnlocked(true);
         setActiveTab(tab);
+        if (tab === 'Profile' && isOnline === true && accessState.status === 'APPROVED') {
+          verifyAccessWhenOnline().catch(() => {});
+        }
       }
     },
-    [historyUnlocked],
+    [accessState.status, historyUnlocked, isOnline],
   );
 
   const refreshStatus = useCallback(async () => {
@@ -280,6 +289,10 @@ function MainTabsScreen({
           .then(status => {
             if (active && status) {
               setIsOnline(status.connected);
+              if (status.connected && accessState.status === 'APPROVED') {
+                verifyAccessWhenOnline().catch(() => {});
+                triggerQueueSync(false).catch(() => {});
+              }
             }
           })
           .catch(() => {});
@@ -291,7 +304,7 @@ function MainTabsScreen({
       netSub?.remove();
       appSub.remove();
     };
-  }, []);
+  }, [accessState.status, triggerQueueSync]);
 
   useEffect(() => {
     pendingQueueCountRef.current =
@@ -451,6 +464,36 @@ function MainTabsScreen({
     triggerQueueSync,
   ]);
 
+  // Schedule a single wake-up timer for the earliest exponential backoff retry timestamp.
+  useEffect(() => {
+    if (isOnline !== true || accessState.status !== 'APPROVED') {
+      return;
+    }
+    const nowMs = Date.now();
+    let earliestFutureMs: number | null = null;
+    for (const entry of outboxSnapshot.entries) {
+      if (entry.supersededByQueueId || entry.status !== 'PENDING') {
+        continue;
+      }
+      const dueMs = Date.parse(entry.nextRetryAt);
+      if (Number.isFinite(dueMs) && dueMs > nowMs) {
+        if (earliestFutureMs === null || dueMs < earliestFutureMs) {
+          earliestFutureMs = dueMs;
+        }
+      }
+    }
+    if (earliestFutureMs === null) {
+      return;
+    }
+    const delayMs = Math.max(1_000, earliestFutureMs - nowMs);
+    const timer = setTimeout(() => {
+      if (AppState.currentState === 'active') {
+        triggerQueueSync(false).catch(() => {});
+      }
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [accessState.status, isOnline, outboxSnapshot.entries, triggerQueueSync]);
+
   const appStateRef = useRef(AppState.currentState);
 
   useEffect(() => {
@@ -486,10 +529,10 @@ function MainTabsScreen({
         recordingSeconds={recordingSeconds}
       />
 
-      {accessState.status === 'REVOKED' ? (
+      {accessState.status === 'REVOKED' || outboxSnapshot.pausedAuthCount > 0 ? (
         <View style={styles.authBanner} accessibilityRole="alert" testID="access-revoked-banner">
           <Text style={styles.authBannerText}>
-            Hospital access revoked — your saved records are safe on this phone.
+            Access required — contact hospital admin. Your saved records are safe on this phone.
           </Text>
           <TouchableOpacity
             style={styles.authBannerButton}

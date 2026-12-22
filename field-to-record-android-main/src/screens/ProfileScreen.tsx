@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import {
+  DEFAULT_SERVER_API_BASE_URL,
   EMULATOR_API_BASE_URL,
   USB_API_BASE_URL,
   isValidApiBaseUrl,
@@ -394,6 +395,19 @@ export default function ProfileScreen({
                     compact
                     disabled={normalizeApiBaseUrl(serverDraft) === normalizeApiBaseUrl(serverBaseUrl)}
                     onPress={handleSaveServerUrl}
+                  />
+                </View>
+                <View style={styles.halfBtn}>
+                  <Button
+                    title="Reset to Default"
+                    variant="outline"
+                    compact
+                    onPress={() => {
+                      setServerDraft(DEFAULT_SERVER_API_BASE_URL);
+                      onSaveServerBaseUrl(DEFAULT_SERVER_API_BASE_URL);
+                      Alert.alert('Reset', `Server URL reset to ${DEFAULT_SERVER_API_BASE_URL}`);
+                    }}
+                    testID="profile-reset-server-button"
                   />
                 </View>
               </View>

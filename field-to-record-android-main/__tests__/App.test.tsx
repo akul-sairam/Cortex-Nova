@@ -131,7 +131,7 @@ test('renders passwordless access screen when unapproved and simplified layout w
   expect(accessSerialized).toContain('Email');
   expect(accessSerialized).toContain('Hospital');
   expect(accessSerialized).toContain('Submit');
-  expect(accessSerialized).toContain('Server Settings');
+  expect(accessSerialized).toContain('Advanced');
   expect(accessSerialized).not.toContain('Password');
   expect(accessSerialized).not.toContain('Sign In');
   expect(accessSerialized).not.toContain('SHA-256');

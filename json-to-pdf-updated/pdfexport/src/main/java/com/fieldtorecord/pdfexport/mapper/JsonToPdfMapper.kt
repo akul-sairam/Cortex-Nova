@@ -180,18 +180,30 @@ class JsonToPdfMapper(
                     "MedicationAdministration" -> {
                         val dosage = optJsonObject(entry, "dosage")
                         val rawDose = optNonNullValue(dosage, "value")
-                        val doseNum = if (rawDose != null) formatJsonValue(rawDose) else "N/A"
-                        val doseUnit = firstNonBlank(dosage, "unit") ?: ""
-                        val doseStr = "$doseNum $doseUnit".trim()
-                        val routeStr = firstNonBlank(dosage, "route") ?: "UNSPECIFIED"
-                        medications.add(
-                            listOf(
-                                firstNonBlank(entry, "drug") ?: "",
-                                "$doseStr / $routeStr",
-                                firstNonBlank(entry, "status") ?: EM_DASH,
-                                firstNonBlank(entry, "effectiveTime") ?: EM_DASH,
-                            ),
-                        )
+                        val doseUnit = firstNonBlank(dosage, "unit")
+                            ?: firstNonBlank(entry, "unit")
+                            ?: ""
+                        val topDose = firstNonBlank(entry, "dose")
+                        val doseStr = when {
+                            rawDose != null -> "${formatJsonValue(rawDose)} $doseUnit".trim()
+                            topDose != null -> topDose
+                            else -> EM_DASH
+                        }
+                        val rawRoute = firstNonBlank(dosage, "route")
+                            ?: firstNonBlank(entry, "route")
+                        val routeStr = rawRoute
+                            ?.takeIf { !it.equals("UNSPECIFIED", ignoreCase = true) }
+                            ?: EM_DASH
+                        val drugName = firstNonBlank(entry, "drug") ?: ""
+                        val spoken = firstNonBlank(entry, "spokenPhrase", "spoken_phrase", "brandName", "brand_name")
+                        val medLabel = if (spoken != null && !spoken.equals(drugName, ignoreCase = true)) {
+                            "$drugName ($spoken)"
+                        } else {
+                            drugName
+                        }
+                        val timeStr = firstNonBlank(entry, "effectiveTime", "effective_time", "timing", "frequency")
+                            ?: EM_DASH
+                        medications.add(listOf(medLabel, doseStr, routeStr, timeStr))
                     }
                     "Procedure" -> {
                         procedures.add(
@@ -368,7 +380,7 @@ class JsonToPdfMapper(
             add(SectionHeadingBlock("Medications Administered"))
             add(
                 StyledTableBlock(
-                    headers = listOf("Medication", "Dose / Route", "Status", "Effective Time"),
+                    headers = listOf("Medicine", "Dosage", "Route", "Time"),
                     rows = input.medications,
                     colWidthInches = MEDS_COL_WIDTHS_IN,
                 ),
@@ -581,7 +593,7 @@ class JsonToPdfMapper(
         val TWO_COL_WIDTHS_IN = listOf(2.0f, 5.3f)
         val VITALS_COL_WIDTHS_IN = listOf(1.8f, 1.3f, 1.1f, 1.3f, 1.8f)
         val ALLERGIES_COL_WIDTHS_IN = listOf(2.4f, 3.3f, 1.6f)
-        val MEDS_COL_WIDTHS_IN = listOf(2.3f, 2.0f, 1.4f, 1.6f)
+        val MEDS_COL_WIDTHS_IN = listOf(2.4f, 1.5f, 1.4f, 2.0f)
         val PROCS_COL_WIDTHS_IN = listOf(2.2f, 1.2f, 2.3f, 1.6f)
         val OBS_COL_WIDTHS_IN = listOf(2.2f, 1.2f, 1.3f, 2.6f)
 

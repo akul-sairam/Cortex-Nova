@@ -73,9 +73,10 @@ class JsonToPdfMapperTest {
         assertEquals(listOf("Allergen", "Reaction", "Severity"), allergyTable.headers)
         assertEquals(0xFF7F1D1D.toInt(), allergyTable.headerBgColor)
 
-        // Medication dose formatting drops trailing .0 on integer 4.
+        // Medication table renders Medicine | Dosage | Route | Time with clean integer dose formatting.
         val medTable = tables[5]
-        assertEquals(listOf("ondansetron", "4 mg / IV", "COMPLETED", "10:14"), medTable.rows[0])
+        assertEquals(listOf("Medicine", "Dosage", "Route", "Time"), medTable.headers)
+        assertEquals(listOf("ondansetron", "4 mg", "IV", "10:14"), medTable.rows[0])
 
         // Alerts include allergy conflict line.
         val alertBullets = blocks.filterIsInstance<BulletListBlock>().first { it.isAlert }
@@ -189,7 +190,7 @@ class JsonToPdfMapperTest {
         assertTrue(input.patientRows.isEmpty())
         assertTrue(input.handoverSections.isEmpty())
         assertEquals(listOf(listOf("SpO2", "91", "%", "ABNORMAL", "\u2014")), input.vitals)
-        assertEquals(listOf(listOf("epinephrine", "0.5 mg / IM", "\u2014", "\u2014")), input.medications)
+        assertEquals(listOf(listOf("epinephrine", "0.5 mg", "IM", "\u2014")), input.medications)
     }
 
     @Test
@@ -286,7 +287,7 @@ class JsonToPdfMapperTest {
         )
         assertEquals(listOf(listOf("Chief Complaint", "Acute chest pain")), tables[2].rows)
         assertEquals(listOf(listOf("BP", "152/94", "mmHg", "HIGH", "\u2014")), tables[3].rows)
-        assertEquals(listOf(listOf("aspirin", "300 mg / PO", "COMPLETED", "18:28")), tables[4].rows)
+        assertEquals(listOf(listOf("aspirin", "300 mg", "PO", "18:28")), tables[4].rows)
 
         val transcript = blocks.filterIsInstance<ParagraphBlock>().single()
         assertEquals("62 year old male with chest pain, given 300mg aspirin orally.", transcript.text)
@@ -295,6 +296,48 @@ class JsonToPdfMapperTest {
         assertEquals("N/A", audit.payloadHash)
         assertEquals("N/A", audit.blockHash)
         assertEquals("N/A", audit.previousHash)
+    }
+
+    @Test
+    fun dosageAndRouteSurviveTopLevelFallbackAndSpokenBrandLabeling() {
+        val json = """
+            {
+              "resourceType": "Bundle",
+              "encounterId": "LOC-MED-1",
+              "auditHash": "UNSEALED-OFFLINE",
+              "entry": [
+                {
+                  "resource": "MedicationAdministration",
+                  "drug": "paracetamol",
+                  "spokenPhrase": "Dolo 650",
+                  "dosage": { "value": 650, "unit": "mg", "route": "PO" },
+                  "effectiveTime": "15 minutes ago (~02:30)"
+                },
+                {
+                  "resource": "MedicationAdministration",
+                  "drug": "salbutamol",
+                  "dose": "2.5 mg",
+                  "route": "Nebulized",
+                  "timing": "5 minutes ago (~02:40)"
+                },
+                {
+                  "resource": "MedicationAdministration",
+                  "drug": "ipratropium bromide",
+                  "brandName": "Duolin",
+                  "dosage": { "value": null, "unit": "mcg", "route": "UNSPECIFIED" }
+                }
+              ]
+            }
+        """.trimIndent()
+        val input = mapper.parse(json)
+        assertEquals(
+            listOf(
+                listOf("paracetamol (Dolo 650)", "650 mg", "PO", "15 minutes ago (~02:30)"),
+                listOf("salbutamol", "2.5 mg", "Nebulized", "5 minutes ago (~02:40)"),
+                listOf("ipratropium bromide (Duolin)", "\u2014", "\u2014", "\u2014"),
+            ),
+            input.medications,
+        )
     }
 
     @Test

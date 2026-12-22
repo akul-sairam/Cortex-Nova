@@ -55,6 +55,18 @@ export type HandoverSummary = {
 
 export type ReviewStatus = 'PENDING' | 'APPROVED' | 'EDITED' | 'REJECTED';
 
+export type HomeMedicationEntry = {
+  drug: string;
+  brandName?: string | null;
+  spokenPhrase?: string | null;
+  dosage: Dosage;
+  dose?: string | null;
+  unit?: string;
+  route: string;
+  frequency?: string | null;
+  timing?: string | null;
+};
+
 export type NoteEntry =
   | {
       resource: 'MedicationAdministration';
@@ -63,6 +75,11 @@ export type NoteEntry =
       spokenPhrase?: string | null;
       normalizationType?: 'BRAND_TO_GENERIC' | 'COMBINATION_EXPANDED' | 'EXACT_GENERIC' | null;
       dosage: Dosage;
+      dose?: string | null;
+      unit?: string;
+      route?: string;
+      frequency?: string | null;
+      timing?: string | null;
       status?: string;
       reason?: string | null;
       effectiveTime: string;
@@ -134,6 +151,7 @@ export type ClinicalNote = {
   allergiesStructured?: StructuredAllergy[];
   allergyMedicationConflicts?: AllergyConflict[];
   historicalContext?: string[];
+  homeMedications?: HomeMedicationEntry[];
   handoverSummary?: HandoverSummary | null;
   warnings?: string[];
   pdfDocument?: PdfDocumentJson;

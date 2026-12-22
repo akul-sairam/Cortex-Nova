@@ -30,6 +30,7 @@ export type ParamedicStatusRequest = {
 export type ParamedicStatusResponse = {
   status: ParamedicApprovalStatus;
   access_token?: string;
+  token_already_claimed?: boolean;
   rejection_reason?: string | null;
 };
 
@@ -59,7 +60,12 @@ export interface HospitalClient {
   ingestRecord(req: IngestRecordRequest): Promise<IngestRecordResult>;
 }
 
-const REQUEST_TIMEOUT_MS = 15_000;
+export const REQUEST_TIMEOUT_MS = 20_000;
+
+const JSON_HEADERS: Record<string, string> = {
+  'Content-Type': 'application/json',
+  Accept: 'application/json',
+};
 
 async function fetchWithTimeout(
   url: string,
@@ -87,9 +93,33 @@ async function readJsonRecord(response: Response): Promise<Record<string, unknow
   }
 }
 
+function formatValidationDetail(detail: unknown): string | null {
+  if (!Array.isArray(detail) || detail.length === 0) {
+    return null;
+  }
+  const first = detail[0];
+  if (!first || typeof first !== 'object') {
+    return null;
+  }
+  const item = first as { loc?: unknown; msg?: unknown };
+  const locParts = Array.isArray(item.loc)
+    ? item.loc.map(p => String(p)).filter(p => p !== 'body')
+    : [];
+  const field = locParts[locParts.length - 1];
+  const msg = typeof item.msg === 'string' ? item.msg.trim() : '';
+  if (field && msg) {
+    return `Please check "${field}": ${msg}.`;
+  }
+  return msg || 'Please check your details and try again.';
+}
+
 function extractErrorMessage(body: Record<string, unknown>, fallback: string): string {
   if (typeof body.detail === 'string' && body.detail.trim()) {
     return body.detail.trim();
+  }
+  const validationText = formatValidationDetail(body.detail);
+  if (validationText) {
+    return validationText;
   }
   if (typeof body.message === 'string' && body.message.trim()) {
     return body.message.trim();
@@ -98,6 +128,27 @@ function extractErrorMessage(body: Record<string, unknown>, fallback: string): s
     return body.error.trim();
   }
   return fallback;
+}
+
+function mapHttpErrorMessage(
+  status: number,
+  body: Record<string, unknown>,
+  fallback: string,
+): string {
+  if (status === 422) {
+    return extractErrorMessage(body, 'Please check your details and try again.');
+  }
+  if (status === 429) {
+    return 'Too many requests right now. Please wait a minute and try again.';
+  }
+  if (status >= 500) {
+    return 'The hospital server is temporarily unavailable. Please try again shortly.';
+  }
+  return extractErrorMessage(body, fallback);
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
 }
 
 export class LiveHospitalClient implements HospitalClient {
@@ -124,19 +175,25 @@ export class LiveHospitalClient implements HospitalClient {
     try {
       response = await fetchWithTimeout(buildEndpointUrl(baseUrl, '/paramedics/signup'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: JSON_HEADERS,
         body: JSON.stringify(req),
       });
-    } catch {
+    } catch (err) {
       throw new Error(
-        'Cannot reach the hospital server. Check the server address and your connection.',
+        isAbortError(err)
+          ? 'The hospital server took too long to respond. Please try again.'
+          : 'Cannot reach the hospital server. Check the server address and your connection.',
       );
     }
 
     const body = await readJsonRecord(response);
     if (!response.ok) {
       throw new Error(
-        extractErrorMessage(body, 'Could not submit your request. Please try again.'),
+        mapHttpErrorMessage(
+          response.status,
+          body,
+          'Could not submit your request. Please try again.',
+        ),
       );
     }
 
@@ -161,19 +218,25 @@ export class LiveHospitalClient implements HospitalClient {
     try {
       response = await fetchWithTimeout(buildEndpointUrl(baseUrl, '/paramedics/status'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: JSON_HEADERS,
         body: JSON.stringify(req),
       });
-    } catch {
+    } catch (err) {
       throw new Error(
-        'Cannot reach the hospital server right now. Please try again when connected.',
+        isAbortError(err)
+          ? 'The hospital server took too long to respond. Will try again shortly.'
+          : 'Cannot reach the hospital server right now. Please try again when connected.',
       );
     }
 
     const body = await readJsonRecord(response);
     if (!response.ok) {
       throw new Error(
-        extractErrorMessage(body, 'Could not check your approval status right now.'),
+        mapHttpErrorMessage(
+          response.status,
+          body,
+          'Could not check your approval status right now.',
+        ),
       );
     }
 
@@ -182,10 +245,18 @@ export class LiveHospitalClient implements HospitalClient {
     if (rawStatus === 'APPROVED') {
       const accessToken =
         typeof body.access_token === 'string' ? body.access_token.trim() : '';
+      const tokenAlreadyClaimed = Boolean(body.token_already_claimed);
       if (!accessToken) {
+        if (tokenAlreadyClaimed) {
+          return { status: 'APPROVED', token_already_claimed: true };
+        }
         throw new Error('Approved response did not include an access token.');
       }
-      return { status: 'APPROVED', access_token: accessToken };
+      return {
+        status: 'APPROVED',
+        access_token: accessToken,
+        ...(tokenAlreadyClaimed ? { token_already_claimed: true } : {}),
+      };
     }
     if (rawStatus === 'REJECTED') {
       return {
@@ -212,7 +283,10 @@ export class LiveHospitalClient implements HospitalClient {
     try {
       response = await fetchWithTimeout(buildEndpointUrl(baseUrl, '/paramedics/me'), {
         method: 'GET',
-        headers: { Authorization: `Bearer ${accessToken}` },
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
       });
     } catch {
       return { ok: false, reason: 'NETWORK' };
@@ -264,7 +338,7 @@ export class LiveHospitalClient implements HospitalClient {
       response = await fetchWithTimeout(buildEndpointUrl(baseUrl, '/records/ingest'), {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
+          ...JSON_HEADERS,
           Authorization: `Bearer ${req.accessToken}`,
           'Idempotency-Key': req.idempotencyKey,
         },
@@ -275,10 +349,9 @@ export class LiveHospitalClient implements HospitalClient {
       return {
         outcome: 'RETRYABLE_ERROR',
         httpStatus: null,
-        message:
-          err instanceof Error && err.name === 'AbortError'
-            ? 'Hospital server timed out. Will retry automatically.'
-            : 'Could not reach the hospital server. Will retry automatically.',
+        message: isAbortError(err)
+          ? 'Hospital server timed out. Will retry automatically.'
+          : 'Could not reach the hospital server. Will retry automatically.',
       };
     }
 
@@ -300,7 +373,7 @@ export class LiveHospitalClient implements HospitalClient {
       return {
         outcome: 'AUTH_ERROR',
         httpStatus: response.status,
-        message: 'Hospital access required — check status or contact admin.',
+        message: 'Access required — contact hospital admin.',
       };
     }
     if (response.status === 409) {
@@ -321,6 +394,13 @@ export class LiveHospitalClient implements HospitalClient {
           body,
           'This record could not be accepted by the server format check.',
         ),
+      };
+    }
+    if (response.status === 429) {
+      return {
+        outcome: 'RETRYABLE_ERROR',
+        httpStatus: 429,
+        message: 'Hospital server is busy. Will retry automatically.',
       };
     }
     return {

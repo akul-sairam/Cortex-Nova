@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -10,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import {
+  DEFAULT_SERVER_API_BASE_URL,
   EMULATOR_API_BASE_URL,
   SYNC_MODE,
   USB_API_BASE_URL,
@@ -57,6 +59,8 @@ export default function ParamedicAccessScreen({
   const [showServerSettings, setShowServerSettings] = useState(false);
   const [serverDraft, setServerDraft] = useState(serverBaseUrl);
   const [serverSavedNote, setServerSavedNote] = useState<string | null>(null);
+  const checkingRef = useRef(false);
+  const pollDelayMsRef = useRef(12_000);
 
   useEffect(() => {
     setServerDraft(serverBaseUrl);
@@ -75,8 +79,100 @@ export default function ParamedicAccessScreen({
   }, [accessState.email, accessState.hospital, accessState.name, email, hospital, name]);
 
   const activeBaseUrl = normalizeApiBaseUrl(serverDraft || serverBaseUrl);
+  const isDefaultPreset = activeBaseUrl === DEFAULT_SERVER_API_BASE_URL;
   const isEmulatorPreset = activeBaseUrl === EMULATOR_API_BASE_URL;
   const isUsbPreset = activeBaseUrl === USB_API_BASE_URL;
+
+  const runStatusCheck = useCallback(
+    async (isManual: boolean): Promise<boolean> => {
+      if (checkingRef.current) {
+        return false;
+      }
+      checkingRef.current = true;
+      if (isManual) {
+        setErrorMessage(null);
+        setInfoMessage(null);
+        setChecking(true);
+      }
+      try {
+        const next = await checkAccessStatus();
+        pollDelayMsRef.current = 12_000;
+        onAccessStateChange(next);
+        if (next.tokenAlreadyClaimed) {
+          setInfoMessage(null);
+          setErrorMessage(
+            'This approval was already claimed on another install. Tap Edit Request to submit a fresh request.',
+          );
+        } else if (isManual && next.status === 'PENDING') {
+          setInfoMessage('Still waiting for hospital admin approval.');
+        }
+        return true;
+      } catch (err) {
+        pollDelayMsRef.current = Math.min(60_000, pollDelayMsRef.current * 2);
+        if (isManual) {
+          setErrorMessage(
+            err instanceof Error ? err.message : 'Could not check status right now.',
+          );
+        }
+        return false;
+      } finally {
+        checkingRef.current = false;
+        if (isManual) {
+          setChecking(false);
+        }
+      }
+    },
+    [onAccessStateChange],
+  );
+
+  // Gentle auto-poll while Pending screen stays visible (pauses in background, backs off on error).
+  useEffect(() => {
+    if (accessState.status !== 'PENDING' || accessState.tokenAlreadyClaimed) {
+      return;
+    }
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const clearTimer = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (cancelled || AppState.currentState !== 'active') {
+        return;
+      }
+      timerId = setTimeout(async () => {
+        if (cancelled || AppState.currentState !== 'active') {
+          return;
+        }
+        await runStatusCheck(false);
+        scheduleNext();
+      }, pollDelayMsRef.current);
+    };
+
+    scheduleNext();
+
+    const sub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') {
+        pollDelayMsRef.current = 12_000;
+        runStatusCheck(false)
+          .catch(() => {})
+          .finally(() => scheduleNext());
+      } else {
+        clearTimer();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      clearTimer();
+      sub.remove();
+    };
+  }, [accessState.status, accessState.tokenAlreadyClaimed, runStatusCheck]);
 
   const handleSaveServer = async (presetUrl?: string) => {
     setErrorMessage(null);
@@ -97,6 +193,7 @@ export default function ParamedicAccessScreen({
     setSubmitting(true);
     try {
       const next = await submitAccessRequest({ name, email, hospital });
+      pollDelayMsRef.current = 12_000;
       onAccessStateChange(next);
     } catch (err) {
       setErrorMessage(
@@ -108,22 +205,7 @@ export default function ParamedicAccessScreen({
   };
 
   const handleCheckStatus = async () => {
-    setErrorMessage(null);
-    setInfoMessage(null);
-    setChecking(true);
-    try {
-      const next = await checkAccessStatus();
-      onAccessStateChange(next);
-      if (next.status === 'PENDING') {
-        setInfoMessage('Still waiting for hospital admin approval.');
-      }
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Could not check status right now.',
-      );
-    } finally {
-      setChecking(false);
-    }
+    await runStatusCheck(true);
   };
 
   const handleEditRequest = async () => {
@@ -180,7 +262,15 @@ export default function ParamedicAccessScreen({
               <Text style={styles.summaryValue}>{accessState.hospital}</Text>
             </View>
 
-            {errorMessage ? (
+            {accessState.tokenAlreadyClaimed ? (
+              <View style={styles.errorBanner} accessibilityRole="alert" testID="access-token-claimed-banner">
+                <Text style={styles.errorText}>
+                  This approval was already claimed on another install. Tap Edit Request to submit a fresh request.
+                </Text>
+              </View>
+            ) : null}
+
+            {errorMessage && !accessState.tokenAlreadyClaimed ? (
               <View style={styles.errorBanner} accessibilityRole="alert">
                 <Text style={styles.errorText}>{errorMessage}</Text>
               </View>
@@ -365,13 +455,23 @@ export default function ParamedicAccessScreen({
             accessibilityState={{ expanded: showServerSettings }}
             testID="access-server-settings-toggle">
             <Text style={styles.serverToggleText}>
-              {showServerSettings ? 'Hide Server Settings' : 'Server Settings'}
+              {showServerSettings ? 'Hide Advanced' : 'Advanced'}
             </Text>
           </TouchableOpacity>
 
           {showServerSettings ? (
             <Card style={styles.serverCard}>
               <View style={styles.presetRow}>
+                <TouchableOpacity
+                  style={[styles.presetChip, isDefaultPreset && styles.presetChipActive]}
+                  onPress={() => {
+                    handleSaveServer(DEFAULT_SERVER_API_BASE_URL).catch(() => {});
+                  }}
+                  accessibilityRole="button">
+                  <Text style={[styles.presetText, isDefaultPreset && styles.presetTextActive]}>
+                    Default
+                  </Text>
+                </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.presetChip, isEmulatorPreset && styles.presetChipActive]}
                   onPress={() => {
@@ -392,24 +492,9 @@ export default function ParamedicAccessScreen({
                     USB
                   </Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.presetChip,
-                    !isEmulatorPreset && !isUsbPreset && styles.presetChipActive,
-                  ]}
-                  onPress={() => setServerDraft('https://')}
-                  accessibilityRole="button">
-                  <Text
-                    style={[
-                      styles.presetText,
-                      !isEmulatorPreset && !isUsbPreset && styles.presetTextActive,
-                    ]}>
-                    Custom
-                  </Text>
-                </TouchableOpacity>
               </View>
 
-              <Text style={styles.fieldLabel}>Hospital Server Address</Text>
+              <Text style={styles.fieldLabel}>Hospital Server URL</Text>
               <TextInput
                 style={styles.input}
                 value={serverDraft}
@@ -422,7 +507,7 @@ export default function ParamedicAccessScreen({
                 autoCapitalize="none"
                 autoCorrect={false}
                 keyboardType="url"
-                accessibilityLabel="Hospital server address"
+                accessibilityLabel="Hospital server URL"
               />
               {serverSavedNote ? (
                 <Text style={styles.savedNote}>{serverSavedNote}</Text>
@@ -435,6 +520,16 @@ export default function ParamedicAccessScreen({
                 onPress={() => {
                   handleSaveServer().catch(() => {});
                 }}
+              />
+              <View style={styles.smallGap} />
+              <Button
+                title="Reset to Default"
+                variant="outline"
+                compact
+                onPress={() => {
+                  handleSaveServer(DEFAULT_SERVER_API_BASE_URL).catch(() => {});
+                }}
+                testID="access-reset-server-button"
               />
             </Card>
           ) : null}

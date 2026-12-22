@@ -53,14 +53,14 @@ test('extractOfflineNoteData captures patient, procedures, vitals, alerts, and s
   expect(epi?.resource === 'MedicationAdministration' && epi.dosage).toEqual({
     value: 0.5,
     unit: 'mg',
-    route: 'INTRAMUSCULAR',
+    route: 'IM',
   });
   const ket = data.entry.find(e => e.resource === 'MedicationAdministration' && e.drug === 'ketamine');
   expect(ket?.resource === 'MedicationAdministration' && ket.dosage.unit).toBe('mg/kg');
   const narcan = data.entry.find(e => e.resource === 'MedicationAdministration' && e.drug === 'naloxone');
-  expect(narcan?.resource === 'MedicationAdministration' && narcan.dosage.route).toBe('INTRANASAL');
+  expect(narcan?.resource === 'MedicationAdministration' && narcan.dosage.route).toBe('IN');
   const pcm = data.entry.find(e => e.resource === 'MedicationAdministration' && e.drug === 'paracetamol');
-  expect(pcm?.resource === 'MedicationAdministration' && pcm.dosage.route).toBe('ORAL');
+  expect(pcm?.resource === 'MedicationAdministration' && pcm.dosage.route).toBe('PO');
   expect(pcm?.resource === 'MedicationAdministration' && pcm.dosage.value).toBe(1000);
 
   const procs = data.entry

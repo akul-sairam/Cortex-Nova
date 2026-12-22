@@ -1,150 +1,73 @@
-You are working on the **Cortex Nova** Android app repository (`field-to-record-android-main/`).
+Good news: the app and live Vercel server sync are working end-to-end. However, there is a specific clinical extraction/propagation bug:
 
-My friend is currently building the new **Cortex Nova Hospital Server** in a separate repo. Right now, your job is to:
-1. **Remove the old server-linked signup/login page** and replace it with the **new passwordless Sign Up + Approval flow UI** matching our design (UI + clean local state + typed API contract stub ONLY — do NOT depend on the server being live yet).
-2. **Design & scaffold the exact offline JSON Queue & Sending pipeline** matching the new Hospital Server API contract so switching from stub/mock mode to the live server later is a single config flip.
+After recording/processing a note, the **exact medicine name** appears on the record, **but**:
+1. **Dosage information** (e.g., `650 mg`, `2.5 mg`, `50 mcg`, `5 mg`, `4 mg`) is missing / not displayed.
+2. **Route of administration** (e.g., `PO` / `orally`, `IV`, `SL` / `sublingual`, `Nebulized`, `IM`, `Inhaled`, `IN`) is NOT being extracted as a structured field or carried through to the record, PDF, and synced JSON.
 
-Keep zero cross-repo imports. The Android app must communicate strictly over HTTP/HTTPS JSON REST APIs.
-
----
-
-### Exact Future Hospital Server API Contract (Target Spec)
-
-Base URL (configurable via single config + collapsed `Advanced` server setting):
-- Android Emulator: `http://10.0.2.2:8000/api/v1`
-- Physical Device (USB/LAN): `http://<computer-lan-ip>:8000/api/v1`
-- Production: `https://<deployed-domain>/api/v1`
-
-Endpoints to target behind a typed client interface (defaulting to **mock/stub mode** right now until server is live):
-1. `POST /paramedics/signup`
-   - Request: `{ "name": string, "email": string, "hospital": string, "device_id": string }`
-   - Response: `{ "request_id": string, "claim_secret": string, "status": "PENDING" }` *(save `request_id` and `claim_secret` securely — `claim_secret` is shown only once)*
-2. `POST /paramedics/status`
-   - Request: `{ "request_id": string, "claim_secret": string }`
-   - Response statuses:
-     - `PENDING` (no token)
-     - `REJECTED` (optional `rejection_reason`, no token)
-     - `REVOKED` (no token)
-     - `APPROVED` -> returns `access_token` **once** *(server stores only SHA-256 hash; save locally for permanent offline unlock)*
-3. `GET /paramedics/me`
-   - Header: `Authorization: Bearer <access_token>`
-   - Used optionally when online to detect if an approved token was revoked. If offline, keep the app unlocked using the locally stored token.
-4. `POST /records/ingest`
-   - Headers:
-     - `Content-Type: application/json`
-     - `Authorization: Bearer <access_token>`
-     - `Idempotency-Key: <unique-key>`
-   - Required JSON fields: `resourceType`, `encounterId`, `auditHash`
-   - Optional fields: `patient`, `vitals`, `entry`, `observations`, `alerts`, `handoverSummary`, `transcript`
-   - Response codes:
-     - `201 Created` — saved as new record
-     - `200 OK` — idempotent replay (already saved; safe to mark synced / remove from retry queue)
-     - `401 / 403` — missing, pending, rejected, or revoked token
-     - `409 Conflict` — same `encounterId` exists with different content (must submit as amendment `#vN`)
-     - `422 Unprocessable Entity` — JSON schema mismatch
+Please trace the full pipeline, find every place where dosage and route are dropped or mismatched, and fix it cleanly end-to-end.
 
 ---
 
-### Phase 1: Inspect Existing Code First
-Read:
-- `App.tsx`, `src/types.ts`, `src/api.ts`, `src/storage.ts`, `src/theme.ts`
-- All existing login/signup screen files and auth-related references to the old server
-- `src/screens/ProfileScreen.tsx`, `src/screens/HistoryScreen.tsx`, `src/components/TopStatusHeader.tsx`
-- `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/res/xml/network_security_config.xml`
-- `__tests__/App.test.tsx`
+### Phase 1: Trace the Full Data Pipeline (Find Every Drop Point)
+Inspect every layer in `field-to-record-android-main/` (and `json_to_pdf/`):
+1. **Transcript preprocessing & normalization** (numbers, units, `milligrams -> mg`, `micrograms -> mcg`, `650mg` without space, `sub lingual`, `intra venous`, `I.V.`, `P.O.`, `neb`).
+2. **Medication extraction & entity linking** (all NLP/regex extractor modules, `src/medicalTermCorrector.ts`, `src/data/med_lexicon.json`, and any Kotlin/TS extraction code).
+3. **Brand & combination drug normalization** (verify whether mapping `Dolo 650 -> Paracetamol` or splitting `Augmentin 625` / `Duolin` drops `dose`, `unit`, or `route` during row creation).
+4. **TypeScript models & storage** (`src/types.ts`, `src/storage.ts`) — check for **field-name mismatches** (e.g., `dose` vs `dosage` vs `strength` vs `dose_value`/`dose_unit`, or `route` vs `admin_route` vs `administrationRoute`).
+5. **UI rendering** (`src/screens/NoteScreen.tsx`, `src/screens/HistoryScreen.tsx`).
+6. **On-device PDF mapping & rendering** (`src/utils/pdfPayload.ts`, `json_to_pdf/pdfexport/.../JsonToPdfMapper.kt`, `NativePdfRenderer.kt`).
+7. **Vercel Hospital Server sync payload** (`src/sync/*` / `POST /api/v1/records/ingest` mapping — check `ANDROID_API_CONTRACT.md` or live OpenAPI schema if accessible so the synced JSON includes dosage & route in the exact fields the Vercel portal renders into its PDF).
 
 ---
 
-### Phase 2: Replace Old Signup Page with New Passwordless Approval UI
+### Phase 2: Implement Complete Dosage & Route Extraction + Propagation
 
-**Completely remove/replace the old signup/login page and any old-server auth calls.** Do NOT add a password field or old Login tab.
+1. **Dosage Extraction & Normalization:**
+   - Extract explicit numeric + unit doses both spaced and unspaced:
+     - `650 mg`, `650mg`, `650 milligrams`, `2.5 mg`, `50 micrograms`, `50 mcg`, `5 ml`, `0.4 mg`, `4 liters per minute`, `2 puffs`, `500 units`, etc.
+     - Normalize units consistently (`milligrams/milligram -> mg`, `micrograms/microgram/ug -> mcg`, `grams/gram -> g`, `milliliters/ml -> ml`, `liters -> L`).
+   - **Embedded Brand Strengths (Critical Fix!):**
+     - When a paramedic says a brand with an embedded strength and **no explicit unit** (e.g., `"Dolo 650 orally"`, `"Calpol 650"`, `"Ecosprin 75"`, `"Augmentin 625"`), look up the strength/unit from `med_lexicon.json` and populate the exact dosage automatically (`Dolo 650 -> Paracetamol, 650 mg`, `Ecosprin 75 -> Aspirin, 75 mg`, `Augmentin 625 -> Amoxicillin 500 mg + Clavulanic Acid 125 mg`)!
+     - If an explicit dose *is* spoken after the drug (e.g., `"Asthalin 2.5 mg"`), prefer the explicitly spoken dose over any default.
 
-Build these 4 clean states using our **simple, bold, human-crafted dark emergency UI** (`Cortex Nova`, zero AI slop, zero crypto/hash jargon visible in the UI, `>= 52dp` glove-friendly inputs & buttons, `KeyboardAvoidingView` + `ScrollView`):
+2. **Route of Administration as a First-Class Structured Field (`route`):**
+   - Extract and normalize administration route both **after** the drug/dose (e.g., `"Aspirin 325 mg orally"`, `"Ondansetron 4 mg IV"`, `"Duolin nebulized"`) AND **before** the drug (e.g., `"IV Ondansetron 4 mg"`, `"oral Dolo 650"`, `"sublingual Sorbitrate 5 mg"`).
+   - Map spoken/abbreviated/misheard phrases cleanly to standard clinical labels:
+     - `orally`, `oral`, `by mouth`, `PO`, `P.O.`, `p o` → **`PO` (Oral)**
+     - `IV`, `I.V.`, `i v`, `intravenous`, `intravenously`, `intra venous` → **`IV`**
+     - `IM`, `I.M.`, `intramuscular`, `intramuscularly` → **`IM`**
+     - `SL`, `S.L.`, `sublingual`, `sub lingual`, `under the tongue` → **`SL`**
+     - `nebulized`, `nebulised`, `nebulizer`, `nebuliser`, `neb`, `via neb` → **`Nebulized`**
+     - `inhaled`, `inhaler`, `puff`, `puffs`, `MDI` → **`Inhaled`**
+     - `intranasal`, `IN`, `nasal spray` → **`IN`**
+     - `subcutaneous`, `SC`, `SQ`, `sub-q` → **`SC`**
+     - `via face mask`, `nasal cannula`, `O2`, `oxygen` → capture delivery route cleanly (`Face Mask` / `Nasal Cannula`)
+     - `topical`, `rectal` / `PR`, `IO` / `intraosseous` → **`Topical`** / **`PR`** / **`IO`**
+   - **Carry route through brand mapping & combination splitting:** When `"Augmentin 625 orally"` splits into `Amoxicillin` and `Clavulanic Acid`, **both rows must inherit `route = "PO"`**! When `"Duolin nebulized"` splits into `Ipratropium Bromide` + `Levosalbutamol`, **both rows must inherit `route = "Nebulized"`** even though no numeric dose was spoken!
+   - **Clause-boundary isolation:** Ensure one medication's dose or route never leaks onto an adjacent medication in the same sentence (e.g., `"Asthalin 2.5 mg nebulized, Duolin nebulized, and Dolo 650 orally"`).
 
-1. **Sign Up Screen (First-time / Logged-out state):**
-   - Title: **`Cortex Nova`** / **`Paramedic Access Request`**
-   - Exactly **3 required fields** matching our sketch:
-     - **`Name`** (Paramedic full name)
-     - **`Email`** (valid email format check)
-     - **`Hospital`** (hospital name / unit)
-   - Bold full-width **`Submit`** button
-   - Inline validation errors (plain English) + tiny collapsed **`Server Settings`** link at bottom for later URL configuration (hidden cleanly out of the way).
-
-2. **Pending Approval Screen (`status === 'PENDING'`):**
-   - Clear headline: **`Waiting for Approval`**
-   - Summary showing submitted `Name`, `Email`, and `Hospital`
-   - Plain message: *"Your request has been sent to the hospital admin. Once approved, this app will unlock."*
-   - Bold **`Check Status`** button (for manual check / polling hook when server goes live) + secondary **`Edit Request`** option.
-   - *(UI preview convenience while in stub/mock mode: allow testing `Pending` / `Approved` / `Rejected` states cleanly via a dev-only toggle or test helper — never exposed in production release builds!)*
-
-3. **Rejected Screen (`status === 'REJECTED'`):**
-   - High-contrast clear red status banner: **`Request Rejected`**
-   - Shows the admin's `rejection_reason` if provided (fallback: *"Please verify your details or contact your hospital admin."*)
-   - Bold **`Edit & Resubmit`** button returning to the Sign Up form pre-filled with their details.
-
-4. **Approved State (`status === 'APPROVED'` — Permanent Offline Unlock):**
-   - Unlocks the main **Cortex Nova** app (`Record`, `Patients`, `Profile`).
-   - **Offline rule:** Store approval state, clinician profile (`name`, `email`, `hospital`), persistent `device_id`, `request_id`, `claim_secret`, and `access_token` via encrypted storage under the hood (Android Keystore / AES-256-GCM — keep zero crypto jargon in UI). Once approved, opening the app with **no internet** keeps the paramedic unlocked immediately!
-   - If the server later returns `REVOKED` (via `/paramedics/me` or `401/403` on sync), show a plain-English **`Access Revoked`** screen/banner prompting re-request — **NEVER delete unsynced local patient records!**
-
----
-
-### Phase 3: Define & Scaffold the Offline JSON Queue & Sending Process
-
-Implement a clean, decoupled client-side sync queue module (e.g., `src/sync/syncOutbox.ts` + typed API adapter `src/sync/hospitalClient.ts`) operating behind a single mode switch (`SYNC_MODE: 'mock' | 'live'`, currently set to `'mock'`):
-
-1. **Outbox Record Wrapper (Never Mutate `auditHash` Payload!):**
-   - Keep the clinical JSON payload (`ClinicalNote` with `resourceType`, `encounterId`, `auditHash`, optional `patient`, `vitals`, `entry`, `observations`, `alerts`, `handoverSummary`, `transcript`) completely immutable.
-   - Store queue metadata in a separate encrypted outbox entry:
-     - `queueId`
-     - `encounterId`
-     - `idempotencyKey` (deterministic: `SHA256(device_id + ":" + encounterId + ":" + auditHash + ":" + revision)`)
-     - `revision` (starts at `1`; incremented for amendments `#vN` on `409 Conflict`)
-     - `payload` (`ClinicalNote` JSON)
-     - `status`: `'PENDING' | 'SENDING' | 'SYNCED' | 'CONFLICT' | 'FAILED_SCHEMA' | 'PAUSED_AUTH'`
-     - `attemptCount`
-     - `nextRetryAt` (ISO timestamp)
-     - `inFlightSince` (nullable timestamp — crash recovery lease)
-     - `lastError` (nullable plain-English message)
-     - `createdAt`, `syncedAt`
-
-2. **Enqueue Process (Offline-First):**
-   - Every time a handover note is finalized/saved locally, enqueue it atomically into the encrypted outbox with `status: 'PENDING'` — paramedics NEVER wait on the network.
-
-3. **Sending Pipeline & State Machine:**
-   - **Single-flight mutex:** Only one flush loop runs at a time (no duplicate concurrent pushes).
-   - **Crash recovery:** Before starting a flush, any item stuck in `'SENDING'` longer than 2 minutes resets back to `'PENDING'`.
-   - **FIFO order:** Pick eligible rows (`status === 'PENDING'` and `nextRetryAt <= now`) ordered oldest-first (`createdAt ASC`).
-   - **Pre-checks:** Skip sending if there is no approved `access_token` or no network; keep items safely `'PENDING'`.
-   - **HTTP Send (`POST /records/ingest`):** Attach headers `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `Idempotency-Key: <idempotencyKey>`.
-   - **Exact Response Handling:**
-     - **`201 Created`:** Update to `'SYNCED'`, record `syncedAt`, remove from active retry queue (keep record locally for `HistoryScreen` view).
-     - **`200 OK` (idempotent replay):** Treat identically to synced — update to `'SYNCED'`, remove from retry queue.
-     - **`401 / 403`:** Update queue item to `'PAUSED_AUTH'`, pause remaining queue sends immediately, keep ALL unsynced records safe, and show plain-English alert (`"Hospital access required — check status or contact admin"`).
-     - **`409 Conflict`:** Same `encounterId` exists on server with different content — mark `'CONFLICT'`, do **NOT** overwrite or drop, continue sending other valid items, and expose a clean **`Submit as Amendment (#vN)`** helper (increments revision, creates fresh `idempotencyKey`, appends `#vN` amendment identifier per contract).
-     - **`422 Unprocessable Entity`:** Mark `'FAILED_SCHEMA'`, save concise reason, alert user/admin, and **do NOT block** subsequent valid items in the queue.
-     - **`5xx` / Timeout / Network Drop:** Revert to `'PENDING'`, increment `attemptCount`, schedule **exponential backoff with jitter** (`15s → 1m → 5m → 15m → 1h` max).
-
-4. **Plain-English UI Integration (`TopStatusHeader`, `HistoryScreen`, `ProfileScreen`):**
-   - `TopStatusHeader`: Show `Synced` / `Offline` / `N Pending` (no technical jargon).
-   - `HistoryScreen`: Show clean plain badges (`Synced`, `Pending`, `Needs Review`, `Conflict`) on records.
-   - `ProfileScreen`: Show signed-in paramedic `Name`, `Email`, `Hospital`, pending count, **`Sync Now`** button, and **`Sign Out`** (warning clearly if unsynced records remain).
-
-5. **Background Readiness & Network Config:**
-   - Keep `INTERNET` and `ACCESS_NETWORK_STATE` permissions present in `AndroidManifest.xml`.
-   - Ensure `network_security_config.xml` allows cleartext HTTP only for dev hosts (`10.0.2.2`, `127.0.0.1`, optional local LAN) while defaulting production to HTTPS.
-   - Structure the queue runner cleanly so a native Android `WorkManager` trigger can invoke the exact same flush logic when connectivity returns (and document the 1-step hookup when switching `SYNC_MODE` from `'mock'` to `'live'`).
+3. **Carry Dosage & Route Through EVERY Downstream Layer (Single Consistent Schema):**
+   - **`src/types.ts` & `src/storage.ts`:** Make sure every medication item (both **administered meds** and **prior/home meds**) cleanly carries `dose` / `dosage` (formatted e.g. `"650 mg"`), `unit`, `route`, `timing` / `frequency`, and `spoken_phrase`.
+   - **`NoteScreen.tsx`:** Display medication name + **bold dosage (`650 mg`)** + **clean route label (`PO`, `IV`, `SL`, `Nebulized`)** + timing clearly on every medication row (never silently omit them when present, and show `—` or `Not stated` only when genuinely absent).
+   - **On-device PDF (`pdfPayload.ts`, `JsonToPdfMapper.kt`, `NativePdfRenderer.kt`):** Ensure the Medications table renders **Medicine | Dosage | Route | Time** cleanly with zero truncation.
+   - **Server Sync JSON (`POST /api/v1/records/ingest`):** Ensure the serialized `ClinicalNote` payload includes `dosage` / `dose`, `unit`, and `route` in the exact field format expected by the Vercel Hospital Portal so the **server-side PDF** displays them identically.
 
 ---
 
-### Phase 4: Verification & Handoff Notes
-1. Update/add unit tests covering:
-   - Old signup UI fully removed; new 3-field Sign Up (`Name`, `Email`, `Hospital`) validation works cleanly.
-   - `PENDING` -> `APPROVED` (offline unlock persists), `PENDING` -> `REJECTED` (shows reason + resubmit), and `REVOKED` (blocks sync without deleting local drafts).
-   - Sync outbox state machine: `201`, `200` idempotent replay, `401/403` pause without data loss, `409` amendment `#vN` handling, `422` non-blocking quarantine, `5xx`/timeout exponential backoff, stale `SENDING` lease recovery, and single-flight mutex.
-2. Run inside `field-to-record-android-main/`:
-   - `npx tsc --noEmit`
-   - `npm run lint`
-   - `npm test`
-   - Inside `android/`: `.\gradlew.bat :app:assembleDebug -PreactNativeArchitectures=x86_64`
-3. Output a short **`SERVER_INTEGRATION_SWITCH.md`** showing the exact single file/config values to flip once my friend's Hospital Server is live.
+### Phase 3: Add Regression Tests & Verify End-to-End
+1. Write unit tests verifying **exact extracted `name`, `dosage`, `route`, and `timing`** for all of these sentences:
+   - `"Dolo 650 orally 15 minutes ago"` → `Paracetamol`, `650 mg`, `PO`, `15 min ago`
+   - `"Asthalin 2.5 milligrams nebulized 5 minutes ago"` → `Salbutamol`, `2.5 mg`, `Nebulized`, `5 min ago`
+   - `"Duolin nebulized 2 minutes ago"` → `Ipratropium Bromide` (`Nebulized`) + `Levosalbutamol` (`Nebulized`)
+   - `"Sorbitrate 5 milligrams sublingual 5 minutes ago"` → `Isosorbide Dinitrate`, `5 mg`, `SL`, `5 min ago`
+   - `"Ondansetron 4 milligrams IV 2 minutes ago"` → `Ondansetron`, `4 mg`, `IV`, `2 min ago`
+   - `"Augmentin 625 orally"` → `Amoxicillin 500 mg` (`PO`) + `Clavulanic Acid 125 mg` (`PO`)
+   - `"Thyroxine 50 micrograms daily"` (home med) → `Thyroxine` / `Levothyroxine`, `50 mcg`, `daily`
+   - `"IV Ondansetron 4mg"` (route before drug + unspaced unit) → `Ondansetron`, `4 mg`, `IV`
+   - Multi-drug isolation test: `"Asthalin 2.5 mg nebulized, Duolin nebulized, and Dolo 650 orally"` (confirm zero cross-bleed of doses or routes!)
+2. Add assertions verifying `dosage` and `route` survive through:
+   - `NoteScreen` rendering
+   - `pdfPayload.ts` / `JsonToPdfMapperTest.kt` PDF mapping
+   - `POST /api/v1/records/ingest` outgoing JSON payload serialization
+3. Run `npx tsc --noEmit`, `npm run lint`, `npm test`, and `./gradlew :pdfexport:testDebugUnitTest :app:assembleDebug` (or release build check).
+4. Report the exact root cause(s) found (where dosage and route were being dropped), all files changed, exact test/build outputs, and one sample serialized JSON medication object showing `name`, `dosage`, and `route` populated cleanly.

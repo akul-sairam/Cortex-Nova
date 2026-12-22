@@ -23,12 +23,23 @@ jest.mock('../src/native/PdfExport', () => ({
 }));
 
 import {
+  MockHospitalClient,
+  LiveHospitalClient,
+  REQUEST_TIMEOUT_MS,
   resetMockHospitalClient,
   setMockStatusBehavior,
   type HospitalClient,
   type IngestRecordResult,
 } from '../src/sync/hospitalClient';
-import { normalizeApiBaseUrl } from '../src/sync/hospitalConfig';
+
+function mockClient(): HospitalClient {
+  return new MockHospitalClient();
+}
+import {
+  DEFAULT_SERVER_API_BASE_URL,
+  SYNC_MODE,
+  normalizeApiBaseUrl,
+} from '../src/sync/hospitalConfig';
 import {
   checkAccessStatus,
   clearParamedicAccess,
@@ -73,12 +84,161 @@ beforeEach(async () => {
   jest.restoreAllMocks();
 });
 
-test('normalizeApiBaseUrl resolves clean /api/v1 URLs', () => {
+test('default config targets live Vercel HTTPS backend and normalizes duplicate slashes', () => {
+  expect(SYNC_MODE).toBe('live');
+  expect(DEFAULT_SERVER_API_BASE_URL).toBe(
+    'https://cortex-nova-hospital-portal-mu.vercel.app/api/v1',
+  );
+  expect(REQUEST_TIMEOUT_MS).toBe(20_000);
   expect(normalizeApiBaseUrl('http://10.0.2.2:8000')).toBe('http://10.0.2.2:8000/api/v1');
   expect(normalizeApiBaseUrl('http://10.0.2.2:8000/api/v1/')).toBe('http://10.0.2.2:8000/api/v1');
+  expect(
+    normalizeApiBaseUrl('https://cortex-nova-hospital-portal-mu.vercel.app//api/v1///'),
+  ).toBe('https://cortex-nova-hospital-portal-mu.vercel.app/api/v1');
+  expect(
+    normalizeApiBaseUrl('https://cortex-nova-hospital-portal-mu.vercel.app/api/v1/api/v1'),
+  ).toBe('https://cortex-nova-hospital-portal-mu.vercel.app/api/v1');
   expect(normalizeApiBaseUrl('https://hospital.example/api/v1/records/ingest')).toBe(
     'https://hospital.example/api/v1',
   );
+});
+
+test('LiveHospitalClient handles Vercel cold-start timeout, validation, token_already_claimed, offline /me survival, and ingest status codes', async () => {
+  const fetchSpy = jest.fn();
+  (globalThis as { fetch?: unknown }).fetch = fetchSpy;
+  const live = new LiveHospitalClient(DEFAULT_SERVER_API_BASE_URL);
+
+  // 1. Signup sends JSON + Accept headers and handles FastAPI 422 cleanly
+  fetchSpy.mockResolvedValueOnce({
+    ok: false,
+    status: 422,
+    json: async () => ({
+      detail: [{ loc: ['body', 'email'], msg: 'value is not a valid email address' }],
+    }),
+  });
+  await expect(
+    live.submitParamedicSignup({
+      name: 'Alex Rivera',
+      email: 'bad',
+      hospital: 'City ER',
+      device_id: 'CN-DEV-1',
+    }),
+  ).rejects.toThrow('Please check "email"');
+  expect(fetchSpy.mock.calls[0][0]).toBe(
+    'https://cortex-nova-hospital-portal-mu.vercel.app/api/v1/paramedics/signup',
+  );
+  expect(fetchSpy.mock.calls[0][1].headers).toEqual(
+    expect.objectContaining({
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    }),
+  );
+
+  // 2. Timeout (AbortError) produces friendly plain-English message
+  const abortErr = new Error('aborted');
+  abortErr.name = 'AbortError';
+  fetchSpy.mockRejectedValueOnce(abortErr);
+  await expect(
+    live.submitParamedicSignup({
+      name: 'Alex Rivera',
+      email: 'alex@hospital.org',
+      hospital: 'City ER',
+      device_id: 'CN-DEV-1',
+    }),
+  ).rejects.toThrow('took too long to respond');
+
+  // 3. Signup 201 -> Status APPROVED with token_already_claimed: true (no token) surfaces message without wiping state
+  fetchSpy.mockResolvedValueOnce({
+    ok: true,
+    status: 201,
+    json: async () => ({ request_id: 'REQ-1', claim_secret: 'CLM-1', status: 'PENDING' }),
+  });
+  await submitAccessRequest(
+    { name: 'Alex Rivera', email: 'alex@hospital.org', hospital: 'City ER' },
+    live,
+  );
+  fetchSpy.mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    json: async () => ({ status: 'APPROVED', token_already_claimed: true }),
+  });
+  const claimedState = await checkAccessStatus(live);
+  expect(claimedState.status).toBe('PENDING');
+  expect(claimedState.tokenAlreadyClaimed).toBe(true);
+  expect(claimedState.accessToken).toBeNull();
+
+  // 4. Status APPROVED with one-time access_token unlocks permanently even when /me times out or returns 503
+  fetchSpy.mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    json: async () => ({ status: 'APPROVED', access_token: 'LIVE-TOK-1' }),
+  });
+  const unlocked = await checkAccessStatus(live);
+  expect(unlocked.status).toBe('APPROVED');
+  expect(unlocked.accessToken).toBe('LIVE-TOK-1');
+
+  fetchSpy.mockRejectedValueOnce(abortErr);
+  expect((await verifyAccessWhenOnline(live)).status).toBe('APPROVED');
+  fetchSpy.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) });
+  expect((await verifyAccessWhenOnline(live)).status).toBe('APPROVED');
+
+  // 5. Explicit 403 / REVOKED revokes access
+  fetchSpy.mockResolvedValueOnce({
+    ok: false,
+    status: 403,
+    json: async () => ({ status: 'REVOKED' }),
+  });
+  expect((await verifyAccessWhenOnline(live)).status).toBe('REVOKED');
+
+  // 6. records/ingest status code mapping (201, 200, 401, 409, 422, 429, 500, timeout)
+  const note = makeNote('LOC-LIVE-1', 'hlive1');
+  const ingestReq = { payload: note, accessToken: 'LIVE-TOK-1', idempotencyKey: 'KEY-1' };
+
+  fetchSpy.mockResolvedValueOnce({
+    ok: true,
+    status: 201,
+    json: async () => ({ record_id: 'R-201' }),
+  });
+  expect((await live.ingestRecord(ingestReq)).outcome).toBe('CREATED');
+  expect(fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1][0]).toBe(
+    'https://cortex-nova-hospital-portal-mu.vercel.app/api/v1/records/ingest',
+  );
+
+  fetchSpy.mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    json: async () => ({ record_id: 'R-201' }),
+  });
+  expect((await live.ingestRecord(ingestReq)).outcome).toBe('REPLAY');
+
+  fetchSpy.mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) });
+  expect((await live.ingestRecord(ingestReq)).outcome).toBe('AUTH_ERROR');
+
+  fetchSpy.mockResolvedValueOnce({
+    ok: false,
+    status: 409,
+    json: async () => ({ detail: 'Conflict' }),
+  });
+  expect((await live.ingestRecord(ingestReq)).outcome).toBe('CONFLICT');
+
+  fetchSpy.mockResolvedValueOnce({
+    ok: false,
+    status: 422,
+    json: async () => ({ detail: [{ loc: ['body', 'auditHash'], msg: 'Field required' }] }),
+  });
+  const schemaErr = await live.ingestRecord(ingestReq);
+  expect(schemaErr.outcome).toBe('SCHEMA_ERROR');
+
+  fetchSpy.mockResolvedValueOnce({ ok: false, status: 429, json: async () => ({}) });
+  const rateLimited = await live.ingestRecord(ingestReq);
+  expect(rateLimited.outcome).toBe('RETRYABLE_ERROR');
+  expect(rateLimited.httpStatus).toBe(429);
+
+  fetchSpy.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) });
+  expect((await live.ingestRecord(ingestReq)).outcome).toBe('RETRYABLE_ERROR');
+
+  fetchSpy.mockRejectedValueOnce(abortErr);
+  expect((await live.ingestRecord(ingestReq)).outcome).toBe('RETRYABLE_ERROR');
 });
 
 test('3-field Sign Up validates Name, Email, and Hospital cleanly without password fields', async () => {
@@ -119,11 +279,14 @@ test('3-field Sign Up validates Name, Email, and Hospital cleanly without passwo
 });
 
 test('approval lifecycle handles PENDING -> APPROVED (offline persistence), REJECTED + resubmit, and REVOKED', async () => {
-  const pending = await submitAccessRequest({
-    name: 'Alex Rivera',
-    email: 'Alex@Hospital.org',
-    hospital: 'City General Hospital',
-  });
+  const pending = await submitAccessRequest(
+    {
+      name: 'Alex Rivera',
+      email: 'Alex@Hospital.org',
+      hospital: 'City General Hospital',
+    },
+    mockClient(),
+  );
   expect(pending.status).toBe('PENDING');
   expect(pending.requestId).toBeTruthy();
   expect(pending.claimSecret).toBeTruthy();
@@ -134,7 +297,7 @@ test('approval lifecycle handles PENDING -> APPROVED (offline persistence), REJE
     status: 'REJECTED',
     rejectionReason: 'Badge mismatch — please verify email.',
   });
-  const rejected = await checkAccessStatus();
+  const rejected = await checkAccessStatus(mockClient());
   expect(rejected.status).toBe('REJECTED');
   expect(rejected.rejectionReason).toContain('Badge mismatch');
 
@@ -145,13 +308,16 @@ test('approval lifecycle handles PENDING -> APPROVED (offline persistence), REJE
   expect(editing.hospital).toBe('City General Hospital');
 
   // Resubmit -> APPROVED persists offline token even when /me is unreachable
-  await submitAccessRequest({
-    name: editing.name,
-    email: editing.email,
-    hospital: editing.hospital,
-  });
+  await submitAccessRequest(
+    {
+      name: editing.name,
+      email: editing.email,
+      hospital: editing.hospital,
+    },
+    mockClient(),
+  );
   setMockStatusBehavior({ status: 'APPROVED' });
-  const approved = await checkAccessStatus();
+  const approved = await checkAccessStatus(mockClient());
   expect(approved.status).toBe('APPROVED');
   expect(approved.accessToken).toBeTruthy();
 
@@ -173,7 +339,7 @@ test('approval lifecycle handles PENDING -> APPROVED (offline persistence), REJE
   // REVOKED blocks sync without deleting queued records
   await enqueueOutboxNote(makeNote('LOC-SAFE-1', 'hash-safe-1'));
   setMockStatusBehavior({ status: 'REVOKED' });
-  const revoked = await verifyAccessWhenOnline();
+  const revoked = await verifyAccessWhenOnline(mockClient());
   expect(revoked.status).toBe('REVOKED');
   expect(revoked.accessToken).toBeNull();
   const outboxAfter = await loadSyncOutboxSnapshot();
@@ -181,13 +347,16 @@ test('approval lifecycle handles PENDING -> APPROVED (offline persistence), REJE
 });
 
 test('syncOutbox handles 201, 200 replay, 409 amendment, 422 quarantine, 5xx backoff, and 401/403 pause', async () => {
-  await submitAccessRequest({
-    name: 'Alex Rivera',
-    email: 'alex@hospital.org',
-    hospital: 'City ER',
-  });
+  await submitAccessRequest(
+    {
+      name: 'Alex Rivera',
+      email: 'alex@hospital.org',
+      hospital: 'City ER',
+    },
+    mockClient(),
+  );
   setMockStatusBehavior({ status: 'APPROVED' });
-  await checkAccessStatus();
+  await checkAccessStatus(mockClient());
 
   await enqueueOutboxNote(makeNote('LOC-201', 'h201'));
   await enqueueOutboxNote(makeNote('LOC-200', 'h200'));
@@ -287,13 +456,16 @@ test('syncOutbox handles 201, 200 replay, 409 amendment, 422 quarantine, 5xx bac
 });
 
 test('syncOutbox recovers stale SENDING leases and enforces single-flight mutex', async () => {
-  await submitAccessRequest({
-    name: 'Alex Rivera',
-    email: 'alex@hospital.org',
-    hospital: 'City ER',
-  });
+  await submitAccessRequest(
+    {
+      name: 'Alex Rivera',
+      email: 'alex@hospital.org',
+      hospital: 'City ER',
+    },
+    mockClient(),
+  );
   setMockStatusBehavior({ status: 'APPROVED' });
-  await checkAccessStatus();
+  await checkAccessStatus(mockClient());
 
   await enqueueOutboxNote(makeNote('LOC-LEASE', 'hlease'));
   const staleIso = new Date(Date.now() - STALE_SENDING_LEASE_MS - 10_000).toISOString();

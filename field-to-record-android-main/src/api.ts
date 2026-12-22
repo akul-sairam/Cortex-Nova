@@ -27,11 +27,19 @@ function buildLocalNote(
   encounterId?: string,
 ): ClinicalNote {
   const data = extractOfflineNoteData(transcript);
-  const titleParts = data.entry.map(e =>
-    e.resource === 'MedicationAdministration'
-      ? `${e.drug} ${e.dosage.value ?? ''} ${e.dosage.unit}`.trim()
-      : e.name,
-  );
+  const titleParts = data.entry.map(e => {
+    if (e.resource === 'MedicationAdministration') {
+      const doseText =
+        e.dose ||
+        (e.dosage.value !== null && e.dosage.value !== undefined
+          ? `${e.dosage.value} ${e.dosage.unit}`.trim()
+          : '');
+      const routeText =
+        e.dosage.route && e.dosage.route !== 'UNSPECIFIED' ? e.dosage.route : '';
+      return [e.drug, doseText, routeText].filter(Boolean).join(' ');
+    }
+    return e.name;
+  });
   return {
     resourceType: 'Bundle',
     encounterId:
@@ -57,6 +65,7 @@ function buildLocalNote(
     allergiesStructured: data.allergiesStructured,
     allergyMedicationConflicts: data.allergyMedicationConflicts,
     historicalContext: data.historicalContext,
+    homeMedications: data.homeMedications,
     handoverSummary: data.handoverSummary,
     warnings: data.warnings,
   };

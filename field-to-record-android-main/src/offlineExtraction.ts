@@ -3,6 +3,7 @@ import { recoverMedicationTerm } from './medicalTermCorrector';
 import type {
   AllergyConflict,
   HandoverSummary,
+  HomeMedicationEntry,
   IncidentInfo,
   NoteEntry,
   ObservationEntry,
@@ -80,8 +81,10 @@ const MEDICATION_RULES: MedicationRule[] = [
   { pattern: /\bazithromycin\b/gi, normalizedName: 'azithromycin' },
   { pattern: /\bhydrocortisone\b/gi, normalizedName: 'hydrocortisone' },
   { pattern: /\bmethylprednisolone\b/gi, normalizedName: 'methylprednisolone' },
-  { pattern: /\bactivated charcoal\b/gi, normalizedName: 'activated charcoal' },
+  { pattern: /\b(?:activated charcoal)\b/gi, normalizedName: 'activated charcoal' },
   { pattern: /\bduoneb\b/gi, normalizedName: 'duoneb' },
+  { pattern: /\b(?:levothyroxine|thyroxine)\b/gi, normalizedName: 'levothyroxine' },
+  { pattern: /\bmetformin\b/gi, normalizedName: 'metformin' },
 ];
 
 const MED_ACTION_PATTERN =
@@ -186,6 +189,20 @@ const BRAND_STRENGTH_ALT = Array.from(
   .map(t => escapeRegex(t).replace(/\\ /g, '\\s+'))
   .join('|');
 
+const ROUTE_CANONICAL_ALIASES: Record<string, string[]> = {
+  iv: ['iv', 'intravenous'],
+  im: ['im', 'intramuscular'],
+  po: ['po', 'oral'],
+  sl: ['sl', 'sublingual'],
+  in: ['in', 'intranasal'],
+  sc: ['sc', 'subcutaneous'],
+  io: ['io', 'intraosseous'],
+  pr: ['pr', 'rectal'],
+  nebulized: ['nebulized', 'inhaled'],
+  inhaled: ['inhaled'],
+  topical: ['topical'],
+};
+
 const checkMedicationSafety = (
   generic: string,
   doseValue: number | null,
@@ -198,6 +215,7 @@ const checkMedicationSafety = (
   const rule = SAFETY_RULES[generic.trim().toLowerCase()];
   const unitLow = (doseUnit || '').trim().toLowerCase();
   const routeLow = (route || '').trim().toLowerCase();
+  const routeCandidates = ROUTE_CANONICAL_ALIASES[routeLow] ?? (routeLow ? [routeLow] : []);
   if (rule) {
     if (doseValue !== null) {
       if (rule.disallow_mg && unitLow === 'mg') {
@@ -208,7 +226,10 @@ const checkMedicationSafety = (
         warnings.push('DOSE_OUT_OF_RANGE');
       }
     }
-    if (routeLow && (rule.unusual_routes ?? []).some(r => r.toLowerCase() === routeLow)) {
+    if (
+      routeCandidates.length > 0 &&
+      (rule.unusual_routes ?? []).some(r => routeCandidates.includes(r.toLowerCase()))
+    ) {
       warnings.push('UNUSUAL_ROUTE');
     }
   }
@@ -224,12 +245,16 @@ const checkMedicationSafety = (
 const DOSE_PATTERN =
   /(?<![\w.])(?<value>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)\s*(?<unit>mcg\/kg\/min|mg\/kg|mcg\/kg|mL\/kg|ml\/kg|units\/kg|mcg\/min|mg\/hr|mL\/hr|ml\/hr|units\/hr|gtt\/min|mg|mcg|µg|ug|g|mL|ml|L|cc|IU|mEq|mmol|units?|tablets?|tabs?|puffs?|sprays?|drops?|patch(?:es)?)(?![\w])/gi;
 const BRAND_STRENGTH_PATTERN = new RegExp(
-  `\\b(?:${BRAND_STRENGTH_ALT})[-\\s]?(?<value>\\d{2,4}(?:\\.\\d+)?)(?!\\s*(?:%|\\/|mmHg|bpm|:|min(?:ute)?s?|hrs?|hours?|sec(?:ond)?s?|days?|wk|weeks?|mo|months?|y\\/?o|years?|L\\s*(?:\\/|per)|LPM))(?=\\s|$|[,.;!?])`,
+  `\\b(?:${BRAND_STRENGTH_ALT})[-\\s]?(?<value>\\d{1,4}(?:\\.\\d+)?)(?!\\s*(?:%|\\/|mmHg|bpm|:|min(?:ute)?s?|hrs?|hours?|sec(?:ond)?s?|days?|wk|weeks?|mo|months?|y\\/?o|years?|attempts?|L\\s*(?:\\/|per)|LPM))(?=\\s|$|[,.;!?])`,
   'gi',
 );
 const JOINED_BRAND_PATTERN = new RegExp(`\\b(${BRAND_STRENGTH_ALT})(\\d{2,4})\\b`, 'gi');
 const ROUTE_PATTERN =
-  /\b(?<route>IVPB|IVP|IV\s+push|IV|IO|IM|SC|SQ|subQ|ID|PO|SL|NG|OG|PR|ETT|ET|MDI|neb|p\.o\.?|i\.v\.?|i\.m\.?|s\.c\.?|s\.l\.?|i\.o\.?|i\.n\.?|intravenously|intravenous|intraosseously|intraosseous|intramuscularly|intramuscular|subcutaneously|subcutaneous|intradermally|intradermal|intranasally|intranasal|orally|oral|sublingually|sublingual|nebulized|nebulised|inhaled|topical|transdermal|rectal|buccal)\b/gi;
+  /(?<=^|[\s,.;:(/-])(?<route>IVPB|IVP|IV\s+push|IV|I\.V\.?|i\s+v|IO|I\.O\.?|IM|I\.M\.?|i\s+m|SC|SQ|sub-?q|sub\s+q|S\.C\.?|ID|PO|P\.O\.?|p\s+o|SL|S\.L\.?|s\s+l|NG|OG|PR|ETT|ET|MDI|via\s+nebuli[sz]er|via\s+neb|nebuli[sz]ed|nebuli[sz]er|neb|inhaled|inhaler|puffs?|nasal\s+spray|I\.N\.?|intranasally|intranasal|intravenously|intravenous|intra\s+venous|intraosseously|intraosseous|intramuscularly|intramuscular|intra\s+muscular|subcutaneously|subcutaneous|intradermally|intradermal|by\s+mouth|orally|oral|sublingually|sublingual|sub\s+lingual|under\s+the\s+tongue|topically|topical|transdermal|rectally|rectal|buccal)(?=$|[\s,.;:!?/)-])/gi;
+const FREQUENCY_PATTERN =
+  /\b(?:once\s+(?:a\s+)?daily|twice\s+(?:a\s+)?daily|three\s+times\s+(?:a\s+)?daily|four\s+times\s+(?:a\s+)?daily|every\s+morning|every\s+night|at\s+bedtime|daily|BID|TID|TDS|QID|PRN)\b|\b(?:BD|OD|HS)\b/i;
+const OXYGEN_DELIVERY_ROUTE_PATTERN =
+  /\b(?:via\s+|on\s+|with\s+)?(non[-\s]?rebreather(?:\s+mask)?|face\s+mask|nasal\s+cannula)\b/i;
 const TIME_PATTERN =
   /(?:(?:approximately|approx\.?)\s+)?(?:(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*(?:a\.m\.|p\.m\.|AM|PM)(?!\w))?|(?:1[0-2]|0?[1-9])\s*(?:a\.m\.|p\.m\.|AM|PM)\b|(?:[01]\d|2[0-3])[0-5]\d\s*(?:hrs?|hours?)\b|\b(?:midnight|noon)\b)/i;
 
@@ -305,49 +330,73 @@ const normalizeUnit = (raw: string | undefined): string => {
   return UNIT_MAP[raw.toLowerCase().replace(/\s+/g, '')] ?? raw;
 };
 
+const formatDoseString = (value: number | null, unit: string): string | null => {
+  if (value === null || Number.isNaN(value)) {
+    return null;
+  }
+  return unit ? `${value} ${unit}`.trim() : String(value);
+};
+
+const extractFrequency = (text: string): string | null => {
+  const match = text.match(FREQUENCY_PATTERN);
+  return match ? match[0].trim() : null;
+};
+
 const normalizeRoute = (route: string | undefined): string => {
-  const key = route?.trim().toLowerCase();
+  const key = route?.trim().toLowerCase().replace(/\s+/g, ' ');
   if (!key) {
     return 'UNSPECIFIED';
   }
-  if (/^(?:iv|ivpb|ivp|iv\s+push|i\.v\.?|intravenous(?:ly)?)$/.test(key)) {
-    return 'INTRAVENOUS';
+  if (/^(?:iv|ivpb|ivp|iv push|i\.v\.?|i v|intravenous(?:ly)?|intra venous)$/.test(key)) {
+    return 'IV';
   }
-  if (/^(?:po|p\.o\.?|oral(?:ly)?)$/.test(key)) {
-    return 'ORAL';
+  if (/^(?:po|p\.o\.?|p o|oral(?:ly)?|by mouth)$/.test(key)) {
+    return 'PO';
   }
-  if (/^(?:im|i\.m\.?|intramuscular(?:ly)?)$/.test(key)) {
-    return 'INTRAMUSCULAR';
+  if (/^(?:im|i\.m\.?|i m|intramuscular(?:ly)?|intra muscular)$/.test(key)) {
+    return 'IM';
   }
   if (/^(?:io|i\.o\.?|intraosseous(?:ly)?)$/.test(key)) {
-    return 'INTRAOSSEOUS';
+    return 'IO';
   }
-  if (/^(?:sc|sq|subq|s\.c\.?|subcutaneous(?:ly)?)$/.test(key)) {
-    return 'SUBCUTANEOUS';
+  if (/^(?:sc|sq|sub-?q|sub q|s\.c\.?|subcutaneous(?:ly)?)$/.test(key)) {
+    return 'SC';
   }
   if (/^(?:id|intradermal(?:ly)?)$/.test(key)) {
-    return 'INTRADERMAL';
+    return 'ID';
   }
-  if (/^(?:i\.n\.?|intranasal(?:ly)?|in)$/.test(key)) {
-    return 'INTRANASAL';
+  if (/^(?:i\.n\.?|intranasal(?:ly)?|in|nasal spray)$/.test(key)) {
+    return 'IN';
   }
-  if (/^(?:sl|s\.l\.?|sublingual(?:ly)?)$/.test(key)) {
-    return 'SUBLINGUAL';
+  if (/^(?:sl|s\.l\.?|s l|sublingual(?:ly)?|sub lingual|under the tongue)$/.test(key)) {
+    return 'SL';
   }
-  if (/^(?:inhaled|nebulized|nebulised|neb|mdi)$/.test(key)) {
-    return 'INHALED';
+  if (/^(?:via nebuli[sz]er|via neb|nebuli[sz]ed|nebuli[sz]er|neb)$/.test(key)) {
+    return 'Nebulized';
   }
-  if (key === 'pr' || key === 'rectal') {
-    return 'RECTAL';
+  if (/^(?:inhaled|inhaler|puffs?|mdi)$/.test(key)) {
+    return 'Inhaled';
+  }
+  if (key === 'pr' || key === 'rectal' || key === 'rectally') {
+    return 'PR';
+  }
+  if (key === 'topical' || key === 'topically') {
+    return 'Topical';
+  }
+  if (key === 'buccal') {
+    return 'Buccal';
+  }
+  if (key === 'transdermal') {
+    return 'Transdermal';
   }
   if (key === 'ng') {
-    return 'NASOGASTRIC';
+    return 'NG';
   }
   if (key === 'og') {
-    return 'OROGASTRIC';
+    return 'OG';
   }
   if (key === 'et' || key === 'ett') {
-    return 'ENDOTRACHEAL';
+    return 'ETT';
   }
   return key.toUpperCase();
 };
@@ -937,6 +986,13 @@ const normalizeSpokenDoseText = (text: string): string => {
   const onesKeys = Object.keys(SPOKEN_ONES).join('|');
   const digitKeys = Object.entries(SPOKEN_ONES).filter(([, v]) => v >= 1 && v <= 9).map(([k]) => k).join('|');
   return text
+    .replace(/\bI\.V\.?(?=\s|$|[,.;!?])/gi, 'IV')
+    .replace(/\bP\.O\.?(?=\s|$|[,.;!?])/gi, 'PO')
+    .replace(/\bI\.M\.?(?=\s|$|[,.;!?])/gi, 'IM')
+    .replace(/\bS\.L\.?(?=\s|$|[,.;!?])/gi, 'SL')
+    .replace(/\bS\.C\.?(?=\s|$|[,.;!?])/gi, 'SC')
+    .replace(/\bI\.O\.?(?=\s|$|[,.;!?])/gi, 'IO')
+    .replace(/\bI\.N\.?(?=\s|$|[,.;!?])/gi, 'IN')
     .replace(/\bcall\s+pole\b|\bcal\s+pol\b/gi, 'Calpol')
     .replace(/\beco\s+sprin\b/gi, 'Ecosprin')
     .replace(/\bcombi\s+flam\b/gi, 'Combiflam')
@@ -982,8 +1038,10 @@ const normalizeSpokenDoseText = (text: string): string => {
     .replace(/\bmicrograms?\s+(?:per\s+|\/\s*)minute\b/gi, 'mcg/min')
     .replace(/\bmilligrams?\b/gi, 'mg')
     .replace(/\bmicrograms?\b/gi, 'mcg')
+    .replace(/\bgrams?\b/gi, 'g')
     .replace(/\bmillilit(?:er|re)s?\b/gi, 'mL')
-    .replace(/\blit(?:er|re)s?\s+(?:per\s+|\/\s*)minute\b/gi, 'L/min');
+    .replace(/\blit(?:er|re)s?\s+(?:per\s+|\/\s*)minute\b/gi, 'L/min')
+    .replace(/\blit(?:er|re)s?\b/gi, 'L');
 };
 
 type MedicationMatch = {
@@ -1233,6 +1291,11 @@ const medicationEvents = (
         ? `${medication.spoken} ${rawDoseValue}`
         : medication.spoken;
       const routeNorm = normalizeRoute(route);
+      const frequency = extractFrequency(zone);
+      const effectiveStatus =
+        status === 'NEEDS_REVIEW' && frequency ? 'HOME_MED' : status;
+      const effectiveTime =
+        time !== 'Unspecified' ? time : frequency || 'Unspecified';
       const comboEntry = COMBO_BRAND_MAP.get(medication.spoken.toLowerCase());
 
       if (comboEntry) {
@@ -1242,13 +1305,14 @@ const medicationEvents = (
           comboEntry.default_ingredients;
         for (let ci = 0; ci < ingredients.length; ci += 1) {
           const ing = ingredients[ci];
+          const ingDose = formatDoseString(ing.value, ing.unit);
           const ingWarnings = [
             ...(medication.fuzzyRecovered ? ['ASR_FUZZY_MATCH'] : []),
             'VERIFY_COMBINATION_DOSE',
             ...(ing.value === null ? ['MISSING_DOSE'] : []),
             ...(!route ? ['MISSING_ROUTE'] : []),
-            ...(time === 'Unspecified' ? ['MISSING_EVENT_TIME'] : []),
-            ...(status === 'UNCERTAIN' ? ['ADMINISTRATION_STATUS_UNCERTAIN'] : []),
+            ...(effectiveTime === 'Unspecified' ? ['MISSING_EVENT_TIME'] : []),
+            ...(effectiveStatus === 'UNCERTAIN' ? ['ADMINISTRATION_STATUS_UNCERTAIN'] : []),
             ...checkMedicationSafety(ing.generic, ing.value, ing.unit, routeNorm),
           ];
           entries.push({
@@ -1264,9 +1328,14 @@ const medicationEvents = (
                 unit: ing.unit,
                 route: routeNorm,
               },
-              status,
+              dose: ingDose,
+              unit: ing.unit,
+              route: routeNorm,
+              frequency,
+              timing: effectiveTime !== 'Unspecified' ? effectiveTime : null,
+              status: effectiveStatus,
               reason: extractReason(zone),
-              effectiveTime: time,
+              effectiveTime,
               reviewStatus: 'PENDING',
               warnings: Array.from(new Set(ingWarnings)),
             },
@@ -1277,16 +1346,24 @@ const medicationEvents = (
 
       const brandEntry = SINGLE_BRAND_MAP.get(medication.spoken.toLowerCase());
       const isBrand = Boolean(brandEntry && brandEntry.generic.toLowerCase() !== medication.spoken.toLowerCase());
+      const validDoseValue = doseValue !== null && !Number.isNaN(doseValue) ? doseValue : null;
+      const formattedDose = formatDoseString(validDoseValue, doseUnit);
       warnings.push(
         ...checkMedicationSafety(
           medication.name,
-          doseValue !== null && !Number.isNaN(doseValue) ? doseValue : null,
+          validDoseValue,
           doseUnit,
           routeNorm,
           brandEntry,
-          isBareStrength ? doseValue : null,
+          isBareStrength ? validDoseValue : null,
         ),
       );
+      if (effectiveTime !== 'Unspecified') {
+        const idxTimeWarn = warnings.indexOf('MISSING_EVENT_TIME');
+        if (idxTimeWarn >= 0) {
+          warnings.splice(idxTimeWarn, 1);
+        }
+      }
       entries.push({
         position: sentenceStart + medication.start,
         entry: {
@@ -1300,13 +1377,18 @@ const medicationEvents = (
               }
             : { normalizationType: 'EXACT_GENERIC' as const }),
           dosage: {
-            value: doseValue !== null && !Number.isNaN(doseValue) ? doseValue : null,
+            value: validDoseValue,
             unit: doseUnit,
             route: routeNorm,
           },
-          status,
+          dose: formattedDose,
+          unit: doseUnit,
+          route: routeNorm,
+          frequency,
+          timing: effectiveTime !== 'Unspecified' ? effectiveTime : null,
+          status: effectiveStatus,
           reason: extractReason(zone),
-          effectiveTime: time,
+          effectiveTime,
           reviewStatus: 'PENDING',
           warnings: Array.from(new Set(warnings)),
         },
@@ -1342,6 +1424,18 @@ const procedureEvents = (
       if (!found.some(f => f.start <= oStart && oEnd <= f.end)) {
         found.push({ name: 'oxygen', start: oStart, end: oEnd });
       }
+    } else if (
+      OXYGEN_FLOW_PATTERN.test(sentence) ||
+      OXYGEN_DELIVERY_ROUTE_PATTERN.test(sentence)
+    ) {
+      const oxyDirect = /\b(?:supplemental\s+)?(oxygen|o2)\b/i.exec(sentence);
+      if (oxyDirect && oxyDirect.index !== undefined) {
+        const oStart = oxyDirect.index;
+        const oEnd = oStart + oxyDirect[0].length;
+        if (!found.some(f => f.start <= oStart && oEnd <= f.end)) {
+          found.push({ name: 'oxygen', start: oStart, end: oEnd });
+        }
+      }
     }
     found.sort((a, b) => a.start - b.start);
     const sentenceStatus = getStatus(sentence);
@@ -1375,6 +1469,20 @@ const procedureEvents = (
       if (PROC_PAST_HISTORY_RE.test(prefix)) {
         continue;
       }
+      if (
+        /^nebuli[sz]er(?:\s+treatment)?$/i.test(proc.name) &&
+        /\b(?:via|by)\s*$/i.test(sentence.slice(Math.max(0, proc.start - 12), proc.start))
+      ) {
+        continue;
+      }
+      const hasOxygenInSentence = found.some(f => f.name.toLowerCase().includes('oxygen'));
+      if (
+        hasOxygenInSentence &&
+        /^(?:face\s+mask|nasal\s+cannula|non[-\s]?rebreather(?:\s+mask)?)$/i.test(proc.name) &&
+        /\b(?:via|on|with)\s*$/i.test(sentence.slice(Math.max(0, proc.start - 12), proc.start))
+      ) {
+        continue;
+      }
 
       const zoneDetected = getStatus(zone);
       const effectiveDetected =
@@ -1404,6 +1512,16 @@ const procedureEvents = (
         ? zone.match(OXYGEN_FLOW_PATTERN)?.groups?.value ??
           (found.length === 1 ? sentence.match(OXYGEN_FLOW_PATTERN)?.groups?.value : undefined)
         : undefined;
+      const oxygenDeliveryMatch = isOxygen
+        ? sentence.match(OXYGEN_DELIVERY_ROUTE_PATTERN)?.[1]
+        : undefined;
+      const oxygenDeliveryLabel = oxygenDeliveryMatch
+        ? /non/i.test(oxygenDeliveryMatch)
+          ? 'Non-Rebreather Mask'
+          : /cannula/i.test(oxygenDeliveryMatch)
+          ? 'Nasal Cannula'
+          : 'Face Mask'
+        : null;
       const warnings: string[] = [];
       if (isOxygen && !flowRate) {
         warnings.push('MISSING_OXYGEN_FLOW_RATE');
@@ -1413,6 +1531,7 @@ const procedureEvents = (
       }
       const detailParts = [
         flowRate ? `Flow rate: ${flowRate} L/min` : null,
+        oxygenDeliveryLabel ? `Route: ${oxygenDeliveryLabel}` : null,
         extractProcedureDetailsText(zone),
       ].filter(Boolean);
       entries.push({
@@ -1526,6 +1645,67 @@ export function extractOfflineEntries(transcript: string): NoteEntry[] {
     .map(({ entry }) => entry);
 }
 
+const extractHomeMedications = (
+  entry: NoteEntry[],
+  historicalContext: string[],
+): HomeMedicationEntry[] => {
+  const results: HomeMedicationEntry[] = [];
+  const pushUnique = (item: HomeMedicationEntry) => {
+    const key = `${item.drug.toLowerCase()}|${item.dose || ''}|${item.route}|${item.frequency || ''}`;
+    if (
+      !results.some(
+        r => `${r.drug.toLowerCase()}|${r.dose || ''}|${r.route}|${r.frequency || ''}` === key,
+      )
+    ) {
+      results.push(item);
+    }
+  };
+
+  for (const e of entry) {
+    if (e.resource === 'MedicationAdministration' && e.status === 'HOME_MED') {
+      pushUnique({
+        drug: e.drug,
+        brandName: e.brandName ?? null,
+        spokenPhrase: e.spokenPhrase ?? null,
+        dosage: e.dosage,
+        dose: e.dose ?? formatDoseString(e.dosage.value, e.dosage.unit),
+        unit: e.unit ?? e.dosage.unit,
+        route: e.route ?? e.dosage.route,
+        frequency: e.frequency ?? null,
+        timing: e.timing ?? e.frequency ?? null,
+      });
+    }
+  }
+
+  for (const ctx of historicalContext) {
+    const normalizedCtx = normalizeSpokenDoseText(ctx.replace(/^home\s+med:\s*/i, ''));
+    const meds = medicationMatches(normalizedCtx, []);
+    for (const m of meds) {
+      DOSE_PATTERN.lastIndex = 0;
+      const doseMatch = DOSE_PATTERN.exec(normalizedCtx);
+      const val = doseMatch?.groups?.value
+        ? Number(doseMatch.groups.value.replace(/,/g, ''))
+        : null;
+      const unit = doseMatch?.groups?.unit ? normalizeUnit(doseMatch.groups.unit) : '';
+      const routeRaw = Array.from(normalizedCtx.matchAll(ROUTE_PATTERN))[0]?.groups?.route;
+      const routeNorm = normalizeRoute(routeRaw);
+      const frequency = extractFrequency(normalizedCtx);
+      pushUnique({
+        drug: m.name,
+        spokenPhrase: m.spoken,
+        dosage: { value: val, unit, route: routeNorm },
+        dose: formatDoseString(val, unit),
+        unit,
+        route: routeNorm,
+        frequency,
+        timing: frequency,
+      });
+    }
+  }
+
+  return results;
+};
+
 export function extractOfflineNoteData(transcript: string) {
   const entry = extractOfflineEntries(transcript);
   const observations = extractObservations(transcript);
@@ -1539,6 +1719,7 @@ export function extractOfflineNoteData(transcript: string) {
     );
   }
   const historicalContext = extractHistoricalContext(transcript);
+  const homeMedications = extractHomeMedications(entry, historicalContext);
   const patient = extractPatient(transcript, alerts);
   const incident = extractIncident(transcript);
   const recordMetadata = extractRecordMetadata(transcript);
@@ -1575,6 +1756,7 @@ export function extractOfflineNoteData(transcript: string) {
     allergiesStructured,
     allergyMedicationConflicts,
     historicalContext,
+    homeMedications,
     patient,
     incident,
     handoverSummary,

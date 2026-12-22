@@ -45,7 +45,9 @@
     { "brand": "nitrostat", "display": "Nitrostat", "generic": "nitroglycerin", "aliases": ["nitro stat"], "common_strengths_mg": [0.3, 0.4, 0.6], "region": "US" },
     { "brand": "benadryl", "display": "Benadryl", "generic": "diphenhydramine", "aliases": ["benadril"], "common_strengths_mg": [25, 50], "region": "US/UK/IN" },
     { "brand": "glycomet", "display": "Glycomet", "generic": "metformin", "aliases": ["glycomit"], "common_strengths_mg": [500, 850, 1000], "region": "IN" },
-    { "brand": "glucophage", "display": "Glucophage", "generic": "metformin", "aliases": [], "common_strengths_mg": [500, 850, 1000], "region": "US/UK" }
+    { "brand": "glucophage", "display": "Glucophage", "generic": "metformin", "aliases": [], "common_strengths_mg": [500, 850, 1000], "region": "US/UK" },
+    { "brand": "eltroxin", "display": "Eltroxin", "generic": "levothyroxine", "aliases": ["thyronorm"], "common_strengths_mg": [], "region": "IN/UK" },
+    { "brand": "thyronorm", "display": "Thyronorm", "generic": "levothyroxine", "aliases": [], "common_strengths_mg": [], "region": "IN" }
   ],
   "combination_brands": [
     {

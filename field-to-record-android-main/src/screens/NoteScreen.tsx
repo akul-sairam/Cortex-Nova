@@ -37,15 +37,36 @@ import { colors, font, radius, spacing } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Note'>;
 
+const formatRouteLabel = (route?: string): string => {
+  const cleaned = (route || '').trim();
+  if (!cleaned || cleaned.toUpperCase() === 'UNSPECIFIED') {
+    return '';
+  }
+  return cleaned;
+};
+
+const formatDoseLabel = (entry: Extract<NoteEntry, { resource: 'MedicationAdministration' }>): string => {
+  if (entry.dose && entry.dose.trim()) {
+    return entry.dose.trim();
+  }
+  if (entry.dosage.value !== null && entry.dosage.value !== undefined) {
+    return `${entry.dosage.value} ${entry.dosage.unit || ''}`.trim();
+  }
+  return '';
+};
+
 const summarize = (n: ClinicalNote) => {
   if (n.title) {
     return n.title;
   }
-  const items = n.entry.map(e =>
-    e.resource === 'MedicationAdministration'
-      ? `${e.drug} ${e.dosage.value ?? ''} ${e.dosage.unit} ${e.dosage.route}`.trim()
-      : e.name,
-  );
+  const items = n.entry.map(e => {
+    if (e.resource === 'MedicationAdministration') {
+      return [e.drug, formatDoseLabel(e), formatRouteLabel(e.dosage.route || e.route)]
+        .filter(Boolean)
+        .join(' ');
+    }
+    return e.name;
+  });
   return items.length > 0 ? items.join(' + ') : 'Clinical note';
 };
 
@@ -678,16 +699,26 @@ export default function NoteScreen({ navigation, route }: Props) {
         ) : null}
 
         <Card>
-          <Text style={styles.sectionTitle}>Prior Conditions & Home Meds</Text>
+          <Text style={styles.sectionTitle}>Prior Conditions &amp; Home Meds</Text>
+          {(activeNote.homeMedications?.length ?? 0) > 0 ? (
+            activeNote.homeMedications!.map((hm, idx) => (
+              <Text key={`${hm.drug}-${idx}`} style={styles.bodyLine}>
+                • <Text style={styles.detailValue}>{hm.drug}</Text>
+                {hm.dose ? <Text style={styles.detailValue}>{` — ${hm.dose}`}</Text> : null}
+                {formatRouteLabel(hm.route) ? ` (${formatRouteLabel(hm.route)})` : ''}
+                {hm.frequency ? ` · ${hm.frequency}` : ''}
+              </Text>
+            ))
+          ) : null}
           {(activeNote.historicalContext?.length ?? 0) > 0 ? (
             activeNote.historicalContext!.map(item => (
               <Text key={item} style={styles.bodyLine}>• {item}</Text>
             ))
-          ) : (
+          ) : (activeNote.homeMedications?.length ?? 0) === 0 ? (
             <Text style={styles.quickHint}>
               None recorded yet. Tap to add:
             </Text>
-          )}
+          ) : null}
           <View style={styles.quickChipRow}>
             {['Diabetes', 'Hypertension', 'Asthma', 'Cardiac Hx', 'Metformin 500 mg daily', 'Ecosprin 75 mg daily'].map(chip => (
               <TouchableOpacity
@@ -768,14 +799,20 @@ export default function NoteScreen({ navigation, route }: Props) {
                             style={styles.input}
                             keyboardType="decimal-pad"
                             value={entry.dosage.value !== null && entry.dosage.value !== undefined ? String(entry.dosage.value) : ''}
-                            onChangeText={val =>
+                            onChangeText={val => {
+                              const nextVal = val.trim() ? Number(val) : null;
+                              const nextDose =
+                                nextVal !== null && Number.isFinite(nextVal)
+                                  ? `${nextVal} ${entry.dosage.unit || ''}`.trim()
+                                  : null;
                               updateDraftEntry(index, {
                                 dosage: {
                                   ...entry.dosage,
-                                  value: val.trim() ? Number(val) : null,
+                                  value: nextVal,
                                 },
-                              })
-                            }
+                                dose: nextDose,
+                              });
+                            }}
                           />
                         </View>
                         <View style={styles.inlineHalf}>
@@ -783,11 +820,17 @@ export default function NoteScreen({ navigation, route }: Props) {
                           <TextInput
                             style={styles.input}
                             value={entry.dosage.unit}
-                            onChangeText={val =>
+                            onChangeText={val => {
+                              const nextDose =
+                                entry.dosage.value !== null && entry.dosage.value !== undefined
+                                  ? `${entry.dosage.value} ${val}`.trim()
+                                  : null;
                               updateDraftEntry(index, {
                                 dosage: { ...entry.dosage, unit: val },
-                              })
-                            }
+                                unit: val,
+                                dose: nextDose,
+                              });
+                            }}
                           />
                         </View>
                       </View>
@@ -796,10 +839,13 @@ export default function NoteScreen({ navigation, route }: Props) {
                           <Text style={styles.fieldLabel}>ROUTE</Text>
                           <TextInput
                             style={styles.input}
-                            value={entry.dosage.route}
+                            value={entry.dosage.route === 'UNSPECIFIED' ? '' : entry.dosage.route}
+                            placeholder="e.g. PO, IV, SL, Nebulized"
+                            placeholderTextColor={colors.textMuted}
                             onChangeText={val =>
                               updateDraftEntry(index, {
-                                dosage: { ...entry.dosage, route: val.toUpperCase() },
+                                dosage: { ...entry.dosage, route: val.trim() || 'UNSPECIFIED' },
+                                route: val.trim() || 'UNSPECIFIED',
                               })
                             }
                           />
@@ -809,7 +855,7 @@ export default function NoteScreen({ navigation, route }: Props) {
                           <TextInput
                             style={styles.input}
                             value={entry.effectiveTime}
-                            onChangeText={val => updateDraftEntry(index, { effectiveTime: val })}
+                            onChangeText={val => updateDraftEntry(index, { effectiveTime: val, timing: val })}
                           />
                         </View>
                       </View>
@@ -825,15 +871,21 @@ export default function NoteScreen({ navigation, route }: Props) {
                       <View style={styles.eventDetails}>
                         <Text style={styles.detailLabel}>DOSE</Text>
                         <Text style={styles.detailValue}>
-                          {entry.dosage.value !== null && entry.dosage.value !== undefined
-                            ? `${entry.dosage.value} ${entry.dosage.unit}`
-                            : 'Unspecified'}
+                          {formatDoseLabel(entry) || 'Not stated'}
                         </Text>
                       </View>
                       <View style={styles.eventDetails}>
                         <Text style={styles.detailLabel}>ROUTE</Text>
-                        <Text style={styles.detailValue}>{entry.dosage.route || 'Unspecified'}</Text>
+                        <Text style={styles.detailValue}>
+                          {formatRouteLabel(entry.dosage.route || entry.route) || 'Not stated'}
+                        </Text>
                       </View>
+                      {entry.frequency ? (
+                        <View style={styles.eventDetails}>
+                          <Text style={styles.detailLabel}>FREQ</Text>
+                          <Text style={styles.detailValue}>{entry.frequency}</Text>
+                        </View>
+                      ) : null}
                       {entry.reason ? <Text style={styles.bodyLine}>Reason: {entry.reason}</Text> : null}
                       <Text style={styles.bodyLine}>Time: {entry.effectiveTime}</Text>
                     </>

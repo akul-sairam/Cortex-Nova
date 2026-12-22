@@ -22,6 +22,7 @@ export type ParamedicAccessState = {
   requestId: string | null;
   claimSecret: string | null;
   accessToken: string | null;
+  tokenAlreadyClaimed?: boolean;
   rejectionReason: string | null;
   approvedAt: string | null;
   updatedAt: string;
@@ -105,6 +106,7 @@ function normalizeState(raw: unknown, fallbackDeviceId: string): ParamedicAccess
     requestId: typeof parsed.requestId === 'string' ? parsed.requestId : null,
     claimSecret: typeof parsed.claimSecret === 'string' ? parsed.claimSecret : null,
     accessToken: typeof parsed.accessToken === 'string' ? parsed.accessToken : null,
+    tokenAlreadyClaimed: Boolean(parsed.tokenAlreadyClaimed),
     rejectionReason:
       typeof parsed.rejectionReason === 'string' ? parsed.rejectionReason : null,
     approvedAt: typeof parsed.approvedAt === 'string' ? parsed.approvedAt : null,
@@ -213,19 +215,39 @@ export async function checkAccessStatus(
     claim_secret: current.claimSecret,
   });
 
-  if (resp.status === 'APPROVED' && resp.access_token) {
-    const approved = await saveParamedicAccess({
-      ...current,
-      status: 'APPROVED',
-      accessToken: resp.access_token,
-      rejectionReason: null,
-      approvedAt: new Date().toISOString(),
-    });
-    await saveProfile({
-      clinicianName: approved.name,
-      unitCallSign: approved.hospital,
-    }).catch(() => {});
-    return approved;
+  if (resp.status === 'APPROVED') {
+    if (resp.access_token) {
+      const approved = await saveParamedicAccess({
+        ...current,
+        status: 'APPROVED',
+        accessToken: resp.access_token,
+        tokenAlreadyClaimed: false,
+        rejectionReason: null,
+        approvedAt: new Date().toISOString(),
+      });
+      await saveProfile({
+        clinicianName: approved.name,
+        unitCallSign: approved.hospital,
+      }).catch(() => {});
+      return approved;
+    }
+    if (current.accessToken) {
+      return saveParamedicAccess({
+        ...current,
+        status: 'APPROVED',
+        tokenAlreadyClaimed: false,
+        rejectionReason: null,
+      });
+    }
+    if (resp.token_already_claimed) {
+      return saveParamedicAccess({
+        ...current,
+        status: 'PENDING',
+        tokenAlreadyClaimed: true,
+        accessToken: null,
+      });
+    }
+    throw new Error('Approved response did not include an access token.');
   }
 
   if (resp.status === 'REJECTED') {
@@ -299,6 +321,7 @@ export async function resetToEditAccessRequest(): Promise<ParamedicAccessState> 
     requestId: null,
     claimSecret: null,
     accessToken: null,
+    tokenAlreadyClaimed: false,
     rejectionReason: null,
   });
 }
