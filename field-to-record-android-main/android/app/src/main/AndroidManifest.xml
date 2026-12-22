@@ -3,8 +3,6 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Read-only connectivity status (no INTERNET permission; zero data leaves the device). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Local offline-sync reminder notification (no cloud/FCM push). -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Local on-device notification when offline past the configured threshold (Android 13+). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 

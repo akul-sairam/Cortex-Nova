@@ -400,55 +400,72 @@ test('dispatchGeneratedJson deduplicates History amendments and queues same root
   expect(queue.pending[0].title).toBe('Amended note v2');
 });
 
-test('offline reminder triggers only when offline duration strictly exceeds cutoff', () => {
+test('offline reminder triggers only when offline > 2 min with unsent records', () => {
   const base = 1_000_000;
-  expect(getOfflineDurationMs(base, base + 40_000)).toBe(40_000);
-  // At exactly 40s (not exceeded), do not notify.
+  const twoMin = 2 * 60_000;
+  expect(getOfflineDurationMs(base, base + twoMin)).toBe(twoMin);
+  // At exactly 2 minutes (not exceeded), do not notify.
   expect(
     shouldSendOfflineReminder({
       isOnline: false,
-      lastOnlineAt: base,
-      nowMs: base + 40_000,
-      cutoffMs: 40_000,
+      lastConnectedTime: base,
+      nowMs: base + twoMin,
+      unsentCount: 1,
+      cutoffMs: twoMin,
       alreadyNotified: false,
     }),
   ).toBe(false);
-  // Past 40s offline, send notification.
+  // Past 2 minutes offline with an unsent record, send notification.
   expect(
     shouldSendOfflineReminder({
       isOnline: false,
-      lastOnlineAt: base,
-      nowMs: base + 41_000,
-      cutoffMs: 40_000,
+      lastConnectedTime: base,
+      nowMs: base + twoMin + 1_000,
+      unsentCount: 1,
+      cutoffMs: twoMin,
       alreadyNotified: false,
     }),
   ).toBe(true);
+  // Empty queue never triggers a notification even past 2 minutes.
+  expect(
+    shouldSendOfflineReminder({
+      isOnline: false,
+      lastConnectedTime: base,
+      nowMs: base + twoMin + 60_000,
+      unsentCount: 0,
+      cutoffMs: twoMin,
+      alreadyNotified: false,
+    }),
+  ).toBe(false);
   // Never spam again during same offline episode.
   expect(
     shouldSendOfflineReminder({
       isOnline: false,
-      lastOnlineAt: base,
-      nowMs: base + 90_000,
-      cutoffMs: 40_000,
+      lastConnectedTime: base,
+      nowMs: base + twoMin + 60_000,
+      unsentCount: 2,
+      cutoffMs: twoMin,
       alreadyNotified: true,
     }),
   ).toBe(false);
-  // Never notify when online or lastOnlineAt unknown.
+  // Never notify when online or lastConnectedTime unknown.
   expect(
     shouldSendOfflineReminder({
       isOnline: true,
-      lastOnlineAt: base,
-      nowMs: base + 90_000,
-      cutoffMs: 40_000,
+      lastConnectedTime: base,
+      nowMs: base + twoMin + 60_000,
+      unsentCount: 1,
+      cutoffMs: twoMin,
       alreadyNotified: false,
     }),
   ).toBe(false);
   expect(
     shouldSendOfflineReminder({
       isOnline: false,
-      lastOnlineAt: null,
-      nowMs: base + 90_000,
-      cutoffMs: 40_000,
+      lastConnectedTime: null,
+      nowMs: base + twoMin + 60_000,
+      unsentCount: 1,
+      cutoffMs: twoMin,
       alreadyNotified: false,
     }),
   ).toBe(false);

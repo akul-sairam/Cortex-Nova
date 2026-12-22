@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AppState,
   Modal,
@@ -16,8 +16,6 @@ import StatusBadge from './StatusBadge';
 import { colors, spacing, font, radius } from '../theme';
 
 const LAST_ONLINE_KEY = 'last-online-at-v1';
-// Testing threshold: 1 minute. Increase later (e.g., 30 * 60_000 for 30 min).
-const OFFLINE_ALERT_THRESHOLD_MS = 60_000;
 
 type Props = {
   pendingCount: number;
@@ -58,46 +56,15 @@ export default function TopStatusHeader({
   const [lastOnlineAt, setLastOnlineAt] = useState<number | null>(null);
   const [viewerVisible, setViewerVisible] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const offlineSinceRef = useRef<number | null>(null);
-  const offlineAlertSentRef = useRef(false);
 
-  const maybeNotifyOffline = useCallback((connected: boolean, nowMs: number) => {
-    if (connected) {
-      offlineSinceRef.current = null;
-      if (offlineAlertSentRef.current) {
-        offlineAlertSentRef.current = false;
-        PdfExport.cancelOfflineNotification().catch(() => {});
-      }
-      return;
-    }
-    if (offlineSinceRef.current === null) {
-      offlineSinceRef.current = nowMs;
-      return;
-    }
-    if (
-      !offlineAlertSentRef.current &&
-      nowMs - offlineSinceRef.current >= OFFLINE_ALERT_THRESHOLD_MS
-    ) {
-      offlineAlertSentRef.current = true;
-      PdfExport.showOfflineNotification(
-        'No internet connection',
-        'You have not been connected to the internet for a long period.',
-      ).catch(() => {});
+  const applyNetworkStatus = useCallback((status: NetworkStatusEvent) => {
+    setNetworkStatus(status);
+    const ts = status.checkedAtMs ?? Date.now();
+    if (status.connected) {
+      setLastOnlineAt(ts);
+      AsyncStorage.setItem(LAST_ONLINE_KEY, String(ts)).catch(() => {});
     }
   }, []);
-
-  const applyNetworkStatus = useCallback(
-    (status: NetworkStatusEvent) => {
-      setNetworkStatus(status);
-      const ts = status.checkedAtMs ?? Date.now();
-      if (status.connected) {
-        setLastOnlineAt(ts);
-        AsyncStorage.setItem(LAST_ONLINE_KEY, String(ts)).catch(() => {});
-      }
-      maybeNotifyOffline(status.connected, ts);
-    },
-    [maybeNotifyOffline],
-  );
 
   const refreshNetwork = useCallback(async () => {
     setRefreshing(true);

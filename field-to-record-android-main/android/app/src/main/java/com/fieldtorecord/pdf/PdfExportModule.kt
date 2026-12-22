@@ -3,9 +3,6 @@ package com.fieldtorecord.pdf
 import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -18,7 +15,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -28,8 +24,6 @@ import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.provider.Settings
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.ActivityEventListener
@@ -1990,7 +1984,7 @@ class PdfExportModule(
         val cm = reactContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val activeNetwork = cm?.activeNetwork
         val network = if (activeNetwork != null && activeNetwork == lostNetwork) null else activeNetwork
-        val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+        val caps = if (network != null) cm?.getNetworkCapabilities(network) else null
         val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         val transport = when {
@@ -2057,90 +2051,6 @@ class PdfExportModule(
         networkMonitorCount = 0
         if (cb != null && cm != null) {
             runCatching { cm.unregisterNetworkCallback(cb) }
-        }
-    }
-
-    @ReactMethod
-    fun showOfflineReminderNotification(title: String, body: String, promise: Promise) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val granted = ContextCompat.checkSelfPermission(
-                    reactContext,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                ) == PackageManager.PERMISSION_GRANTED
-                if (!granted) {
-                    promise.resolve(false)
-                    return
-                }
-            }
-            val manager = NotificationManagerCompat.from(reactContext)
-            if (!manager.areNotificationsEnabled()) {
-                promise.resolve(false)
-                return
-            }
-            ensureOfflineNotificationChannel()
-            val launchIntent = reactContext.packageManager
-                .getLaunchIntentForPackage(reactContext.packageName)
-                ?.apply {
-                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                }
-            val contentIntent = launchIntent?.let {
-                PendingIntent.getActivity(
-                    reactContext,
-                    OFFLINE_REMINDER_NOTIFICATION_ID,
-                    it,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
-            val smallIcon = if (reactContext.applicationInfo.icon != 0) {
-                reactContext.applicationInfo.icon
-            } else {
-                android.R.drawable.stat_notify_sync
-            }
-            val notification = NotificationCompat.Builder(reactContext, OFFLINE_REMINDER_CHANNEL_ID)
-                .setSmallIcon(smallIcon)
-                .setContentTitle(title)
-                .setContentText(body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setAutoCancel(true)
-                .apply {
-                    if (contentIntent != null) {
-                        setContentIntent(contentIntent)
-                    }
-                }
-                .build()
-            manager.notify(OFFLINE_REMINDER_NOTIFICATION_ID, notification)
-            promise.resolve(true)
-        } catch (t: Throwable) {
-            promise.reject("NOTIFICATION_ERROR", t.message ?: "Could not show notification", t)
-        }
-    }
-
-    @ReactMethod
-    fun cancelOfflineReminderNotification(promise: Promise) {
-        try {
-            NotificationManagerCompat.from(reactContext).cancel(OFFLINE_REMINDER_NOTIFICATION_ID)
-            promise.resolve(true)
-        } catch (_: Throwable) {
-            promise.resolve(false)
-        }
-    }
-
-    private fun ensureOfflineNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = reactContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                ?: return
-            if (nm.getNotificationChannel(OFFLINE_REMINDER_CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    OFFLINE_REMINDER_CHANNEL_ID,
-                    "Offline Sync Reminders",
-                    NotificationManager.IMPORTANCE_HIGH,
-                ).apply {
-                    description = "Reminds you to reconnect so pending records reach the hospital."
-                }
-                nm.createNotificationChannel(channel)
-            }
         }
     }
 
@@ -2326,8 +2236,6 @@ class PdfExportModule(
         const val MAX_WAV_DATA_BYTES = 16000L * 2L * 1800L
         const val DEVICE_CREDENTIAL_REQUEST_CODE = 4208
         const val WHISPER_IMPORT_REQUEST_CODE = 4209
-        const val OFFLINE_REMINDER_NOTIFICATION_ID = 4210
-        const val OFFLINE_REMINDER_CHANNEL_ID = "cortex_nova_offline_sync"
         const val STALE_RECORDING_MAX_AGE_MS = 24L * 60L * 60L * 1000L
         const val WHISPER_SMALL_MODEL_BYTES = 190098681L
         const val WHISPER_SMALL_MODEL_SHA256 = "BFDFF4894DCB76BBF647D56263EA2A96645423F1669176F4844A1BF8E478AD30"

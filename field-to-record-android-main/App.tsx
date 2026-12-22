@@ -27,7 +27,6 @@ import { countPendingDrafts, loadHistoryLockEnabled } from './src/storage';
 import {
   loadServerEndpoint,
   loadServerQueueState,
-  promotePendingToSent,
   saveServerEndpoint,
   subscribeServerQueue,
   syncServerQueue,
@@ -35,9 +34,9 @@ import {
 } from './src/serverQueue';
 import { PdfExport } from './src/native/PdfExport';
 import {
-  getOfflineDurationMs,
   LAST_ONLINE_STORAGE_KEY,
   OFFLINE_REMINDER_CUTOFF_MS,
+  OFFLINE_REMINDER_MESSAGE,
   shouldSendOfflineReminder,
 } from './src/utils/offlineReminder';
 import TopStatusHeader from './src/components/TopStatusHeader';
@@ -210,16 +209,15 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
       return;
     }
     const targetEndpoint = (endpointOverride ?? (await loadServerEndpoint())).trim();
+    if (!targetEndpoint) {
+      // Server integration is not built yet; keep records queued locally.
+      return;
+    }
     syncingQueueRef.current = true;
     setSyncingQueue(true);
     try {
-      if (targetEndpoint) {
-        const result = await syncServerQueue(targetEndpoint);
-        setQueueState(result.state);
-      } else {
-        const updated = await promotePendingToSent();
-        setQueueState(updated);
-      }
+      const result = await syncServerQueue(targetEndpoint);
+      setQueueState(result.state);
     } finally {
       syncingQueueRef.current = false;
       setSyncingQueue(false);
@@ -313,55 +311,65 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
     };
   }, []);
 
-  // Track last-online time and trigger a local reminder once offline duration > cutoff (40s dev).
+  // Track lastConnectedTime and trigger a local reminder once offline duration > 3 hrs
+  // AND the persistent local queue contains at least one unsent record.
   useEffect(() => {
-    const checkOfflineReminder = (online: boolean | null, checkedAtMs?: number) => {
-      if (online === true) {
-        const ts = checkedAtMs ?? Date.now();
+    const evaluateOfflineReminder = () => {
+      const unsentCount = pendingQueueCountRef.current;
+
+      if (isOnline === true) {
+        const ts = Date.now();
         lastOnlineAtRef.current = ts;
         AsyncStorage.setItem(LAST_ONLINE_STORAGE_KEY, String(ts)).catch(() => {});
-        if (offlineNotifiedRef.current) {
-          offlineNotifiedRef.current = false;
-        }
-        PdfExport.cancelOfflineReminderNotification().catch(() => {});
+        offlineNotifiedRef.current = false;
+        PdfExport.cancelOfflineNotification().catch(() => {});
+        prevOnlineRef.current = true;
         return;
       }
-      if (online === false) {
+
+      if (isOnline === false) {
+        // When losing internet access, save the time it was last connected.
+        if (prevOnlineRef.current !== false && lastOnlineAtRef.current === null) {
+          const ts = Date.now();
+          lastOnlineAtRef.current = ts;
+          AsyncStorage.setItem(LAST_ONLINE_STORAGE_KEY, String(ts)).catch(() => {});
+        }
+        prevOnlineRef.current = false;
+
+        // Cancel any pending reminder if the queue becomes empty.
+        if (unsentCount <= 0) {
+          PdfExport.cancelOfflineNotification().catch(() => {});
+          return;
+        }
+
         const nowMs = Date.now();
         if (
           shouldSendOfflineReminder({
-            isOnline: online,
-            lastOnlineAt: lastOnlineAtRef.current,
+            isOnline,
+            lastConnectedTime: lastOnlineAtRef.current,
             nowMs,
+            unsentCount,
             cutoffMs: OFFLINE_REMINDER_CUTOFF_MS,
             alreadyNotified: offlineNotifiedRef.current,
           })
         ) {
           offlineNotifiedRef.current = true;
-          const offlineSecs = Math.round(
-            getOfflineDurationMs(lastOnlineAtRef.current, nowMs) / 1000,
-          );
-          const pendingCnt = pendingQueueCountRef.current;
-          const body =
-            pendingCnt > 0
-              ? `Offline for ${offlineSecs}s. Connect to the internet so ${pendingCnt} pending record${pendingCnt === 1 ? '' : 's'} can reach the hospital.`
-              : `Offline for ${offlineSecs}s. Connect to the internet so handover records can reach the hospital.`;
-          PdfExport.showOfflineReminderNotification(
+          PdfExport.showOfflineNotification(
             'Reconnect to internet',
-            body,
+            OFFLINE_REMINDER_MESSAGE,
           ).catch(() => {});
         }
       }
     };
 
-    checkOfflineReminder(isOnline);
+    evaluateOfflineReminder();
     const reminderId = setInterval(() => {
       if (AppState.currentState === 'active') {
-        checkOfflineReminder(isOnline);
+        evaluateOfflineReminder();
       }
     }, 5000);
     return () => clearInterval(reminderId);
-  }, [isOnline]);
+  }, [isOnline, queueState.pending.length]);
 
   // Continuously check internet status while foregrounded and move pending
   // records to Sent whenever online (keeps in Pending while offline).
