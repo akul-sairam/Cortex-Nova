@@ -88,7 +88,7 @@ android {
     }
     sourceSets {
         main {
-            assets.srcDir(layout.buildDirectory.dir("generated/whisperAssets"))
+            assets.srcDir(layout.buildDirectory.dir("generated/whisperAssets").get().asFile)
         }
     }
     testOptions {

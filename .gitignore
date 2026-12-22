@@ -4,7 +4,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
-
+discuss/
 # Offline model weights & local ledger data
 speech-to-text-engine-main/models/
 Field-to-Record-main/models/

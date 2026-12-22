@@ -1030,8 +1030,15 @@ class PdfExportModule(
                 )
             }
         }
+        // Release Silero VAD immediately after segmentation so peak RAM stays minimal.
+        synchronized(medAsrSessionLock) {
+            runCatching { sileroVad?.close() }
+            sileroVad = null
+        }
 
         // Branch B: On-device Whisper small.en (GGML Q5_1 via whisper.cpp) with EMS initial_prompt.
+        // In AUTO mode, Option 3 runs sequential two-pass: Whisper Pass 1 -> whisper_free() ->
+        // targeted MedASR Pass 2 on flagged clinical/empty chunks -> close ONNX session.
         val normalizedMode = engineMode.trim().uppercase()
         val whisperFile = if (normalizedMode == "MEDASR") null else findWhisperModelFile()
         if (whisperFile != null && WhisperEngine.nativeLoaded) {
@@ -1042,40 +1049,101 @@ class PdfExportModule(
             }
             val initialPrompt = WhisperEngine.buildEmsInitialPrompt(promptTerms, customTerms)
             val totalChunks = max(1, chunks.size)
-            val segments = ArrayList<String>(chunks.size)
+            val whisperSegments = ArrayList<String>(chunks.size)
+            val verifyIndices = ArrayList<Int>()
+            var whisperSucceeded = false
+
             synchronized(medAsrSessionLock) {
                 if (whisperEngine.loadModel(whisperFile)) {
-                    for ((index, chunk) in chunks.withIndex()) {
-                        if (medAsrCancelRequested) {
-                            throw IllegalStateException("Transcription cancelled by user")
+                    whisperSucceeded = true
+                    try {
+                        for ((index, chunk) in chunks.withIndex()) {
+                            if (medAsrCancelRequested) {
+                                throw IllegalStateException("Transcription cancelled by user")
+                            }
+                            var rawText = ""
+                            if (chunk.size >= WINDOW_SIZE) {
+                                val leveled = MedAsrAudioPreprocessor.normalizeChunkAudio(chunk)
+                                rawText = whisperEngine.transcribe(leveled, initialPrompt)
+                            }
+                            whisperSegments.add(rawText)
+                            if (
+                                normalizedMode == "AUTO" &&
+                                TwoPassEnsembleHelper.shouldVerifyChunkWithMedAsr(rawText, chunk.size, SAMPLE_RATE)
+                            ) {
+                                verifyIndices.add(index)
+                            }
+                            emitDeviceEvent("MedAsrProgress", Arguments.createMap().apply {
+                                putInt("chunkIndex", index + 1)
+                                putInt("totalChunks", totalChunks)
+                                putDouble("fraction", (index + 1).toDouble() / totalChunks.toDouble())
+                            })
                         }
-                        if (chunk.size >= WINDOW_SIZE) {
-                            val leveled = MedAsrAudioPreprocessor.normalizeChunkAudio(chunk)
-                            val rawText = whisperEngine.transcribe(leveled, initialPrompt)
-                            if (rawText.isNotBlank()) {
-                                segments.add(rawText)
+                    } finally {
+                        // Free Whisper context BEFORE Pass-2 MedASR loads (peak RAM = max, never sum).
+                        runCatching { whisperEngine.close() }
+                    }
+                }
+            }
+
+            if (whisperSucceeded) {
+                val finalSegments = whisperSegments.toMutableList()
+                val alternateTexts = ArrayList<String>()
+                var ranPass2 = false
+
+                if (verifyIndices.isNotEmpty()) {
+                    runCatching {
+                        val decoder = loadMedAsrDecoder(vocabulary, lexicon, customTerms)
+                        val modelFile = copyMedAsrModel()
+                        synchronized(medAsrSessionLock) {
+                            val session = getOrCreateMedAsrSession(environment, modelFile)
+                            try {
+                                for (idx in verifyIndices) {
+                                    if (medAsrCancelRequested) {
+                                        throw IllegalStateException("Transcription cancelled by user")
+                                    }
+                                    val chunk = chunks[idx]
+                                    if (chunk.size < WINDOW_SIZE) continue
+                                    val leveledChunk = MedAsrAudioPreprocessor.normalizeChunkAudio(chunk)
+                                    val medRes = runMedAsrChunkDetailed(
+                                        leveledChunk, filters, vocabulary, decoder, environment, session,
+                                    )
+                                    val (chosen, alts) = TwoPassEnsembleHelper.mergeChunkTranscript(
+                                        finalSegments[idx], medRes.text,
+                                    )
+                                    finalSegments[idx] = chosen
+                                    alternateTexts.addAll(alts)
+                                    ranPass2 = true
+                                }
+                            } finally {
+                                // Release ONNX session immediately after targeted slice verification.
+                                runCatching { medAsrSession?.close() }
+                                runCatching { medAsrSessionOptions?.close() }
+                                medAsrSession = null
+                                medAsrSessionOptions = null
                             }
                         }
-                        emitDeviceEvent("MedAsrProgress", Arguments.createMap().apply {
-                            putInt("chunkIndex", index + 1)
-                            putInt("totalChunks", totalChunks)
-                            putDouble("fraction", (index + 1).toDouble() / totalChunks.toDouble())
-                        })
                     }
-                    val merged = MedAsrClinicalItn.normalize(
-                        MedAsrAudioPreprocessor.mergeSegments(segments),
-                        lexicon,
-                        customTerms,
-                    )
-                    return MedAsrDecodeResult(
-                        text = merged,
-                        nBest = listOf(MedAsrAlternative(text = merged, score = 0.0, scoreGap = 0.0)),
-                        uncertainWords = emptyList(),
-                        dspMetrics = dspResult,
-                        vadMetrics = vadMetrics,
-                        engineUsed = "whisper:${whisperFile.name}",
-                    )
                 }
+
+                val merged = MedAsrClinicalItn.normalize(
+                    MedAsrAudioPreprocessor.mergeSegments(finalSegments.filter { it.isNotBlank() }),
+                    lexicon,
+                    customTerms,
+                )
+                val nBest = linkedSetOf(merged).apply {
+                    alternateTexts.filter { it.isNotBlank() && !it.equals(merged, ignoreCase = true) }.forEach { add(it) }
+                }.mapIndexed { idx, txt ->
+                    MedAsrAlternative(text = txt, score = 0.0, scoreGap = idx.toDouble())
+                }
+                return MedAsrDecodeResult(
+                    text = merged,
+                    nBest = nBest,
+                    uncertainWords = emptyList(),
+                    dspMetrics = dspResult,
+                    vadMetrics = vadMetrics,
+                    engineUsed = if (ranPass2) "ensemble:whisper+medasr" else "whisper:${whisperFile.name}",
+                )
             }
         }
 
