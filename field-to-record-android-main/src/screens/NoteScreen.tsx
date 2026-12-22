@@ -205,7 +205,7 @@ export default function NoteScreen({ navigation, route }: Props) {
         status: 'pending',
         transcript,
       });
-      Alert.alert('Saved locally', 'Draft saved locally. Open History to seal on-device.');
+      Alert.alert('Draft saved', 'Saved on this phone. Open Patients to finish it later.');
       navigation.popToTop();
     } catch (e) {
       Alert.alert('Could not save draft', String(e));
@@ -232,9 +232,9 @@ export default function NoteScreen({ navigation, route }: Props) {
         audioPath: note?.audioPath ?? audioPath,
         audioSha256: note?.audioSha256 ?? audioSha256,
       });
-      Alert.alert('Sealed on-device', `Record sealed in local SHA-256 ledger as ${sealed.encounterId}.`);
+      Alert.alert('Saved', 'Patient handover saved on this phone.');
     } catch (e) {
-      Alert.alert('Seal failed', e instanceof Error ? e.message : String(e));
+      Alert.alert('Save failed', e instanceof Error ? e.message : String(e));
     } finally {
       setSealing(false);
     }
@@ -321,10 +321,8 @@ export default function NoteScreen({ navigation, route }: Props) {
         audioSha256: note?.audioSha256 ?? audioSha256,
       });
       Alert.alert(
-        reviewStatus === 'APPROVED' ? 'Signed off' : 'Amendment saved',
-        sealed && updated.encounterId
-          ? `Recorded append-only ledger version ${updated.encounterId}.`
-          : 'Saved updated offline draft locally.',
+        reviewStatus === 'APPROVED' ? 'Signed off' : 'Changes saved',
+        'Patient handover updated.',
       );
     } catch (e) {
       Alert.alert('Save failed', e instanceof Error ? e.message : String(e));
@@ -338,12 +336,12 @@ export default function NoteScreen({ navigation, route }: Props) {
       <View style={styles.container}>
         <ScrollView contentContainerStyle={styles.content}>
           <ErrorState
-            title="Extraction failed"
+            title="Could not create handover"
             message={error}
-            hint="Could not extract this note on-device. Try again or save the transcript locally as a draft."
+            hint="Try again, or save this note as a draft."
             onRetry={() => load(true)}
           />
-          <Button title="SAVE OFFLINE DRAFT" variant="outline" onPress={handleSaveDraft} />
+          <Button title="Save Draft" variant="outline" onPress={handleSaveDraft} />
         </ScrollView>
       </View>
     );
@@ -353,14 +351,13 @@ export default function NoteScreen({ navigation, route }: Props) {
     return (
       <View style={styles.center}>
         <ActivityIndicator color={colors.primary} size="large" />
-        <Text style={styles.loadingText}>Extracting structured handover…</Text>
+        <Text style={styles.loadingText}>Creating handover…</Text>
       </View>
     );
   }
 
   const activeNote = editing && draftNote ? draftNote : note;
   const replayPath = activeNote.audioPath ?? audioPath;
-  const replaySha = activeNote.audioSha256 ?? audioSha256;
   const toggleReplay = async () => {
     if (!replayPath) {
       return;
@@ -382,11 +379,7 @@ export default function NoteScreen({ navigation, route }: Props) {
   };
   const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
   const isTampered = currentVerificationValid === false;
-  const isVerifiedSeal = hasSeal && currentVerificationValid === true;
   const sourceTranscript = activeNote.transcript || transcript;
-  const shortHash = note.auditHash
-    ? `${note.auditHash.slice(0, 20)}${note.auditHash.length > 32 ? `…${note.auditHash.slice(-10)}` : ''}`
-    : 'UNSEALED-OFFLINE';
   const patientSummary = formatPatientSummary(activeNote.patient);
 
   const handleAddPriorHistory = async (rawValue: string) => {
@@ -422,12 +415,11 @@ export default function NoteScreen({ navigation, route }: Props) {
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.kicker}>STRUCTURED HANDOVER</Text>
         <Text style={styles.title}>{summarize(activeNote)}</Text>
 
         <View style={styles.topActionRow}>
           <StatusBadge
-            label={`REVIEW: ${activeNote.reviewStatus || 'PENDING'}`}
+            label={activeNote.reviewStatus === 'APPROVED' ? 'Signed Off' : 'Review Needed'}
             tone={activeNote.reviewStatus === 'APPROVED' ? 'success' : 'warning'}
           />
           {!editing ? (
@@ -435,92 +427,83 @@ export default function NoteScreen({ navigation, route }: Props) {
               style={styles.editToggle}
               onPress={beginEdit}
               accessibilityRole="button"
-              accessibilityLabel="Edit structured note">
-              <Text style={styles.editToggleText}>EDIT NOTE</Text>
+              accessibilityLabel="Edit note">
+              <Text style={styles.editToggleText}>Edit</Text>
             </TouchableOpacity>
           ) : null}
         </View>
-        {replayPath ? (
-          <Card>
-            <Button
-              title={playingAudio ? 'STOP AUDIO REPLAY' : 'PLAY SAVED AUDIO'}
-              variant="secondary"
-              onPress={toggleReplay}
-            />
-            {replaySha ? (
-              <Text style={styles.identityLabel}>AUDIO SHA-256: {replaySha.slice(0, 16)}…</Text>
-            ) : null}
+
+        {isTampered ? (
+          <Card style={styles.auditCardTampered}>
+            <StatusBadge label="Warning" tone="danger" />
+            <Text style={styles.alertLine}>Record integrity issue — contact admin</Text>
+          </Card>
+        ) : null}
+
+        {activeNote.allergyMedicationConflicts && activeNote.allergyMedicationConflicts.length > 0 ? (
+          <Card style={styles.conflictCard}>
+            <StatusBadge label="Allergy–Drug Conflict" tone="danger" />
+            {activeNote.allergyMedicationConflicts.map((c, idx) => (
+              <Text key={`${c.medication}-${c.allergen}-${idx}`} style={styles.conflictLine}>
+                {c.medication.toUpperCase()} conflicts with {c.allergen.toUpperCase()} allergy ({c.severity})
+              </Text>
+            ))}
+            <Text style={styles.conflictHint}>
+              Review and confirm before signing off.
+            </Text>
+          </Card>
+        ) : null}
+
+        {activeNote.allergiesStructured && activeNote.allergiesStructured.length > 0 ? (
+          <Card style={styles.alertCard}>
+            <StatusBadge label="Allergies" tone="danger" />
+            {activeNote.allergiesStructured.map((alg, idx) => (
+              <Text key={`${alg.allergen}-${idx}`} style={styles.alertLine}>
+                • {alg.allergen}
+                {alg.reaction ? ` — ${alg.reaction}` : ''} ({alg.severity})
+              </Text>
+            ))}
+          </Card>
+        ) : null}
+
+        {activeNote.alerts && activeNote.alerts.length > 0 ? (
+          <Card style={styles.alertCard}>
+            <StatusBadge label="Critical Alerts" tone="danger" />
+            {activeNote.alerts.map(alertText => (
+              <Text key={alertText} style={styles.alertLine}>! {alertText}</Text>
+            ))}
           </Card>
         ) : null}
 
         <Card style={styles.identityCard}>
-          <View style={styles.identityRow}>
-            <Text style={styles.identityLabel}>INCIDENT</Text>
-            <Text style={styles.identityValue}>{activeNote.encounterId || 'Not assigned'}</Text>
-          </View>
-          {activeNote.supersedes ? (
-            <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>AMENDS</Text>
-              <Text style={styles.identityValue}>{activeNote.supersedes}</Text>
-            </View>
-          ) : null}
-          {activeNote.unit ? (
-            <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>UNIT</Text>
-              <Text style={styles.identityValue}>{activeNote.unit}</Text>
-            </View>
-          ) : null}
-          {activeNote.clinician ? (
-            <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>CLINICIAN</Text>
-              <Text style={styles.identityValue}>{activeNote.clinician}</Text>
-            </View>
-          ) : null}
-          {activeNote.timestamp ? (
-            <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>TIME</Text>
-              <Text style={styles.identityValue}>{formatReadableTime(activeNote.timestamp)}</Text>
-            </View>
-          ) : null}
-          {activeNote.recordMetadata?.record_start_time ? (
-            <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>REC START</Text>
-              <Text style={styles.identityValue}>{activeNote.recordMetadata.record_start_time}</Text>
-            </View>
-          ) : null}
+          <Text style={styles.cardHeading}>Patient Summary</Text>
           {patientSummary ? (
             <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>PATIENT</Text>
+              <Text style={styles.identityLabel}>Patient</Text>
               <Text style={styles.identityValue}>{patientSummary}</Text>
             </View>
           ) : null}
           {activeNote.patient?.name ? (
             <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>NAME</Text>
+              <Text style={styles.identityLabel}>Name</Text>
               <Text style={styles.identityValue}>{activeNote.patient.name}</Text>
             </View>
           ) : null}
-          {activeNote.patient?.patient_id ? (
+          {activeNote.chiefComplaint ? (
             <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>MRN / ID</Text>
-              <Text style={styles.identityValue}>{activeNote.patient.patient_id}</Text>
+              <Text style={styles.identityLabel}>Chief Complaint</Text>
+              <Text style={styles.identityValue}>{activeNote.chiefComplaint}</Text>
             </View>
           ) : null}
           {activeNote.patient?.allergy_status ? (
             <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>ALLERGIES</Text>
+              <Text style={styles.identityLabel}>Allergies</Text>
               <Text style={styles.identityValue}>{activeNote.patient.allergy_status}</Text>
-            </View>
-          ) : null}
-          {activeNote.patient?.dob ? (
-            <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>DOB</Text>
-              <Text style={styles.identityValue}>{activeNote.patient.dob}</Text>
             </View>
           ) : null}
           {activeNote.patient?.pregnancy_status ? (
             <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>PREGNANCY</Text>
+              <Text style={styles.identityLabel}>Pregnancy</Text>
               <Text style={styles.identityValue}>
                 {activeNote.patient.pregnancy_status === 'pregnant' ? 'Pregnant' : 'Not pregnant'}
               </Text>
@@ -528,19 +511,31 @@ export default function NoteScreen({ navigation, route }: Props) {
           ) : null}
           {activeNote.patient?.language ? (
             <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>LANGUAGE</Text>
+              <Text style={styles.identityLabel}>Language</Text>
               <Text style={styles.identityValue}>{activeNote.patient.language}</Text>
             </View>
           ) : null}
-          {activeNote.incident?.incident_id ? (
+          {activeNote.unit ? (
             <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>CAD / RUN</Text>
-              <Text style={styles.identityValue}>{activeNote.incident.incident_id}</Text>
+              <Text style={styles.identityLabel}>Unit</Text>
+              <Text style={styles.identityValue}>{activeNote.unit}</Text>
+            </View>
+          ) : null}
+          {activeNote.clinician ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>Paramedic</Text>
+              <Text style={styles.identityValue}>{activeNote.clinician}</Text>
+            </View>
+          ) : null}
+          {activeNote.timestamp ? (
+            <View style={styles.identityRow}>
+              <Text style={styles.identityLabel}>Time</Text>
+              <Text style={styles.identityValue}>{formatReadableTime(activeNote.timestamp)}</Text>
             </View>
           ) : null}
           {activeNote.incident?.location ? (
             <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>LOCATION</Text>
+              <Text style={styles.identityLabel}>Location</Text>
               <Text style={styles.identityValue}>{activeNote.incident.location}</Text>
             </View>
           ) : null}
@@ -552,19 +547,13 @@ export default function NoteScreen({ navigation, route }: Props) {
           ) : null}
           {activeNote.incident?.transport_priority ? (
             <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>PRIORITY</Text>
+              <Text style={styles.identityLabel}>Priority</Text>
               <Text style={styles.identityValue}>{activeNote.incident.transport_priority}</Text>
-            </View>
-          ) : null}
-          {activeNote.chiefComplaint ? (
-            <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>COMPLAINT</Text>
-              <Text style={styles.identityValue}>{activeNote.chiefComplaint}</Text>
             </View>
           ) : null}
           {activeNote.disposition ? (
             <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>DEST</Text>
+              <Text style={styles.identityLabel}>Destination</Text>
               <Text style={styles.identityValue}>{activeNote.disposition}</Text>
             </View>
           ) : null}
@@ -572,8 +561,8 @@ export default function NoteScreen({ navigation, route }: Props) {
 
         {editing && draftNote ? (
           <Card style={styles.editCard}>
-            <Text style={styles.sectionTitle}>PATIENT & HANDOVER DETAILS</Text>
-            <Text style={styles.fieldLabel}>AGE</Text>
+            <Text style={styles.sectionTitle}>Patient Details</Text>
+            <Text style={styles.fieldLabel}>Age</Text>
             <TextInput
               style={styles.input}
               keyboardType="numeric"
@@ -595,7 +584,7 @@ export default function NoteScreen({ navigation, route }: Props) {
               placeholder="e.g. 45"
               placeholderTextColor={colors.textMuted}
             />
-            <Text style={styles.fieldLabel}>SEX</Text>
+            <Text style={styles.fieldLabel}>Gender</Text>
             <TextInput
               style={styles.input}
               value={draftNote.patient?.sex || ''}
@@ -609,7 +598,7 @@ export default function NoteScreen({ navigation, route }: Props) {
               placeholder="male / female"
               placeholderTextColor={colors.textMuted}
             />
-            <Text style={styles.fieldLabel}>CHIEF COMPLAINT</Text>
+            <Text style={styles.fieldLabel}>Chief Complaint</Text>
             <TextInput
               style={styles.input}
               value={draftNote.chiefComplaint || ''}
@@ -619,7 +608,7 @@ export default function NoteScreen({ navigation, route }: Props) {
               placeholder="e.g. chest pain"
               placeholderTextColor={colors.textMuted}
             />
-            <Text style={styles.fieldLabel}>DISPOSITION / DESTINATION</Text>
+            <Text style={styles.fieldLabel}>Destination</Text>
             <TextInput
               style={styles.input}
               value={draftNote.disposition || ''}
@@ -629,58 +618,23 @@ export default function NoteScreen({ navigation, route }: Props) {
               placeholder="e.g. City General ED"
               placeholderTextColor={colors.textMuted}
             />
-            <Text style={styles.fieldLabel}>AMENDMENT / REVIEW NOTE</Text>
+            <Text style={styles.fieldLabel}>Reason for Edit (Optional)</Text>
             <TextInput
               style={styles.input}
               value={amendmentText}
               onChangeText={setAmendmentText}
-              placeholder="Reason for correction (optional)"
+              placeholder="Note any correction"
               placeholderTextColor={colors.textMuted}
             />
-          </Card>
-        ) : null}
-
-        {activeNote.allergyMedicationConflicts && activeNote.allergyMedicationConflicts.length > 0 ? (
-          <Card style={styles.conflictCard}>
-            <StatusBadge label="CRITICAL ALLERGY–DRUG CONFLICT" tone="danger" />
-            {activeNote.allergyMedicationConflicts.map((c, idx) => (
-              <Text key={`${c.medication}-${c.allergen}-${idx}`} style={styles.conflictLine}>
-                !! {c.medication.toUpperCase()} conflicts with reported {c.allergen.toUpperCase()} allergy ({c.severity})
-              </Text>
-            ))}
-            <Text style={styles.conflictHint}>
-              Sign-off is locked until you explicitly review and acknowledge this safety alert.
-            </Text>
-          </Card>
-        ) : null}
-
-        {activeNote.allergiesStructured && activeNote.allergiesStructured.length > 0 ? (
-          <Card style={styles.alertCard}>
-            <StatusBadge label="REPORTED ALLERGIES" tone="danger" />
-            {activeNote.allergiesStructured.map((alg, idx) => (
-              <Text key={`${alg.allergen}-${idx}`} style={styles.alertLine}>
-                • {alg.allergen}
-                {alg.reaction ? ` — ${alg.reaction}` : ''} ({alg.severity})
-              </Text>
-            ))}
-          </Card>
-        ) : null}
-
-        {activeNote.alerts && activeNote.alerts.length > 0 ? (
-          <Card style={styles.alertCard}>
-            <StatusBadge label="CRITICAL ALERTS / ALLERGIES" tone="danger" />
-            {activeNote.alerts.map(alertText => (
-              <Text key={alertText} style={styles.alertLine}>! {alertText}</Text>
-            ))}
           </Card>
         ) : null}
 
         {activeNote.vitals && activeNote.vitals.length > 0 ? (
           <Card>
             <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>VITAL SIGNS</Text>
+              <Text style={styles.sectionTitle}>Vitals</Text>
               <StatusBadge
-                label={activeNote.vitals.some(v => v.abnormal) ? 'REVIEW' : 'RECORDED'}
+                label={activeNote.vitals.some(v => v.abnormal) ? 'Check' : 'Recorded'}
                 tone={activeNote.vitals.some(v => v.abnormal) ? 'warning' : 'success'}
               />
             </View>
@@ -714,7 +668,7 @@ export default function NoteScreen({ navigation, route }: Props) {
                       style={
                         v.severity === 'CRIT' ? styles.abnormalFlag : styles.warnFlag
                       }>
-                      {v.severity || 'OUT OF RANGE'}
+                      {v.severity || 'HIGH'}
                     </Text>
                   ) : null}
                 </View>
@@ -723,9 +677,53 @@ export default function NoteScreen({ navigation, route }: Props) {
           </Card>
         ) : null}
 
+        <Card>
+          <Text style={styles.sectionTitle}>Prior Conditions & Home Meds</Text>
+          {(activeNote.historicalContext?.length ?? 0) > 0 ? (
+            activeNote.historicalContext!.map(item => (
+              <Text key={item} style={styles.bodyLine}>• {item}</Text>
+            ))
+          ) : (
+            <Text style={styles.quickHint}>
+              None recorded yet. Tap to add:
+            </Text>
+          )}
+          <View style={styles.quickChipRow}>
+            {['Diabetes', 'Hypertension', 'Asthma', 'Cardiac Hx', 'Metformin 500 mg daily', 'Ecosprin 75 mg daily'].map(chip => (
+              <TouchableOpacity
+                key={chip}
+                style={styles.quickChip}
+                disabled={saving}
+                onPress={() => handleAddPriorHistory(chip)}
+                accessibilityRole="button"
+                accessibilityLabel={`Add ${chip}`}>
+                <Text style={styles.quickChipText}>+ {chip}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <View style={styles.quickAddRow}>
+            <TextInput
+              style={[styles.input, styles.quickInput]}
+              value={quickHistoryText}
+              onChangeText={setQuickHistoryText}
+              placeholder="Add condition or daily med..."
+              placeholderTextColor={colors.textMuted}
+              accessibilityLabel="Add prior condition or home medication"
+            />
+            <TouchableOpacity
+              style={[styles.quickAddBtn, (!quickHistoryText.trim() || saving) && styles.quickAddBtnDisabled]}
+              disabled={!quickHistoryText.trim() || saving}
+              onPress={() => handleAddPriorHistory(quickHistoryText)}
+              accessibilityRole="button"
+              accessibilityLabel="Save prior condition or home medication">
+              <Text style={styles.quickAddBtnText}>Add</Text>
+            </TouchableOpacity>
+          </View>
+        </Card>
+
         {activeNote.warnings && activeNote.warnings.length > 0 ? (
           <Card style={styles.warningCard}>
-            <StatusBadge label="REVIEW FLAGS" tone="warning" />
+            <StatusBadge label="Check These Details" tone="warning" />
             {activeNote.warnings.map(warning => (
               <Text key={warning} style={styles.bodyLine}>
                 • {WARNING_LABELS[warning] || warning}
@@ -734,7 +732,7 @@ export default function NoteScreen({ navigation, route }: Props) {
           </Card>
         ) : null}
 
-        <Text style={styles.sectionTitle}>MEDICATIONS & PROCEDURES</Text>
+        <Text style={styles.sectionTitle}>Medications & Procedures</Text>
         {activeNote.entry.length === 0 ? (
           <Card>
             <StatusBadge label="NO EVENTS EXTRACTED" tone="warning" />
@@ -821,9 +819,7 @@ export default function NoteScreen({ navigation, route }: Props) {
                       <Text style={styles.eventTitle}>{entry.drug}</Text>
                       {entry.spokenPhrase || entry.brandName ? (
                         <Text style={styles.brandTrace}>
-                          {entry.normalizationType === 'COMBINATION_EXPANDED'
-                            ? `Expanded from brand "${entry.spokenPhrase || entry.brandName}"`
-                            : `Brand → Generic · spoken: "${entry.spokenPhrase || entry.brandName}"`}
+                          Spoken: "{entry.spokenPhrase || entry.brandName}"
                         </Text>
                       ) : null}
                       <View style={styles.eventDetails}>
@@ -897,7 +893,7 @@ export default function NoteScreen({ navigation, route }: Props) {
 
         {activeNote.observations && activeNote.observations.length > 0 ? (
           <Card>
-            <Text style={styles.sectionTitle}>CLINICAL OBSERVATIONS</Text>
+            <Text style={styles.sectionTitle}>Clinical Observations</Text>
             {activeNote.observations.map((observation, idx) => (
               <View key={`${observation.observation}-${idx}`} style={styles.observation}>
                 <Text style={styles.eventTitle}>
@@ -914,7 +910,7 @@ export default function NoteScreen({ navigation, route }: Props) {
 
         {activeNote.handoverSummary ? (
           <Card>
-            <Text style={styles.sectionTitle}>HANDOVER SUMMARY (SAMPLE / MIST)</Text>
+            <Text style={styles.sectionTitle}>Summary Notes</Text>
             <Text style={styles.bodyLine}>
               S: {activeNote.handoverSummary.SAMPLE.symptoms.join(', ') || 'None noted'}
             </Text>
@@ -939,70 +935,36 @@ export default function NoteScreen({ navigation, route }: Props) {
             ) : null}
             {activeNote.handoverSummary.MIST.mechanism ? (
               <Text style={styles.bodyLine}>
-                M (Mechanism): {activeNote.handoverSummary.MIST.mechanism}
+                Mechanism: {activeNote.handoverSummary.MIST.mechanism}
               </Text>
             ) : null}
             {activeNote.handoverSummary.MIST.injuries_or_illness.length > 0 ? (
               <Text style={styles.bodyLine}>
-                I (Injuries/Illness): {activeNote.handoverSummary.MIST.injuries_or_illness.join(', ')}
+                Injuries/Illness: {activeNote.handoverSummary.MIST.injuries_or_illness.join(', ')}
               </Text>
             ) : null}
             {activeNote.handoverSummary.MIST.signs_vitals.length > 0 ? (
               <Text style={styles.bodyLine}>
-                S (Signs/Vitals): {activeNote.handoverSummary.MIST.signs_vitals.join(', ')}
+                Signs/Vitals: {activeNote.handoverSummary.MIST.signs_vitals.join(', ')}
               </Text>
             ) : null}
             {activeNote.handoverSummary.MIST.treatments.length > 0 ? (
               <Text style={styles.bodyLine}>
-                T (Treatments): {activeNote.handoverSummary.MIST.treatments.join(', ')}
+                Treatments: {activeNote.handoverSummary.MIST.treatments.join(', ')}
               </Text>
             ) : null}
           </Card>
         ) : null}
 
-        <Card>
-          <Text style={styles.sectionTitle}>PRIOR CONDITIONS & HOME MEDS</Text>
-          {(activeNote.historicalContext?.length ?? 0) > 0 ? (
-            activeNote.historicalContext!.map(item => (
-              <Text key={item} style={styles.bodyLine}>• {item}</Text>
-            ))
-          ) : (
-            <Text style={styles.quickHint}>
-              None captured yet. Add conditions or daily meds provided by relatives/bystanders:
-            </Text>
-          )}
-          <View style={styles.quickChipRow}>
-            {['Diabetes', 'Hypertension', 'Asthma', 'Cardiac Hx', 'Metformin 500 mg daily', 'Ecosprin 75 mg daily'].map(chip => (
-              <TouchableOpacity
-                key={chip}
-                style={styles.quickChip}
-                disabled={saving}
-                onPress={() => handleAddPriorHistory(chip)}
-                accessibilityRole="button"
-                accessibilityLabel={`Add ${chip}`}>
-                <Text style={styles.quickChipText}>+ {chip}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          <View style={styles.quickAddRow}>
-            <TextInput
-              style={[styles.input, styles.quickInput]}
-              value={quickHistoryText}
-              onChangeText={setQuickHistoryText}
-              placeholder="e.g. Metformin 500 mg BID, post-PCI 2022"
-              placeholderTextColor={colors.textMuted}
-              accessibilityLabel="Add prior condition or home medication"
+        {replayPath ? (
+          <Card>
+            <Button
+              title={playingAudio ? 'Stop Audio' : 'Play Recorded Audio'}
+              variant="secondary"
+              onPress={toggleReplay}
             />
-            <TouchableOpacity
-              style={[styles.quickAddBtn, (!quickHistoryText.trim() || saving) && styles.quickAddBtnDisabled]}
-              disabled={!quickHistoryText.trim() || saving}
-              onPress={() => handleAddPriorHistory(quickHistoryText)}
-              accessibilityRole="button"
-              accessibilityLabel="Save prior condition or home medication">
-              <Text style={styles.quickAddBtnText}>ADD</Text>
-            </TouchableOpacity>
-          </View>
-        </Card>
+          </Card>
+        ) : null}
 
         <Card>
           <TouchableOpacity
@@ -1010,9 +972,9 @@ export default function NoteScreen({ navigation, route }: Props) {
             onPress={() => setShowTranscript(value => !value)}
             accessibilityRole="button"
             accessibilityState={{ expanded: showTranscript }}
-            accessibilityLabel={showTranscript ? 'Hide source dictation' : 'Show source dictation'}>
-            <Text style={styles.sectionTitle}>SOURCE DICTATION</Text>
-            <Text style={styles.expandLabel}>{showTranscript ? 'HIDE −' : 'SHOW +'}</Text>
+            accessibilityLabel={showTranscript ? 'Hide original speech' : 'Show original speech'}>
+            <Text style={styles.sectionTitle}>Original Speech</Text>
+            <Text style={styles.expandLabel}>{showTranscript ? 'Hide' : 'Show'}</Text>
           </TouchableOpacity>
           {showTranscript ? (
             editing && draftNote ? (
@@ -1049,7 +1011,7 @@ export default function NoteScreen({ navigation, route }: Props) {
                         }>
                         <Text style={styles.hintChipText}>
                           "{item.original}" → "{item.replacement}"
-                          {item.ambiguous ? ' (verify)' : ''}
+                          {item.ambiguous ? ' (check)' : ''}
                         </Text>
                       </TouchableOpacity>
                     ))}
@@ -1061,44 +1023,6 @@ export default function NoteScreen({ navigation, route }: Props) {
             )
           ) : null}
         </Card>
-
-        <Card
-          style={
-            isTampered
-              ? styles.auditCardTampered
-              : !isVerifiedSeal
-              ? styles.auditCardPending
-              : styles.auditCard
-          }>
-          <StatusBadge
-            label={
-              isTampered
-                ? 'TAMPER DETECTED · CHAIN MISMATCH'
-                : isVerifiedSeal
-                ? 'LOCAL SEAL VERIFIED · ON-DEVICE SHA-256'
-                : hasSeal
-                ? 'LOCAL SEAL · VERIFICATION UNAVAILABLE'
-                : 'UNSEALED DRAFT'
-            }
-            tone={isTampered ? 'danger' : isVerifiedSeal ? 'success' : 'warning'}
-          />
-          <Text style={styles.hashLabel}>BLOCK HASH</Text>
-          <Text selectable style={styles.hash} accessibilityLabel={note.auditHash || 'Unsealed offline draft'}>
-            {shortHash}
-          </Text>
-          {note.payloadHash ? (
-            <>
-              <Text style={styles.hashLabel}>PAYLOAD HASH</Text>
-              <Text selectable style={styles.hash}>{note.payloadHash}</Text>
-            </>
-          ) : null}
-          {note.previousHash ? (
-            <>
-              <Text style={styles.hashLabel}>PREVIOUS HASH</Text>
-              <Text selectable style={styles.hash}>{note.previousHash}</Text>
-            </>
-          ) : null}
-        </Card>
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: spacing.md + insets.bottom }]}>
@@ -1106,7 +1030,7 @@ export default function NoteScreen({ navigation, route }: Props) {
           <View style={styles.footerRow}>
             <View style={styles.halfButton}>
               <Button
-                title="CANCEL"
+                title="Cancel"
                 variant="outline"
                 disabled={saving}
                 onPress={() => {
@@ -1117,7 +1041,7 @@ export default function NoteScreen({ navigation, route }: Props) {
             </View>
             <View style={styles.halfButton}>
               <Button
-                title={saving ? 'SAVING…' : 'SAVE AMENDMENT'}
+                title={saving ? 'Saving…' : 'Save Changes'}
                 loading={saving}
                 disabled={saving}
                 onPress={() => persistUpdate(draftNote, 'EDITED')}
@@ -1128,7 +1052,7 @@ export default function NoteScreen({ navigation, route }: Props) {
           <>
             {!hasSeal ? (
               <Button
-                title={sealing ? 'SEALING ON-DEVICE…' : 'SEAL ON-DEVICE'}
+                title={sealing ? 'Saving…' : 'Save'}
                 variant="secondary"
                 loading={sealing}
                 disabled={sealing}
@@ -1138,10 +1062,10 @@ export default function NoteScreen({ navigation, route }: Props) {
               <Button
                 title={
                   saving
-                    ? 'SIGNING OFF…'
+                    ? 'Saving…'
                     : criticalHazards.length > 0
-                    ? `REVIEW ${criticalHazards.length} SAFETY FLAG(S) & SIGN`
-                    : 'APPROVE & SIGN OFF'
+                    ? `Check ${criticalHazards.length} Alert(s) & Sign Off`
+                    : 'Sign Off'
                 }
                 variant="secondary"
                 loading={saving}
@@ -1150,7 +1074,7 @@ export default function NoteScreen({ navigation, route }: Props) {
               />
             ) : null}
             <Button
-              title="EXPORT HANDOVER PDF"
+              title="Export PDF"
               onPress={() =>
                 navigation.navigate('Pdf', {
                   note,
@@ -1159,7 +1083,7 @@ export default function NoteScreen({ navigation, route }: Props) {
                 })
               }
             />
-            <Button title="DONE" variant="outline" onPress={() => navigation.popToTop()} />
+            <Button title="Done" variant="outline" onPress={() => navigation.popToTop()} />
           </>
         )}
       </View>
@@ -1171,8 +1095,8 @@ export default function NoteScreen({ navigation, route }: Props) {
         onRequestClose={() => setSafetyModalVisible(false)}>
         <View style={styles.modalBackdrop}>
           <View style={styles.modalBox}>
-            <StatusBadge label="SAFETY INTERLOCK · REVIEW REQUIRED" tone="danger" />
-            <Text style={styles.modalTitle}>High-risk clinical flags detected</Text>
+            <StatusBadge label="Safety Check" tone="danger" />
+            <Text style={styles.modalTitle}>Review alerts before sign-off</Text>
             <ScrollView style={styles.modalList}>
               {criticalHazards.map((h, i) => (
                 <Text key={`${i}-${h}`} style={styles.conflictLine}>
@@ -1189,25 +1113,25 @@ export default function NoteScreen({ navigation, route }: Props) {
                 {safetyAckChecked ? <Text style={styles.checkmark}>✓</Text> : null}
               </View>
               <Text style={styles.ackText}>
-                I have manually verified the flagged medication(s), dose(s), route(s), and allergies. Record this acknowledgement in the immutable SHA-256 ledger.
+                I have checked the flagged medications, doses, routes, and allergies.
               </Text>
             </TouchableOpacity>
             <View style={styles.footerRow}>
               <View style={styles.halfButton}>
                 <Button
-                  title="CANCEL"
+                  title="Cancel"
                   variant="outline"
                   onPress={() => setSafetyModalVisible(false)}
                 />
               </View>
               <View style={styles.halfButton}>
                 <Button
-                  title="ACKNOWLEDGE & SIGN"
+                  title="Confirm & Sign Off"
                   disabled={!safetyAckChecked || saving}
                   loading={saving}
                   onPress={() => {
                     setSafetyModalVisible(false);
-                    const noteText = `Safety hazards acknowledged (${criticalHazards.length}): ${criticalHazards.join(' | ')}`;
+                    const noteText = `Safety alerts reviewed (${criticalHazards.length}): ${criticalHazards.join(' | ')}`;
                     persistUpdate(note, 'APPROVED', noteText);
                   }}
                 />
@@ -1224,7 +1148,6 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background, gap: spacing.md },
   content: { padding: spacing.md, paddingBottom: spacing.xl },
-  kicker: { fontSize: font.small, color: colors.primary, fontWeight: '900', letterSpacing: 0.8 },
   title: { fontSize: font.heading, lineHeight: 34, fontWeight: '900', color: colors.text, marginVertical: spacing.sm },
   topActionRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm },
   editToggle: { paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.sm, borderWidth: 1.5, borderColor: colors.primary },
@@ -1247,6 +1170,7 @@ const styles = StyleSheet.create({
   deleteText: { color: colors.danger, fontSize: font.small, fontWeight: '900' },
   itemWarning: { color: colors.warning, fontSize: font.small, marginTop: spacing.xs, lineHeight: 18 },
   loadingText: { color: colors.textMuted, fontSize: font.body },
+  cardHeading: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text, marginBottom: spacing.xs },
   identityCard: { borderLeftWidth: 4, borderLeftColor: colors.primary },
   identityRow: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.sm, paddingVertical: spacing.xs },
   identityLabel: { color: colors.textMuted, fontSize: font.small, fontWeight: '800', letterSpacing: 0.5 },
@@ -1306,8 +1230,6 @@ const styles = StyleSheet.create({
   observation: { paddingTop: spacing.sm, marginTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border },
   expandRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, minHeight: 42 },
   expandLabel: { fontSize: font.small, color: colors.primary, fontWeight: '900' },
-  auditCard: { borderColor: colors.success },
-  auditCardPending: { borderColor: colors.warning },
   auditCardTampered: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
   transcriptInput: { minHeight: 110, marginTop: spacing.sm },
   hintList: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm },
@@ -1320,8 +1242,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceRaised,
   },
   hintChipText: { fontSize: font.small, color: colors.text, fontWeight: '700' },
-  hashLabel: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.md, fontWeight: '800' },
-  hash: { fontSize: 12, fontFamily: 'monospace', color: colors.text, marginTop: spacing.xs },
   footer: { padding: spacing.md, backgroundColor: colors.surface, borderTopWidth: 1.5, borderTopColor: colors.border, gap: spacing.sm },
   footerRow: { flexDirection: 'row', gap: spacing.sm },
   halfButton: { flex: 1 },

@@ -1,4 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  buildApiUrl,
+  loadAuthSession,
+  loadConfiguredServerBaseUrl,
+  markAuthExpired,
+  refreshAuthSession,
+} from './auth';
 import type { ClinicalNote } from './types';
 import { secureGetItem, secureRemoveItem, secureSetItem } from './utils/secureStorage';
 
@@ -30,7 +37,8 @@ export type SyncQueueResult = {
   attempted: number;
   confirmed: number;
   failed: number;
-  skippedReason?: 'no_endpoint' | 'empty' | 'already_syncing';
+  authExpired?: boolean;
+  skippedReason?: 'no_endpoint' | 'empty' | 'already_syncing' | 'auth_expired';
 };
 
 type Listener = (state: ServerQueueState) => void;
@@ -215,18 +223,57 @@ function isSaveConfirmed(body: unknown, expectedId: string): boolean {
   }
   if (
     typeof record.status === 'string' &&
-    ['saved', 'ok', 'duplicate', 'accepted'].includes(record.status.toLowerCase())
+    ['success', 'saved', 'ok', 'duplicate', 'accepted'].includes(record.status.toLowerCase())
   ) {
     return true;
   }
-  if (record.id === expectedId || record.encounterId === expectedId) {
+  if (
+    record.id === expectedId ||
+    record.encounterId === expectedId ||
+    record.encounter_id === expectedId
+  ) {
     return true;
   }
   return false;
 }
 
+async function resolveIngestEndpoint(endpointOverride?: string): Promise<string> {
+  if (typeof endpointOverride === 'string') {
+    return endpointOverride.trim();
+  }
+  const explicitEndpoint = await loadServerEndpoint();
+  if (explicitEndpoint) {
+    return explicitEndpoint;
+  }
+  const baseUrl = await loadConfiguredServerBaseUrl();
+  return baseUrl ? buildApiUrl(baseUrl, '/api/v1/records/ingest') : '';
+}
+
+async function postRecordOnce(
+  endpoint: string,
+  encounterId: string,
+  payload: ClinicalNote,
+  accessToken: string | null,
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Idempotency-Key': encounterId,
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+  return fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      ...payload,
+      encounterId,
+    }),
+  });
+}
+
 async function runSyncOnce(endpointOverride?: string): Promise<SyncQueueResult> {
-  const endpoint = (endpointOverride ?? (await loadServerEndpoint())).trim();
+  const endpoint = await resolveIngestEndpoint(endpointOverride);
   const current = await loadServerQueueState();
 
   if (!endpoint) {
@@ -248,27 +295,70 @@ async function runSyncOnce(endpointOverride?: string): Promise<SyncQueueResult> 
     };
   }
 
+  let session = await loadAuthSession();
+  if (session?.authExpired) {
+    return {
+      state: current,
+      attempted: 0,
+      confirmed: 0,
+      failed: 0,
+      authExpired: true,
+      skippedReason: 'auth_expired',
+    };
+  }
+  let accessToken = session?.accessToken ?? null;
+
   let confirmed = 0;
   let failed = 0;
+  let authExpired = false;
   const remaining: ServerQueueItem[] = [];
   const newlySent: ServerQueueItem[] = [];
   let lastSyncedAt = current.lastSyncedAt;
 
-  for (const item of current.pending) {
+  for (let i = 0; i < current.pending.length; i += 1) {
+    const item = current.pending[i];
     const attemptIso = new Date().toISOString();
+    const encounterId = (item.payload.encounterId || item.id).trim();
+
     try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Idempotency-Key': item.id,
-        },
-        body: JSON.stringify({
-          ...item.payload,
-          id: item.id,
-          encounterId: item.id,
-        }),
-      });
+      let response = await postRecordOnce(
+        endpoint,
+        encounterId,
+        item.payload,
+        accessToken,
+      );
+
+      if (response.status === 401 && session?.refreshToken) {
+        const refreshed = await refreshAuthSession();
+        if (refreshed?.accessToken) {
+          session = refreshed;
+          accessToken = refreshed.accessToken;
+          response = await postRecordOnce(
+            endpoint,
+            encounterId,
+            item.payload,
+            accessToken,
+          );
+        }
+      }
+
+      if (response.status === 401) {
+        authExpired = true;
+        await markAuthExpired(true);
+        failed += 1;
+        remaining.push({
+          ...item,
+          status: 'pending',
+          attempts: item.attempts + 1,
+          lastAttemptAt: attemptIso,
+          lastError: 'Session expired. Sign in again to resume syncing.',
+        });
+        // Preserve all remaining records untouched in Pending.
+        for (let j = i + 1; j < current.pending.length; j += 1) {
+          remaining.push(current.pending[j]);
+        }
+        break;
+      }
 
       let body: unknown = null;
       try {
@@ -277,7 +367,7 @@ async function runSyncOnce(endpointOverride?: string): Promise<SyncQueueResult> 
         body = null;
       }
 
-      if (response.ok && isSaveConfirmed(body, item.id)) {
+      if (response.ok && isSaveConfirmed(body, encounterId)) {
         confirmed += 1;
         lastSyncedAt = attemptIso;
         newlySent.push({
@@ -327,9 +417,10 @@ async function runSyncOnce(endpointOverride?: string): Promise<SyncQueueResult> 
 
   return {
     state: nextState,
-    attempted: current.pending.length,
+    attempted: confirmed + failed,
     confirmed,
     failed,
+    ...(authExpired ? { authExpired: true } : {}),
   };
 }
 

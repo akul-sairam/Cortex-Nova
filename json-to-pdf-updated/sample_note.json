@@ -1,0 +1,109 @@
+{
+  "resourceType": "Bundle",
+  "encounterId": "LOC-1766379500-SAMPLE",
+  "timestamp": "2026-12-22T10:15:00Z",
+  "unit": "Medic 1",
+  "clinician": "Field Paramedic",
+  "title": "Ondansetron 4 mg IV",
+  "transcript": "Patient complaining of chest pain and nausea. Given 4mg ondansetron IV. BP 148/92.",
+  "reviewStatus": "PENDING",
+  "sealScope": "local",
+  "auditHash": "UNSEALED-OFFLINE",
+  "payloadHash": null,
+  "previousHash": null,
+  "patient": {
+    "name": "John Doe",
+    "patient_id": "PT-1001",
+    "dob": "1981-04-12",
+    "age": 45,
+    "age_unit": "years",
+    "sex": "male",
+    "allergy_status": "REPORTED",
+    "pregnancy_status": "not_pregnant"
+  },
+  "incident": {
+    "incident_id": "INC-900",
+    "location": "Main St & 5th",
+    "transport_priority": "EMERGENT",
+    "eta": "8 min"
+  },
+  "chiefComplaint": "Chest pain and nausea",
+  "disposition": "Transported to Emergency Department",
+  "entry": [
+    {
+      "resource": "MedicationAdministration",
+      "drug": "ondansetron",
+      "dosage": {
+        "value": 4,
+        "unit": "mg",
+        "route": "IV"
+      },
+      "status": "COMPLETED",
+      "effectiveTime": "10:14"
+    },
+    {
+      "resource": "Procedure",
+      "name": "12-lead ECG",
+      "status": "COMPLETED",
+      "details": "Sinus tachycardia, no ST elevation",
+      "performedTime": "10:12"
+    }
+  ],
+  "observations": [
+    {
+      "observation": "Mild diaphoresis",
+      "status": "OBSERVED",
+      "time": "10:10",
+      "sourceText": "Skin cool and slightly diaphoretic"
+    }
+  ],
+  "vitals": [
+    {
+      "label": "BP",
+      "value": "148/92",
+      "unit": "mmHg",
+      "abnormal": true,
+      "severity": "HIGH",
+      "time": "10:11"
+    },
+    {
+      "label": "HR",
+      "value": "104",
+      "unit": "bpm",
+      "abnormal": true,
+      "severity": "HIGH",
+      "time": "10:11"
+    }
+  ],
+  "allergiesStructured": [
+    {
+      "allergen": "Penicillin",
+      "reaction": "Rash",
+      "severity": "MODERATE"
+    }
+  ],
+  "allergyMedicationConflicts": [
+    {
+      "medication": "Amoxicillin",
+      "allergen": "Penicillin",
+      "severity": "MODERATE"
+    }
+  ],
+  "alerts": [
+    "Hypertensive BP reading"
+  ],
+  "handoverSummary": {
+    "SAMPLE": {
+      "signs_and_symptoms": "Chest pain, nausea",
+      "allergies": ["Penicillin"],
+      "medications": ["Aspirin daily"]
+    },
+    "MIST": {
+      "mechanism": "Acute onset chest discomfort at rest",
+      "treatments": ["Ondansetron 4 mg IV", "12-lead ECG"]
+    }
+  },
+  "historicalContext": [
+    "History of hypertension"
+  ]
+}

@@ -11,8 +11,9 @@ import {
   View,
 } from 'react-native';
 import { extractNote, getHistory } from '../api';
-import { deleteHistoryItem, loadHistoryNote } from '../storage';
 import { dispatchGeneratedJson } from '../jsonPipeline';
+import { loadServerQueueState, subscribeServerQueue } from '../serverQueue';
+import { deleteHistoryItem, loadHistoryNote, rootEncounterId } from '../storage';
 import type { ClinicalNote, HistoryItem, LedgerVerifyResult } from '../types';
 import Card from '../components/Card';
 import StatusBadge from '../components/StatusBadge';
@@ -34,12 +35,6 @@ type Props = {
   onRecordsChanged: () => void;
 };
 
-const badges = {
-  local: { label: 'Local Seal', tone: 'success' },
-  pending: { label: 'Draft', tone: 'warning' },
-  unverified: { label: 'Tamper Alert', tone: 'danger' },
-} as const;
-
 function formatReadableTime(iso: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) {
@@ -55,6 +50,7 @@ function formatReadableTime(iso: string): string {
 
 type RowProps = {
   item: HistoryItem;
+  isSynced: boolean;
   syncing: boolean;
   onOpenNoteCard: (item: HistoryItem) => void;
   onOpenPdfCard: (item: HistoryItem) => void;
@@ -64,24 +60,32 @@ type RowProps = {
 
 const HistoryRowCard = memo(function HistoryRowCardInner({
   item,
+  isSynced,
   syncing,
   onOpenNoteCard,
   onOpenPdfCard,
   onSyncDraft,
   onDeleteLocal,
 }: RowProps) {
-  const badge = badges[item.status] || badges.unverified;
   const hasNote = Boolean(item.note || item.hasNote);
-  const isPending = item.status === 'pending';
+  const isPendingDraft = item.status === 'pending';
+  const isIntegrityIssue = item.status === 'unverified';
+  const badge = isIntegrityIssue
+    ? { label: 'Issue', tone: 'danger' as const }
+    : isSynced
+    ? { label: 'Synced', tone: 'success' as const }
+    : { label: 'Pending', tone: 'warning' as const };
 
   return (
-    <Card>
+    <Card style={isIntegrityIssue ? styles.issueCard : undefined}>
       <View style={styles.rowHeader}>
         <StatusBadge label={badge.label} tone={badge.tone} />
-        <Text style={styles.idText}>{item.id}</Text>
+        <Text style={styles.time}>{formatReadableTime(item.time)}</Text>
       </View>
       <Text style={styles.title}>{item.title}</Text>
-      <Text style={styles.time}>{formatReadableTime(item.time)}</Text>
+      {isIntegrityIssue ? (
+        <Text style={styles.tamperText}>Record integrity issue — contact admin</Text>
+      ) : null}
       {item.transcript ? (
         <Text style={styles.snippet} numberOfLines={2}>
           {item.transcript}
@@ -94,48 +98,39 @@ const HistoryRowCard = memo(function HistoryRowCardInner({
             style={styles.cardBtn}
             onPress={() => onOpenNoteCard(item)}
             accessibilityRole="button"
-            accessibilityLabel={`Open note ${item.id}`}>
-            <Text style={styles.cardBtnText}>Open Note</Text>
+            accessibilityLabel={`Open patient ${item.title}`}>
+            <Text style={styles.cardBtnText}>Open</Text>
           </TouchableOpacity>
         ) : null}
-        {hasNote && !isPending ? (
+        {hasNote && !isPendingDraft ? (
           <TouchableOpacity
             style={[styles.cardBtn, styles.cardBtnPrimary]}
             onPress={() => onOpenPdfCard(item)}
             accessibilityRole="button"
-            accessibilityLabel={`Export PDF for ${item.id}`}>
-            <Text style={styles.cardBtnPrimaryText}>Export PDF</Text>
+            accessibilityLabel={`Export PDF for ${item.title}`}>
+            <Text style={styles.cardBtnPrimaryText}>PDF</Text>
           </TouchableOpacity>
         ) : null}
-        {isPending ? (
+        {isPendingDraft ? (
           <TouchableOpacity
             style={[styles.cardBtn, styles.cardBtnPrimary]}
             disabled={syncing || !item.transcript}
             onPress={() => onSyncDraft(item)}
             accessibilityRole="button"
-            accessibilityLabel={`Extract and seal draft ${item.id}`}>
+            accessibilityLabel={`Process draft ${item.title}`}>
             <Text style={styles.cardBtnPrimaryText}>
-              {syncing ? 'Sealing...' : 'Extract & Seal'}
+              {syncing ? 'Processing…' : 'Process'}
             </Text>
           </TouchableOpacity>
         ) : null}
       </View>
-      {isPending ? (
+      {isPendingDraft ? (
         <View style={styles.secondaryRow}>
-          {hasNote ? (
-            <TouchableOpacity
-              style={styles.linkBtn}
-              onPress={() => onOpenPdfCard(item)}
-              accessibilityRole="button"
-              accessibilityLabel={`Export provisional PDF for ${item.id}`}>
-              <Text style={styles.linkBtnText}>Provisional PDF</Text>
-            </TouchableOpacity>
-          ) : null}
           <TouchableOpacity
             style={styles.linkBtn}
             onPress={() => onDeleteLocal(item)}
             accessibilityRole="button"
-            accessibilityLabel={`Delete local draft ${item.id}`}>
+            accessibilityLabel={`Delete draft ${item.title}`}>
             <Text style={styles.deleteBtnText}>Delete Draft</Text>
           </TouchableOpacity>
         </View>
@@ -151,6 +146,7 @@ export default function HistoryScreen({
   onRecordsChanged,
 }: Props) {
   const [items, setItems] = useState<HistoryItem[]>([]);
+  const [sentIds, setSentIds] = useState<Set<string>>(() => new Set());
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [loading, setLoading] = useState(true);
@@ -158,12 +154,22 @@ export default function HistoryScreen({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [verification, setVerification] = useState<LedgerVerifyResult | null>(null);
-  const [filter, setFilter] = useState<'all' | 'sealed' | 'drafts' | 'unverified'>('all');
+  const [filter, setFilter] = useState<'all' | 'synced' | 'pending'>('all');
 
   useEffect(() => {
     const id = setTimeout(() => setDebouncedQuery(query), 150);
     return () => clearTimeout(id);
   }, [query]);
+
+  useEffect(() => {
+    const applyQueue = (sent: Array<{ id: string }>) => {
+      setSentIds(new Set(sent.map(s => rootEncounterId(s.id))));
+    };
+    loadServerQueueState()
+      .then(state => applyQueue(state.sent))
+      .catch(() => {});
+    return subscribeServerQueue(state => applyQueue(state.sent));
+  }, []);
 
   const load = useCallback(async (isPull = false) => {
     if (isPull) {
@@ -173,11 +179,12 @@ export default function HistoryScreen({
     }
     setLoadError(null);
     try {
-      const res = await getHistory();
+      const [res, queue] = await Promise.all([getHistory(), loadServerQueueState()]);
       setItems(res.items);
       setVerification(res.verification);
+      setSentIds(new Set(queue.sent.map(s => rootEncounterId(s.id))));
     } catch (e: unknown) {
-      setLoadError(e instanceof Error ? e.message : 'Could not load saved records.');
+      setLoadError(e instanceof Error ? e.message : 'Could not load saved patients.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -188,13 +195,18 @@ export default function HistoryScreen({
     load(false);
   }, [load, refreshTrigger]);
 
+  const isItemSynced = useCallback(
+    (item: HistoryItem) => item.status === 'local' && sentIds.has(rootEncounterId(item.id)),
+    [sentIds],
+  );
+
   const handleOpenNoteCard = useCallback(
     async (item: HistoryItem) => {
       const resolvedNote = item.note ?? (await loadHistoryNote(item.id));
       if (!resolvedNote) {
         Alert.alert(
-          'Note payload missing',
-          'The saved structured payload could not be loaded locally. Tap Extract & Seal to rebuild from the transcript.',
+          'Note unavailable',
+          'This saved note could not be opened. Tap Process to rebuild it from the transcript.',
         );
         return;
       }
@@ -218,10 +230,7 @@ export default function HistoryScreen({
     async (item: HistoryItem) => {
       const resolvedNote = item.note ?? (await loadHistoryNote(item.id));
       if (!resolvedNote) {
-        Alert.alert(
-          'PDF unavailable',
-          'The structured payload is not cached on this device.',
-        );
+        Alert.alert('PDF unavailable', 'Open the patient record first to recreate this PDF.');
         return;
       }
       const itemVerificationValid =
@@ -238,7 +247,7 @@ export default function HistoryScreen({
   const handleSyncDraft = useCallback(
     async (item: HistoryItem) => {
       if (!item.transcript) {
-        Alert.alert('Cannot sync', 'This draft has no transcript text.');
+        Alert.alert('Cannot process', 'This draft has no text.');
         return;
       }
       setSyncingId(item.id);
@@ -257,8 +266,8 @@ export default function HistoryScreen({
         await load(false);
       } catch (e: unknown) {
         Alert.alert(
-          'Seal failed',
-          e instanceof Error ? e.message : 'Could not seal draft on-device.',
+          'Could not process',
+          e instanceof Error ? e.message : 'Please try again.',
         );
       } finally {
         setSyncingId(null);
@@ -270,8 +279,8 @@ export default function HistoryScreen({
   const handleDeleteLocal = useCallback(
     (item: HistoryItem) => {
       Alert.alert(
-        'Delete local draft?',
-        `Remove "${item.title}" from this device? This cannot be undone.`,
+        'Delete draft?',
+        `Remove "${item.title}" from this phone?`,
         [
           { text: 'Cancel', style: 'cancel' },
           {
@@ -293,32 +302,33 @@ export default function HistoryScreen({
     [load, onRecordsChanged],
   );
 
-  const unverifiedCount = useMemo(
-    () => items.filter(item => item.status === 'unverified').length,
-    [items],
-  );
-
   const filtered = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
     return items.filter(item => {
+      const synced = isItemSynced(item);
       const matchesStatus =
         filter === 'all' ||
-        (filter === 'sealed' && item.status === 'local') ||
-        (filter === 'drafts' && item.status === 'pending') ||
-        (filter === 'unverified' && item.status === 'unverified');
+        (filter === 'synced' && synced) ||
+        (filter === 'pending' && !synced);
       const matchesQuery =
         !q ||
-        item.id.toLowerCase().includes(q) ||
         item.title.toLowerCase().includes(q) ||
         (item.transcript || '').toLowerCase().includes(q);
       return matchesStatus && matchesQuery;
     });
-  }, [debouncedQuery, filter, items]);
+  }, [debouncedQuery, filter, isItemSynced, items]);
+
+  const syncedCount = useMemo(
+    () => items.filter(i => isItemSynced(i)).length,
+    [isItemSynced, items],
+  );
+  const pendingCount = items.length - syncedCount;
 
   const renderHistoryItem = useCallback(
     ({ item }: { item: HistoryItem }) => (
       <HistoryRowCard
         item={item}
+        isSynced={isItemSynced(item)}
         syncing={syncingId === item.id}
         onOpenNoteCard={handleOpenNoteCard}
         onOpenPdfCard={handleOpenPdfCard}
@@ -326,35 +336,28 @@ export default function HistoryScreen({
         onDeleteLocal={handleDeleteLocal}
       />
     ),
-    [handleDeleteLocal, handleOpenNoteCard, handleOpenPdfCard, handleSyncDraft, syncingId],
+    [handleDeleteLocal, handleOpenNoteCard, handleOpenPdfCard, handleSyncDraft, isItemSynced, syncingId],
   );
 
-  const filterChips = useMemo(() => {
-    const base: Array<[typeof filter, string]> = [
-      ['all', `ALL · ${items.length}`],
-      ['sealed', `SEALED · ${items.filter(i => i.status === 'local').length}`],
-      ['drafts', `DRAFTS · ${items.filter(i => i.status === 'pending').length}`],
-    ];
-    if (unverifiedCount > 0) {
-      base.push(['unverified', `ALERT · ${unverifiedCount}`]);
-    }
-    return base;
-  }, [items, unverifiedCount]);
+  const filterChips: Array<[typeof filter, string]> = [
+    ['all', `All · ${items.length}`],
+    ['synced', `Synced · ${syncedCount}`],
+    ['pending', `Pending · ${pendingCount}`],
+  ];
 
   return (
     <View style={styles.container}>
       <View style={styles.heading}>
-        <Text style={styles.screenTitle}>HISTORY</Text>
-        <Text style={styles.headingHint}>Saved encounters and offline drafts</Text>
+        <Text style={styles.screenTitle}>Patients</Text>
       </View>
       <View style={styles.searchBarRow}>
         <TextInput
           style={styles.searchInput}
           value={query}
           onChangeText={setQuery}
-          placeholder="Search ID, medication, or dictation..."
+          placeholder="Search complaint, patient, or medication..."
           placeholderTextColor={colors.textMuted}
-          accessibilityLabel="Search history"
+          accessibilityLabel="Search patients"
         />
         {query.length > 0 ? (
           <TouchableOpacity
@@ -362,15 +365,15 @@ export default function HistoryScreen({
             onPress={() => setQuery('')}
             accessibilityRole="button"
             accessibilityLabel="Clear search">
-            <Text style={styles.clearText}>CLEAR</Text>
+            <Text style={styles.clearText}>Clear</Text>
           </TouchableOpacity>
         ) : null}
         <TouchableOpacity
           style={styles.refreshBtn}
           onPress={() => load(false)}
           accessibilityRole="button"
-          accessibilityLabel="Refresh history">
-          <Text style={styles.refreshText}>REFRESH</Text>
+          accessibilityLabel="Refresh patients">
+          <Text style={styles.refreshText}>Refresh</Text>
         </TouchableOpacity>
       </View>
       <View style={styles.filters}>
@@ -409,32 +412,24 @@ export default function HistoryScreen({
         }
         ListHeaderComponent={
           <View>
-            {!items.some(i => i.status === 'local') ? (
-              <Card style={styles.offlineBanner}>
-                <StatusBadge label="100% STANDALONE" tone="success" />
-                <Text style={styles.offlineText}>
-                  Cortex Nova stores and SHA-256 seals every record directly on this phone. Zero server or internet required.
-                </Text>
-              </Card>
-            ) : null}
             {loadError ? (
-              <Card style={{ borderColor: colors.danger }}>
-                <StatusBadge label="HISTORY UNAVAILABLE" tone="danger" />
+              <Card style={styles.issueCard}>
+                <StatusBadge label="Problem" tone="danger" />
                 <Text style={styles.tamperText}>{loadError}</Text>
                 <TouchableOpacity
                   style={styles.retryButton}
                   onPress={() => load(false)}
                   accessibilityRole="button"
-                  accessibilityLabel="Retry loading history">
-                  <Text style={styles.refreshText}>TRY AGAIN</Text>
+                  accessibilityLabel="Retry loading patients">
+                  <Text style={styles.refreshText}>Try Again</Text>
                 </TouchableOpacity>
               </Card>
             ) : null}
             {verification && !verification.valid ? (
-              <Card style={{ borderColor: colors.danger, backgroundColor: colors.dangerBg }}>
-                <StatusBadge label="LEDGER INTEGRITY ALERT" tone="danger" />
+              <Card style={styles.issueBanner}>
+                <StatusBadge label="Warning" tone="danger" />
                 <Text style={styles.tamperText}>
-                  {verification.reason || 'Audit chain mismatch detected in on-device ledger.'}
+                  Record integrity issue — contact admin
                 </Text>
               </Card>
             ) : null}
@@ -445,12 +440,12 @@ export default function HistoryScreen({
             {loading ? <ActivityIndicator color={colors.primary} size="large" /> : null}
             <Text style={styles.empty}>
               {loading
-                ? 'Loading records…'
+                ? 'Loading patients…'
                 : loadError
-                  ? 'Tap Refresh to try loading local records again.'
-                  : query || filter !== 'all'
-                    ? 'No records match this search or filter.'
-                    : 'No records yet. Start a dictation from Record.'}
+                ? 'Tap Refresh to try again.'
+                : query || filter !== 'all'
+                ? 'No matching patients.'
+                : 'No patients yet. Tap Record to start.'}
             </Text>
           </View>
         }
@@ -464,7 +459,6 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   heading: { paddingHorizontal: spacing.md, paddingTop: spacing.md },
   screenTitle: { fontSize: font.heading, lineHeight: 34, fontWeight: '900', color: colors.text },
-  headingHint: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs },
   searchBarRow: {
     flexDirection: 'row',
     gap: spacing.sm,
@@ -503,41 +497,49 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   clearText: { fontSize: 12, fontWeight: '800', color: colors.textMuted },
-  offlineBanner: { borderColor: colors.warning },
-  offlineText: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs, lineHeight: 19 },
+  issueCard: { borderColor: colors.danger },
+  issueBanner: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
   tamperText: { fontSize: font.body, fontWeight: '700', color: colors.danger, marginTop: spacing.sm },
   refreshText: { fontSize: 12, fontWeight: '900', color: colors.primary },
   filters: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.md, paddingBottom: spacing.sm },
-  filterChip: { flex: 1, minHeight: 44, paddingHorizontal: spacing.xs, borderRadius: radius.round, borderWidth: 1.5, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
+  filterChip: {
+    flex: 1,
+    minHeight: 46,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radius.round,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+  },
   filterChipSelected: { borderColor: colors.primary, backgroundColor: colors.surfaceRaised },
-  filterText: { fontSize: 11, fontWeight: '800', color: colors.textMuted, textAlign: 'center' },
+  filterText: { fontSize: 12, fontWeight: '800', color: colors.textMuted, textAlign: 'center' },
   filterTextSelected: { color: colors.primary },
   retryButton: { minHeight: 48, justifyContent: 'center', marginTop: spacing.xs },
   list: { flex: 1 },
   content: { padding: spacing.md, paddingTop: spacing.sm, paddingBottom: spacing.xl },
-  rowHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  idText: { fontSize: 12, fontFamily: 'monospace', color: colors.textMuted },
+  rowHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
   title: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text, marginTop: spacing.sm },
-  time: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs },
-  snippet: { fontSize: font.small, color: colors.text, marginTop: spacing.sm, lineHeight: 19 },
+  time: { fontSize: font.small, color: colors.textMuted },
+  snippet: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs, lineHeight: 19 },
   emptyState: { alignItems: 'center', gap: spacing.md, marginTop: spacing.xl, padding: spacing.md },
   empty: { textAlign: 'center', color: colors.textMuted, fontSize: font.body, lineHeight: 24 },
   actionsRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
-  secondaryRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: spacing.xs },
+  secondaryRow: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: spacing.xs },
   linkBtn: { paddingVertical: spacing.xs, paddingHorizontal: spacing.xs },
-  linkBtnText: { fontSize: font.small, color: colors.primary, fontWeight: '700' },
   deleteBtnText: { fontSize: font.small, color: colors.danger, fontWeight: '700' },
   cardBtn: {
     flex: 1,
-    minHeight: 52,
+    minHeight: 54,
     paddingVertical: 10,
     borderRadius: radius.sm,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
   cardBtnPrimary: { backgroundColor: colors.primary },
-  cardBtnText: { color: colors.primary, fontWeight: '700', fontSize: font.small },
-  cardBtnPrimaryText: { color: '#FFFFFF', fontWeight: '800', fontSize: font.small },
+  cardBtnText: { color: colors.primary, fontWeight: '800', fontSize: font.body },
+  cardBtnPrimaryText: { color: '#FFFFFF', fontWeight: '800', fontSize: font.body },
 });

@@ -1,0 +1,3 @@
+reportlab>=4.2.5
+# Optional: only needed if validating JSON payloads with clinical_note_schema.py
+# pydantic>=2.10.4

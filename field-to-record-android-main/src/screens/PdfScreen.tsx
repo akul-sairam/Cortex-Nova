@@ -14,7 +14,6 @@ import type { RootStackParamList } from '../types';
 import { verifyLocalChain } from '../api';
 import { PdfExport, type PdfExportOutput } from '../native/PdfExport';
 import { loadSavedPdfRef, rootEncounterId, savePdfRef } from '../storage';
-import { buildFhirR4Bundle } from '../utils/fhirExport';
 import { buildPdfJsonFromNote } from '../utils/pdfPayload';
 import { buildHandoverQrPayload } from '../utils/qrCode';
 import { sha256Hex } from '../utils/sha256';
@@ -42,7 +41,6 @@ export default function PdfScreen({ route }: Props) {
   const cacheRef = useRef<{ key: string; output: PdfExportOutput } | null>(null);
   const rawQrPayload = useMemo(() => buildHandoverQrPayload(note), [note]);
   const [qrPayload, setQrPayload] = useState(rawQrPayload);
-  const [qrCompressed, setQrCompressed] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -56,21 +54,18 @@ export default function PdfScreen({ route }: Props) {
         })
         .catch(() => {});
     }
-    // Use native zlib Deflater (0 KB APK bloat) when compression fits inside QR capacity.
+    // Silent compression under the hood so QR stays scannable offline.
     PdfExport.compressQrPayload(rawQrPayload)
       .then(compressed => {
         if (active && compressed && compressed.length < rawQrPayload.length && compressed.length <= 270) {
           setQrPayload(compressed);
-          setQrCompressed(true);
         } else if (active) {
           setQrPayload(rawQrPayload);
-          setQrCompressed(false);
         }
       })
       .catch(() => {
         if (active) {
           setQrPayload(rawQrPayload);
-          setQrCompressed(false);
         }
       });
     return () => {
@@ -79,7 +74,6 @@ export default function PdfScreen({ route }: Props) {
   }, [note.auditHash, rawQrPayload]);
 
   const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
-  const isLocalSeal = hasSeal && note.sealScope === 'local';
   const isAndroid = Platform.OS === 'android';
   const watermark =
     verificationValid === false
@@ -88,8 +82,6 @@ export default function PdfScreen({ route }: Props) {
       ? 'DRAFT - UNSEALED'
       : verificationValid === null
       ? 'UNVERIFIED'
-      : isLocalSeal
-      ? 'LOCAL SEAL'
       : null;
 
   const payloadString = useMemo(
@@ -97,13 +89,14 @@ export default function PdfScreen({ route }: Props) {
       JSON.stringify(
         buildPdfJsonFromNote(
           note,
-          includeTranscript ? transcript : undefined,
+          transcript,
           verificationValid,
+          { includeTranscript },
         ),
       ),
     [includeTranscript, note, transcript, verificationValid],
   );
-  const cacheKey = `${pageSize}|${watermark ?? ''}|${payloadString}`;
+  const cacheKey = `srv14-v2|${pageSize}|${watermark ?? ''}|${payloadString}`;
   const prefix = useMemo(
     () =>
       rootEncounterId(note.encounterId || '') ||
@@ -149,25 +142,19 @@ export default function PdfScreen({ route }: Props) {
     }).catch(() => {});
   };
 
-  let badgeLabel = 'DRAFT';
+  let badgeLabel = 'Draft';
   let badgeTone: 'success' | 'warning' | 'danger' = 'warning';
   if (verificationValid === false) {
-    badgeLabel = 'TAMPER DETECTED';
+    badgeLabel = 'Integrity Issue';
     badgeTone = 'danger';
   } else if (!hasSeal) {
-    badgeLabel = 'DRAFT';
-    badgeTone = 'warning';
-  } else if (verificationValid === null) {
-    badgeLabel = 'UNVERIFIED';
+    badgeLabel = 'Draft';
     badgeTone = 'warning';
   } else if ((note.alerts?.length ?? 0) > 0) {
-    badgeLabel = isLocalSeal ? 'LOCAL · ALERT' : 'ALERT';
+    badgeLabel = 'Alert';
     badgeTone = 'danger';
-  } else if (isLocalSeal) {
-    badgeLabel = 'LOCAL SEAL';
-    badgeTone = 'success';
   } else {
-    badgeLabel = 'SEALED';
+    badgeLabel = 'Saved';
     badgeTone = 'success';
   }
 
@@ -212,52 +199,11 @@ export default function PdfScreen({ route }: Props) {
       await persistPdfOutput(out);
       const isLegacyAndroid =
         Platform.OS === 'android' && typeof Platform.Version === 'number' && Platform.Version < 29;
-      const destLabel = isLegacyAndroid
-        ? 'the app Downloads folder (Android 9 or lower)'
-        : 'Downloads';
+      const destLabel = isLegacyAndroid ? 'the app Downloads folder' : 'Downloads';
       Alert.alert(
         'PDF Saved',
         `Saved ${out.fileName} (${out.pageCount} page${out.pageCount === 1 ? '' : 's'}) to ${destLabel}.`,
       );
-    });
-
-  const exportJsonShare = () =>
-    runAction('share', async () => {
-      await PdfExport.shareTextContent(
-        JSON.stringify(note, null, 2),
-        `${prefix}.json`,
-        'application/json',
-      );
-    });
-
-  const exportFhirShare = () =>
-    runAction('share', async () => {
-      await PdfExport.shareTextContent(
-        JSON.stringify(buildFhirR4Bundle(note), null, 2),
-        `${prefix}.fhir.json`,
-        'application/fhir+json',
-      );
-    });
-
-  const exportTextShare = () =>
-    runAction('share', async () => {
-      const lines = [
-        `HANDOVER: ${note.title || 'Clinical Handover Record'}`,
-        `Encounter: ${note.encounterId || 'Not assigned'}`,
-        `Unit: ${note.unit || ''} | Clinician: ${note.clinician || ''}`,
-        `Status: ${badgeLabel}`,
-        '',
-        'EVENTS:',
-        ...note.entry.map(e =>
-          e.resource === 'MedicationAdministration'
-            ? `- MED: ${e.drug} ${e.dosage.value ?? ''} ${e.dosage.unit} ${e.dosage.route} (${e.status || 'UNKNOWN'}) @ ${e.effectiveTime}`
-            : `- PROC: ${e.name} (${e.status || 'NEEDS_REVIEW'}) @ ${e.performedTime}`,
-        ),
-      ];
-      if (includeTranscript && (transcript || note.transcript)) {
-        lines.push('', 'TRANSCRIPT:', transcript || note.transcript || '');
-      }
-      await PdfExport.shareTextContent(lines.join('\n'), `${prefix}.txt`, 'text/plain');
     });
 
   const openViewer = () =>
@@ -283,45 +229,53 @@ export default function PdfScreen({ route }: Props) {
   return (
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.kicker}>DOCUMENT EXPORT</Text>
-        <Text style={styles.title}>Clinical handover</Text>
+        <Text style={styles.title}>Patient Handover PDF</Text>
+
+        {verificationValid === false ? (
+          <Card style={styles.errorCard}>
+            <StatusBadge label="Warning" tone="danger" />
+            <Text style={styles.errorText}>Record integrity issue — contact admin</Text>
+          </Card>
+        ) : null}
+
         {!isAndroid ? (
           <Card style={styles.errorCard}>
-            <StatusBadge label="ANDROID ONLY" tone="warning" />
+            <StatusBadge label="Android Only" tone="warning" />
             <Text style={styles.errorText}>
-              Native PDF generation and printing are currently available on Android only.
+              PDF export and printing are available on Android.
             </Text>
           </Card>
         ) : null}
+
         <Card style={styles.previewCard}>
           <View style={styles.previewHeader}>
-            <View>
-              <Text style={styles.previewEyebrow}>CORTEX NOVA</Text>
-              <Text style={styles.previewTitle}>PATIENT HANDOVER</Text>
-            </View>
+            <Text style={styles.previewTitle} numberOfLines={2}>
+              {note.title || 'Clinical Handover'}
+            </Text>
             <StatusBadge label={badgeLabel} tone={badgeTone} />
           </View>
           <View style={styles.rule} />
-          <Text style={styles.documentTitle}>{note.title || 'Clinical Handover Record'}</Text>
-          <Text style={styles.metaLine}>Encounter  ·  {note.encounterId || 'Not assigned'}</Text>
-          {note.unit ? <Text style={styles.metaLine}>Unit  ·  {note.unit}</Text> : null}
-          {note.clinician ? <Text style={styles.metaLine}>Clinician  ·  {note.clinician}</Text> : null}
+          {note.chiefComplaint ? (
+            <Text style={styles.metaLine}>Complaint: {note.chiefComplaint}</Text>
+          ) : null}
+          {note.unit ? <Text style={styles.metaLine}>Unit: {note.unit}</Text> : null}
+          {note.clinician ? <Text style={styles.metaLine}>Paramedic: {note.clinician}</Text> : null}
           <View style={styles.previewMetrics}>
             <View style={styles.metric}>
               <Text style={styles.metricValue}>{note.entry.length}</Text>
-              <Text style={styles.metricLabel}>EVENTS</Text>
+              <Text style={styles.metricLabel}>Events</Text>
             </View>
             <View style={styles.metric}>
               <Text style={styles.metricValue}>{note.vitals?.length ?? 0}</Text>
-              <Text style={styles.metricLabel}>VITALS</Text>
+              <Text style={styles.metricLabel}>Vitals</Text>
             </View>
             <View style={styles.metric}>
               <Text style={styles.metricValue}>{note.observations?.length ?? 0}</Text>
-              <Text style={styles.metricLabel}>OBS</Text>
+              <Text style={styles.metricLabel}>Obs</Text>
             </View>
             <View style={styles.metric}>
               <Text style={styles.metricValue}>{note.alerts?.length ?? 0}</Text>
-              <Text style={styles.metricLabel}>ALERTS</Text>
+              <Text style={styles.metricLabel}>Alerts</Text>
             </View>
           </View>
           <View style={styles.optionRow}>
@@ -331,7 +285,7 @@ export default function PdfScreen({ route }: Props) {
               accessibilityRole="button"
               accessibilityLabel="Use Letter page size">
               <Text style={[styles.optionChipText, pageSize === 'LETTER' && styles.optionChipTextActive]}>
-                LETTER
+                Letter
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
@@ -347,105 +301,66 @@ export default function PdfScreen({ route }: Props) {
               style={[styles.optionChip, includeTranscript && styles.optionChipActive]}
               onPress={() => setIncludeTranscript(v => !v)}
               accessibilityRole="button"
-              accessibilityLabel="Toggle include transcript in export">
+              accessibilityLabel="Toggle include original speech in PDF">
               <Text style={[styles.optionChipText, includeTranscript && styles.optionChipTextActive]}>
-                {includeTranscript ? 'TRANSCRIPT: ON' : 'TRANSCRIPT: OFF'}
+                {includeTranscript ? 'Speech: On' : 'Speech: Off'}
               </Text>
             </TouchableOpacity>
           </View>
-          <View style={styles.optionRow}>
-            <TouchableOpacity
-              style={styles.optionChip}
-              disabled={busy || !isAndroid}
-              onPress={exportJsonShare}
-              accessibilityRole="button"
-              accessibilityLabel="Export handover as JSON">
-              <Text style={styles.optionChipText}>EXPORT JSON</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.optionChip}
-              disabled={busy || !isAndroid}
-              onPress={exportFhirShare}
-              accessibilityRole="button"
-              accessibilityLabel="Export handover as FHIR R4 Bundle">
-              <Text style={styles.optionChipText}>EXPORT FHIR</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.optionChip}
-              disabled={busy || !isAndroid}
-              onPress={exportTextShare}
-              accessibilityRole="button"
-              accessibilityLabel="Export handover as plain text">
-              <Text style={styles.optionChipText}>EXPORT TXT</Text>
-            </TouchableOpacity>
-          </View>
           <Button
-            title={busyAction === 'preview' ? 'PREPARING PREVIEW…' : 'OPEN PDF PREVIEW'}
+            title={busyAction === 'preview' ? 'Opening…' : 'Open Preview'}
             variant="secondary"
             onPress={openViewer}
             loading={busyAction === 'preview'}
             disabled={busy || !isAndroid}
-            accessibilityLabel="Open PDF in the device viewer"
+            accessibilityLabel="Open PDF preview"
           />
-          <Text style={styles.previewNote}>
-            Opens the generated document in your device’s PDF viewer.
-          </Text>
         </Card>
 
         {showQr ? (
           <Card style={styles.qrCard}>
             <View style={styles.previewHeader}>
-              <View>
-                <Text style={styles.previewEyebrow}>ZERO-NETWORK TRANSFER</Text>
-                <Text style={styles.previewTitle}>OFFLINE QR HANDOVER</Text>
-              </View>
+              <Text style={styles.previewTitle}>QR Handover</Text>
               <TouchableOpacity
                 style={styles.optionChip}
                 onPress={() => setShowQr(false)}
                 accessibilityRole="button">
-                <Text style={styles.optionChipText}>HIDE</Text>
+                <Text style={styles.optionChipText}>Hide</Text>
               </TouchableOpacity>
             </View>
             <View style={styles.qrWrap}>
               <QrCodeMatrix value={qrPayload} size={188} />
             </View>
             <Text style={styles.previewNote}>
-              {qrCompressed
-                ? `zlib-compressed (${qrPayload.length} chars) · `
-                : `Compact JSON (${qrPayload.length} chars) · `}
-              Scan offline to transfer encounter ID, allergies, meds, vitals & SHA-256 seal.
+              Scan with the receiving hospital device to transfer allergies, meds, and vitals offline.
             </Text>
           </Card>
         ) : (
-          <Button title="SHOW OFFLINE QR HANDOVER" variant="outline" onPress={() => setShowQr(true)} />
+          <Button title="Show QR Handover" variant="outline" onPress={() => setShowQr(true)} />
         )}
 
         {lastOutput ? (
           <Card>
-            <StatusBadge label="PDF READY" tone="success" />
-            <Text style={styles.metaLine}>File  ·  {lastOutput.fileName}</Text>
-            <Text style={styles.metaLine}>Pages  ·  {lastOutput.pageCount}</Text>
+            <StatusBadge label="PDF Ready" tone="success" />
             <Text style={styles.metaLine}>
-              Size  ·  {(lastOutput.sizeBytes / 1024).toFixed(1)} KB
+              {lastOutput.pageCount} page{lastOutput.pageCount === 1 ? '' : 's'} ready
             </Text>
-            <Text style={styles.uriText}>{lastOutput.filePath || lastOutput.uri}</Text>
           </Card>
         ) : null}
 
         {error ? (
           <Card style={styles.errorCard}>
-            <StatusBadge label="EXPORT FAILED" tone="danger" />
+            <StatusBadge label="Export Failed" tone="danger" />
             <Text style={styles.errorText}>{error}</Text>
           </Card>
         ) : null}
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: spacing.md + insets.bottom }]}>
-        <Text style={styles.footerTitle}>SAVE OR SHARE</Text>
         <View style={styles.actions}>
           <View style={styles.actionButton}>
             <Button
-              title={busyAction === 'save' ? 'SAVING…' : 'SAVE'}
+              title={busyAction === 'save' ? 'Saving…' : 'Save'}
               compact
               loading={busyAction === 'save'}
               disabled={busy || !isAndroid}
@@ -455,7 +370,7 @@ export default function PdfScreen({ route }: Props) {
           </View>
           <View style={styles.actionButton}>
             <Button
-              title={busyAction === 'share' ? 'SHARING…' : 'SHARE'}
+              title={busyAction === 'share' ? 'Sharing…' : 'Share'}
               compact
               variant="secondary"
               loading={busyAction === 'share'}
@@ -465,7 +380,7 @@ export default function PdfScreen({ route }: Props) {
           </View>
           <View style={styles.actionButton}>
             <Button
-              title={busyAction === 'print' ? 'PRINTING…' : 'PRINT'}
+              title={busyAction === 'print' ? 'Printing…' : 'Print'}
               compact
               variant="outline"
               loading={busyAction === 'print'}
@@ -482,32 +397,27 @@ export default function PdfScreen({ route }: Props) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   content: { padding: spacing.md, paddingBottom: spacing.xl },
-  kicker: { fontSize: font.small, color: colors.primary, fontWeight: '900', letterSpacing: 0.8 },
-  title: { fontSize: font.heading, lineHeight: 34, fontWeight: '900', color: colors.text, marginVertical: spacing.sm },
+  title: { fontSize: font.heading, lineHeight: 34, fontWeight: '900', color: colors.text, marginBottom: spacing.sm },
   previewCard: { borderWidth: 2, borderColor: colors.border, padding: spacing.lg },
   previewHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
-  previewEyebrow: { fontSize: 12, color: colors.textMuted, fontWeight: '900', letterSpacing: 0.8 },
-  previewTitle: { fontSize: font.title, lineHeight: 28, color: colors.text, fontWeight: '900', marginTop: spacing.xs },
-  rule: { height: 2, backgroundColor: colors.border, marginVertical: spacing.md },
-  documentTitle: { fontSize: font.body, color: colors.text, fontWeight: '800', lineHeight: 23, marginBottom: spacing.xs },
+  previewTitle: { flex: 1, fontSize: font.title, lineHeight: 28, color: colors.text, fontWeight: '900' },
+  rule: { height: 1.5, backgroundColor: colors.border, marginVertical: spacing.md },
   metaLine: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs },
   previewMetrics: { flexDirection: 'row', gap: spacing.sm, marginVertical: spacing.md },
   metric: { flex: 1, padding: spacing.sm, borderRadius: radius.sm, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border },
   metricValue: { color: colors.text, fontSize: font.title, fontWeight: '900', fontVariant: ['tabular-nums'] },
-  metricLabel: { color: colors.textMuted, fontSize: 10, fontWeight: '800', marginTop: spacing.xs, letterSpacing: 0.3 },
+  metricLabel: { color: colors.textMuted, fontSize: 11, fontWeight: '800', marginTop: spacing.xs },
   previewNote: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.sm, textAlign: 'center' },
   qrCard: { borderWidth: 1.5, borderColor: colors.primary },
   qrWrap: { marginTop: spacing.md, marginBottom: spacing.xs, alignItems: 'center' },
-  optionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm },
-  optionChip: { paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
+  optionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md },
+  optionChip: { paddingHorizontal: spacing.md, paddingVertical: 8, borderRadius: radius.sm, borderWidth: 1.5, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
   optionChipActive: { borderColor: colors.primary, backgroundColor: colors.primary },
-  optionChipText: { color: colors.textMuted, fontSize: 11, fontWeight: '800' },
+  optionChipText: { color: colors.textMuted, fontSize: font.small, fontWeight: '800' },
   optionChipTextActive: { color: '#FFFFFF' },
-  uriText: { fontSize: 12, fontFamily: 'monospace', color: colors.textMuted, marginTop: spacing.sm },
   errorCard: { borderColor: colors.danger },
   errorText: { fontSize: font.body, color: colors.danger, marginTop: spacing.sm, lineHeight: 23 },
-  footer: { padding: spacing.md, backgroundColor: colors.surface, borderTopWidth: 1.5, borderTopColor: colors.border, gap: spacing.sm },
-  footerTitle: { color: colors.textMuted, fontSize: font.small, fontWeight: '900', letterSpacing: 0.6 },
+  footer: { padding: spacing.md, backgroundColor: colors.surface, borderTopWidth: 1.5, borderTopColor: colors.border },
   actions: { flexDirection: 'row', gap: spacing.sm },
   actionButton: { flex: 1 },
 });

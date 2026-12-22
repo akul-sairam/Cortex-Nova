@@ -1,7 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- OS-enforced zero-network privacy for standalone release APKs (read-only ACCESS_NETWORK_STATE allowed for UI indicator). -->
-    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <!-- Release builds keep INTERNET for authenticated HTTPS hospital sync; Wi-Fi state remains unused. -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" tools:node="remove" />
 </manifest>

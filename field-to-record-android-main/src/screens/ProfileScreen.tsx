@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -11,100 +10,122 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { extractNote, verifyLocalChain } from '../api';
-import { dispatchGeneratedJson } from '../jsonPipeline';
 import {
-  PdfExport,
-  type AsrEngineStatus,
-  type LocalStorageStats,
-  type SecurityPosture,
-} from '../native/PdfExport';
+  EMULATOR_SERVER_URL,
+  USB_SERVER_URL,
+  isValidServerUrl,
+  normalizeServerBaseUrl,
+  type AuthSession,
+} from '../auth';
+import { PdfExport } from '../native/PdfExport';
+import type { ServerQueueState } from '../serverQueue';
 import {
   clearAllLocalRecords,
-  exportLocalBackupJson,
   loadAsrEngineMode,
-  loadAudioSourceMode,
-  loadCustomTerms,
-  loadHistory,
   loadHistoryLockEnabled,
   loadProfile,
   saveAsrEngineMode,
-  saveAudioSourceMode,
-  saveCustomTerms,
   saveHistoryLockEnabled,
-  saveMedAsrTermsAccepted,
   saveProfile,
 } from '../storage';
-import type { AsrEngineMode, AudioSourceMode, LedgerVerifyResult } from '../types';
+import type { AsrEngineMode } from '../types';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import StatusBadge from '../components/StatusBadge';
 import { colors, font, radius, spacing } from '../theme';
 
 type Props = {
-  pendingCount: number;
+  authSession: AuthSession | null;
+  queueState: ServerQueueState;
+  pendingDraftCount: number;
+  serverBaseUrl: string;
+  isOnline: boolean | null;
+  syncing: boolean;
+  onSyncNow: () => void;
+  onSaveServerBaseUrl: (url: string) => void;
+  onRequestSignIn: () => void;
+  onSignOut: () => void;
   onStatusRefresh: () => Promise<void>;
 };
 
+function formatLastSynced(iso: string | null): string {
+  if (!iso) {
+    return 'Not yet synced';
+  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return iso;
+  }
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export default function ProfileScreen({
-  pendingCount,
+  authSession,
+  queueState,
+  pendingDraftCount,
+  serverBaseUrl,
+  isOnline,
+  syncing,
+  onSyncNow,
+  onSaveServerBaseUrl,
+  onRequestSignIn,
+  onSignOut,
   onStatusRefresh,
 }: Props) {
-  const [clinicianName, setClinicianName] = useState('Field Paramedic');
-  const [unitCallSign, setUnitCallSign] = useState('Medic 1');
-  const [customTermsText, setCustomTermsText] = useState('');
-  const [audioSourceMode, setAudioSourceMode] = useState<AudioSourceMode>('VOICE_RECOGNITION');
-  const [asrEngineMode, setAsrEngineMode] = useState<AsrEngineMode>('AUTO');
-  const [asrStatus, setAsrStatus] = useState<AsrEngineStatus | null>(null);
-  const [verifying, setVerifying] = useState(false);
-  const [sealingDrafts, setSealingDrafts] = useState(false);
-  const [localLedgerCheck, setLocalLedgerCheck] = useState<LedgerVerifyResult | null>(null);
-  const [storageStats, setStorageStats] = useState<LocalStorageStats | null>(null);
-  const [securityPosture, setSecurityPosture] = useState<SecurityPosture | null>(null);
+  const [clinicianName, setClinicianName] = useState(
+    authSession?.user.fullName || 'Field Paramedic',
+  );
+  const [unitCallSign, setUnitCallSign] = useState(
+    authSession?.user.unitCallSign || 'Medic 1',
+  );
+  const [voiceMode, setVoiceMode] = useState<'STANDARD' | 'HIGH'>('HIGH');
   const [historyLock, setHistoryLock] = useState(false);
-  const [licenseModalVisible, setLicenseModalVisible] = useState(false);
-  const [licenseFiles, setLicenseFiles] = useState<string[]>([]);
-  const [activeLicenseTitle, setActiveLicenseTitle] = useState('');
-  const [activeLicenseText, setActiveLicenseText] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [serverDraft, setServerDraft] = useState(serverBaseUrl);
+
+  useEffect(() => {
+    setServerDraft(serverBaseUrl);
+  }, [serverBaseUrl]);
 
   const loadSettings = useCallback(async () => {
-    const [profile, stats, posture, lockOn, savedTerms, savedAudioSource, savedEngine, engineStatus] = await Promise.all([
+    const [profile, lockOn, savedEngine] = await Promise.all([
       loadProfile(),
-      PdfExport.getLocalStorageStats().catch(() => null),
-      PdfExport.getSecurityPosture().catch(() => null),
       loadHistoryLockEnabled(),
-      loadCustomTerms(),
-      loadAudioSourceMode(),
       loadAsrEngineMode(),
-      PdfExport.getAsrEngineStatus().catch(() => null),
     ]);
     setClinicianName(profile.clinicianName);
     setUnitCallSign(profile.unitCallSign);
-    setStorageStats(stats);
-    setSecurityPosture(posture);
     setHistoryLock(lockOn);
-    setCustomTermsText(savedTerms.join(', '));
-    setAudioSourceMode(savedAudioSource);
-    setAsrEngineMode(savedEngine);
-    setAsrStatus(engineStatus);
+    setVoiceMode(savedEngine === 'MEDASR' ? 'STANDARD' : 'HIGH');
   }, []);
 
-  const handleSaveVoiceSettings = async () => {
+  useEffect(() => {
+    loadSettings().catch(() => {});
+  }, [loadSettings, authSession?.user.id, authSession?.user.fullName, authSession?.user.unitCallSign]);
+
+  const handleSaveProfile = async () => {
     try {
-      const parsed = customTermsText
-        .split(/[,\n]+/)
-        .map(t => t.trim())
-        .filter(Boolean);
-      const saved = await saveCustomTerms(parsed);
-      setCustomTermsText(saved.join(', '));
-      await saveAudioSourceMode(audioSourceMode);
-      await saveAsrEngineMode(asrEngineMode);
-      Alert.alert(
-        'Voice settings saved',
-        `Engine: ${asrEngineMode}\nCustom terms: ${saved.length}\nMic source: ${audioSourceMode}`,
-      );
+      const saved = await saveProfile({ clinicianName, unitCallSign });
+      setClinicianName(saved.clinicianName);
+      setUnitCallSign(saved.unitCallSign);
+      Alert.alert('Saved', `${saved.clinicianName} (${saved.unitCallSign})`);
     } catch (e) {
-      Alert.alert('Could not save voice settings', String(e));
+      Alert.alert('Could not save', String(e));
+    }
+  };
+
+  const handleSelectVoiceMode = async (next: 'STANDARD' | 'HIGH') => {
+    setVoiceMode(next);
+    const engine: AsrEngineMode = next === 'STANDARD' ? 'MEDASR' : 'AUTO';
+    try {
+      await saveAsrEngineMode(engine);
+    } catch {
+      Alert.alert('Could not update voice mode', 'Please try again.');
     }
   };
 
@@ -112,8 +133,8 @@ export default function ProfileScreen({
     const next = !historyLock;
     if (next) {
       const ok = await PdfExport.confirmDeviceCredential(
-        'Enable History Lock',
-        'Verify your device PIN, pattern, or biometric to protect saved patient records.',
+        'Lock Patients',
+        'Verify your PIN, pattern, or biometric to require unlock when viewing saved patients.',
       ).catch(() => false);
       if (!ok) {
         return;
@@ -123,415 +144,262 @@ export default function ProfileScreen({
     await saveHistoryLockEnabled(next);
   };
 
-  useEffect(() => {
-    loadSettings().catch(e => Alert.alert('Could not load settings', String(e)));
-  }, [loadSettings]);
-
-  const handleSaveProfile = async () => {
-    try {
-      const saved = await saveProfile({ clinicianName, unitCallSign });
-      setClinicianName(saved.clinicianName);
-      setUnitCallSign(saved.unitCallSign);
-      Alert.alert('Saved', `Updated ${saved.clinicianName} (${saved.unitCallSign}).`);
-    } catch (e) {
-      Alert.alert('Could not save profile', String(e));
-    }
-  };
-
-  const handleVerifyLocalLedger = async () => {
-    setVerifying(true);
-    try {
-      setLocalLedgerCheck(await verifyLocalChain());
-    } catch (e) {
-      Alert.alert('Local audit error', String(e));
-    } finally {
-      setVerifying(false);
-    }
-  };
-
-  const handleSealPendingDrafts = async () => {
-    setSealingDrafts(true);
-    try {
-      const list = await loadHistory();
-      const drafts = list.filter(i => i.status === 'pending' && i.transcript);
-      if (drafts.length === 0) {
-        Alert.alert('All caught up', 'No unsealed drafts waiting.');
-        return;
-      }
-      let sealed = 0;
-      let failed = 0;
-      for (const draft of drafts) {
-        try {
-          const extracted = await extractNote(draft.transcript!, draft.id);
-          await dispatchGeneratedJson({
-            note: extracted,
-            title: extracted.title || draft.title,
-            transcript: draft.transcript!,
-            status: 'local',
-            previousId: draft.id,
-            audioPath: draft.audioPath,
-            audioSha256: draft.audioSha256,
-          });
-          sealed++;
-        } catch {
-          failed++;
-        }
-      }
-      await onStatusRefresh();
+  const handleSignOutPress = () => {
+    const unsyncedTotal = queueState.pending.length + pendingDraftCount;
+    if (unsyncedTotal > 0) {
       Alert.alert(
-        sealed > 0 ? 'On-device seal complete' : 'Seal incomplete',
-        `Sealed on-device: ${sealed}\nErrors: ${failed}`,
+        'Unsynced records waiting',
+        `${unsyncedTotal} record${
+          unsyncedTotal === 1 ? ' is' : 's are'
+        } still waiting on this phone. They will stay saved locally, but will not sync until you sign in again.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Sign Out', style: 'destructive', onPress: onSignOut },
+        ],
       );
-    } catch (e: unknown) {
-      Alert.alert('Seal failed', e instanceof Error ? e.message : String(e));
-    } finally {
-      setSealingDrafts(false);
+      return;
     }
+    Alert.alert(
+      'Sign out?',
+      'You will need an internet connection to sign in again later.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sign Out', style: 'destructive', onPress: onSignOut },
+      ],
+    );
   };
 
-  const handleOpenLicenses = async () => {
-    try {
-      const files = await PdfExport.listBundledLicenses();
-      if (files.length === 0) {
-        Alert.alert('Licenses', 'No bundled license files found.');
-        return;
-      }
-      setLicenseFiles(files);
-      setActiveLicenseTitle(files[0]);
-      setActiveLicenseText(await PdfExport.getBundledLicenseText(files[0]));
-      setLicenseModalVisible(true);
-    } catch (e) {
-      Alert.alert('Could not load licenses', String(e));
+  const handleSaveServerUrl = () => {
+    const normalized = normalizeServerBaseUrl(serverDraft);
+    if (!normalized || !isValidServerUrl(normalized)) {
+      Alert.alert('Invalid URL', 'Enter a server address starting with http:// or https://');
+      return;
     }
-  };
-
-  const handleSelectLicense = async (name: string) => {
-    try {
-      setActiveLicenseTitle(name);
-      setActiveLicenseText(await PdfExport.getBundledLicenseText(name));
-    } catch (e) {
-      setActiveLicenseText(`Failed to load ${name}: ${String(e)}`);
-    }
-  };
-
-  const handleExportBackup = async () => {
-    try {
-      const json = await exportLocalBackupJson();
-      await PdfExport.shareTextContent(json, 'CortexNova_Backup.json', 'application/json');
-    } catch (e) {
-      Alert.alert('Backup export failed', String(e));
-    }
-  };
-
-  const handleResetTerms = async () => {
-    await saveMedAsrTermsAccepted(false);
-    Alert.alert('Reset', 'MedASR model terms will be shown before your next transcription.');
+    setServerDraft(normalized);
+    onSaveServerBaseUrl(normalized);
+    Alert.alert('Saved', `Server address updated to ${normalized}`);
   };
 
   const handleClearLocal = () => {
     Alert.alert(
-      'Delete all local records?',
-      'This permanently deletes all saved notes, drafts, and the on-device audit chain from this phone.',
+      'Clear saved records?',
+      'This permanently deletes all saved patient handovers and drafts from this phone.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Clear all',
+          text: 'Clear All',
           style: 'destructive',
           onPress: async () => {
             await clearAllLocalRecords();
-            setLocalLedgerCheck(null);
             await onStatusRefresh();
-            Alert.alert('Cleared', 'All local records removed from this phone.');
+            Alert.alert('Cleared', 'All saved records were removed from this phone.');
           },
         },
       ],
     );
   };
 
+  const knownOnline = isOnline === true;
+  const hasServerUrl = normalizeServerBaseUrl(serverBaseUrl).length > 0;
+  const pendingCount = queueState.pending.length;
+  const pendingCopy =
+    pendingCount === 0
+      ? 'All records synced'
+      : `${pendingCount} record${pendingCount === 1 ? '' : 's'} waiting to sync`;
+  const sessionExpired = Boolean(authSession?.authExpired);
+
   return (
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.kicker}>CORTEX NOVA · STANDALONE</Text>
-        <Text style={styles.title}>Profile & audit</Text>
+        <Text style={styles.title}>Profile</Text>
 
-        <Card style={styles.privacyCard}>
-          <StatusBadge label="SECURITY ARCHITECTURE · ACTIVE" tone="success" />
-          <Text style={styles.secLine}>
-            At-Rest Encryption · {securityPosture?.encryptionAlgorithm || 'AES-256-GCM'} ({securityPosture?.keyBacking || 'Android Keystore'})
-          </Text>
-          <Text style={styles.secLine}>
-            Tamper Audit · {securityPosture?.auditAlgorithm || 'SHA-256 Hash Chain v2'}
-          </Text>
-          <Text style={styles.secLine}>
-            Network Permission · {securityPosture?.internetPermissionDeclared ? 'Debug build (Metro only)' : 'Removed (OS Zero-Network)'}
-          </Text>
-          <Text style={styles.secLine}>
-            Screen Capture · {securityPosture?.flagSecureEnabled ? 'FLAG_SECURE Enforced' : 'Debug build'}
-          </Text>
-          <Text style={styles.bodyText}>
-            All clinical records, drafts, and audit ledger blocks are encrypted locally before writing to storage. Temporary recordings are wiped automatically.
-          </Text>
-          <View style={styles.gap} />
-          <Button
-            title={
-              historyLock
-                ? 'HISTORY & AUDIT LOCK: ON (RECORD STAYS INSTANT)'
-                : 'ENABLE PIN / BIOMETRIC LOCK FOR HISTORY'
-            }
-            variant={historyLock ? 'secondary' : 'outline'}
-            onPress={handleToggleHistoryLock}
-          />
-        </Card>
+        {authSession ? (
+          <Card style={sessionExpired ? styles.accountExpired : undefined}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>{authSession.user.fullName}</Text>
+              <StatusBadge
+                label={sessionExpired ? 'Sign In Needed' : authSession.user.unitCallSign}
+                tone={sessionExpired ? 'warning' : 'success'}
+              />
+            </View>
+            <Text style={styles.bodyText}>{authSession.user.email}</Text>
+            {sessionExpired ? (
+              <>
+                <Text style={styles.expiredText}>
+                  Your session expired. Sign in again to keep syncing records.
+                </Text>
+                <View style={styles.gap} />
+                <Button title="Sign In Again" onPress={onRequestSignIn} />
+              </>
+            ) : null}
+            <View style={styles.gap} />
+            <Button
+              title="Sign Out"
+              variant="outline"
+              onPress={handleSignOutPress}
+              testID="profile-sign-out-button"
+            />
+          </Card>
+        ) : null}
 
         <Card>
-          <Text style={styles.sectionTitle}>CLINICIAN & UNIT</Text>
-          <Text style={styles.fieldLabel}>CLINICIAN NAME</Text>
+          <Text style={styles.sectionTitle}>Paramedic &amp; Unit</Text>
+          <Text style={styles.fieldLabel}>Paramedic Name</Text>
           <TextInput
             style={styles.input}
             value={clinicianName}
             onChangeText={setClinicianName}
             placeholder="e.g. A. Rivera"
             placeholderTextColor={colors.textMuted}
-            accessibilityLabel="Clinician name"
+            accessibilityLabel="Paramedic name"
           />
-          <Text style={styles.fieldLabel}>UNIT / CALL SIGN</Text>
+          <Text style={styles.fieldLabel}>Unit / Call Sign</Text>
           <TextInput
             style={styles.input}
             value={unitCallSign}
             onChangeText={setUnitCallSign}
             placeholder="e.g. Medic 12"
             placeholderTextColor={colors.textMuted}
-            accessibilityLabel="Unit call sign"
+            accessibilityLabel="Unit or call sign"
           />
           <View style={styles.gap} />
-          <Button title="SAVE PROFILE" onPress={handleSaveProfile} />
+          <Button title="Save Profile" onPress={handleSaveProfile} />
         </Card>
 
-        <Card>
-          <Text style={styles.sectionTitle}>VOICE RECOGNITION & HOTWORDS</Text>
-          <View style={styles.asrStatusBox}>
-            <StatusBadge
-              label={
-                asrStatus?.whisperModelPresent && asrStatus.whisperNativeLoaded && asrEngineMode !== 'MEDASR'
-                  ? 'ACTIVE ASR: WHISPER SMALL.EN (READY)'
-                  : 'ACTIVE ASR: MEDASR INT8 (BUILT-IN)'
-              }
-              tone={
-                asrStatus?.whisperModelPresent && asrStatus.whisperNativeLoaded && asrEngineMode !== 'MEDASR'
-                  ? 'success'
-                  : 'warning'
-              }
-            />
-            {asrStatus?.whisperModelPresent ? (
-              <Text style={styles.bodyText}>
-                Model: {asrStatus.whisperModelName} ({(asrStatus.whisperModelBytes / 1048576).toFixed(1)} MB) ·{' '}
-                {asrStatus.whisperSha256Verified ? 'SHA-256 Verified ✓' : 'SHA-256 Unverified'}
-                {asrStatus.whisperLocation ? ` · ${asrStatus.whisperLocation} storage` : ''}
-              </Text>
-            ) : (
-              <Text style={styles.bodyText}>
-                {asrStatus?.whisperModelError ||
-                  'Whisper small.en is bundled with this APK. On first use, the verified model is copied to private app storage (~181 MB); no separate download or import is needed.'}
-              </Text>
-            )}
-          </View>
-          <Text style={styles.fieldLabel}>ON-DEVICE SPEECH ENGINE</Text>
-          <View style={styles.sourceRow}>
-            {(['AUTO', 'WHISPER', 'MEDASR'] as AsrEngineMode[]).map(mode => (
-              <TouchableOpacity
-                key={mode}
-                style={[styles.sourceChip, asrEngineMode === mode && styles.sourceChipActive]}
-                onPress={() => setAsrEngineMode(mode)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: asrEngineMode === mode }}>
-                <Text
-                  style={[
-                    styles.sourceChipText,
-                    asrEngineMode === mode && styles.sourceChipTextActive,
-                  ]}>
-                  {mode === 'AUTO'
-                    ? 'AUTO (BEST)'
-                    : mode === 'WHISPER'
-                    ? 'WHISPER SMALL.EN'
-                    : 'MEDASR INT8'}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          {asrEngineMode === 'WHISPER' && !asrStatus?.whisperModelPresent ? (
-            <Text style={styles.bodyText}>
-              {asrStatus?.whisperModelError ||
-                'Whisper is bundled with this APK but is not available in app storage yet. Check that the device has at least 213 MB of free space.'}
-            </Text>
-          ) : null}
-          <Text style={styles.fieldLabel}>CUSTOM MEDICAL TERMS (COMMA OR NEWLINE SEPARATED)</Text>
-          <TextInput
-            style={[styles.input, styles.multilineInput]}
-            value={customTermsText}
-            onChangeText={setCustomTermsText}
-            multiline
-            placeholder="e.g. Dolo 650, Glycomet, Apollo Hospital"
-            placeholderTextColor={colors.textMuted}
-            accessibilityLabel="Custom medical terms"
-          />
-          <Text style={styles.bodyText}>
-            Boosts these terms in both on-device MedASR beam search and post-transcript suggestions.
-          </Text>
-          <Text style={styles.fieldLabel}>MICROPHONE AUDIO SOURCE</Text>
-          <View style={styles.sourceRow}>
-            {(['VOICE_RECOGNITION', 'MIC', 'UNPROCESSED'] as AudioSourceMode[]).map(mode => (
-              <TouchableOpacity
-                key={mode}
-                style={[styles.sourceChip, audioSourceMode === mode && styles.sourceChipActive]}
-                onPress={() => setAudioSourceMode(mode)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: audioSourceMode === mode }}>
-                <Text
-                  style={[
-                    styles.sourceChipText,
-                    audioSourceMode === mode && styles.sourceChipTextActive,
-                  ]}>
-                  {mode === 'VOICE_RECOGNITION' ? 'VOICE_REC' : mode}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          <Text style={styles.bodyText}>
-            Try MIC or UNPROCESSED if phone noise suppression clips consonants in drug names.
-          </Text>
-          <View style={styles.gap} />
-          <Button title="SAVE VOICE SETTINGS" variant="secondary" onPress={handleSaveVoiceSettings} />
-        </Card>
-
-        <Card style={styles.auditCard}>
+        <Card style={knownOnline ? styles.syncOnline : styles.syncOffline}>
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>ON-DEVICE AUDIT CHAIN</Text>
+            <Text style={styles.sectionTitle}>Hospital Sync</Text>
             <StatusBadge
-              label={pendingCount > 0 ? `${pendingCount} UNSEALED` : 'ALL SEALED'}
-              tone={pendingCount > 0 ? 'warning' : 'success'}
+              label={knownOnline ? 'Online' : 'Offline'}
+              tone={knownOnline ? 'success' : 'warning'}
             />
           </View>
-          <View style={styles.chainStatus}>
-            <View
-              style={[
-                styles.chainMark,
-                !localLedgerCheck && styles.chainMarkNeutral,
-                localLedgerCheck?.valid === false && styles.chainMarkError,
-              ]}
-            />
-            <View style={styles.chainCopy}>
-              <Text style={styles.chainTitle}>
-                {localLedgerCheck
-                  ? localLedgerCheck.valid
-                    ? 'On-device chain intact'
-                    : 'Integrity check failed'
-                  : 'SHA-256 v2 hash chain'}
-              </Text>
-              <Text style={styles.chainBody}>
-                {localLedgerCheck
-                  ? `${localLedgerCheck.block_count} sealed block(s) verified`
-                  : 'Tap Verify to audit every sealed note on this phone.'}
-              </Text>
-            </View>
-          </View>
-          {localLedgerCheck ? (
-            <View style={styles.telemetry}>
-              <StatusBadge
-                label={localLedgerCheck.valid ? 'LOCAL CHAIN INTACT' : 'TAMPER DETECTED'}
-                tone={localLedgerCheck.valid ? 'success' : 'danger'}
-              />
-              <Text selectable style={styles.hash}>HEAD · {localLedgerCheck.head_hash}</Text>
-              {localLedgerCheck.reason ? (
-                <Text style={styles.errorText}>{localLedgerCheck.reason}</Text>
-              ) : null}
-            </View>
-          ) : null}
-          <View style={styles.gap} />
-          <Button
-            title={verifying ? 'VERIFYING…' : 'VERIFY ON-DEVICE CHAIN'}
-            variant="secondary"
-            loading={verifying}
-            disabled={verifying}
-            onPress={handleVerifyLocalLedger}
-          />
-          {pendingCount > 0 ? (
-            <View style={styles.syncButton}>
-              <Button
-                title={sealingDrafts ? 'SEALING…' : `SEAL ${pendingCount} DRAFT(S) ON-DEVICE`}
-                loading={sealingDrafts}
-                disabled={sealingDrafts}
-                onPress={handleSealPendingDrafts}
-              />
-            </View>
-          ) : null}
-        </Card>
-
-        <Card>
-          <Text style={styles.sectionTitle}>APP DATA & NOTICES</Text>
+          <Text style={styles.syncCount}>{pendingCopy}</Text>
           <Text style={styles.bodyText}>
-            On-device ASR: Quantized MedASR Conformer CTC (subject to Google HAI-DEF Terms & Prohibited Use Policy). Full notices are bundled under app assets/licenses/.
+            Last synced: {formatLastSynced(queueState.lastSyncedAt)}
           </Text>
-          <Text style={styles.bodyText}>
-            Verify every transcript, dose, route, and time before clinical handover. Not a certified medical device or clinical decision-support system.
-          </Text>
-          {storageStats ? (
-            <Text style={styles.bodyText}>
-              Storage · MedASR {(storageStats.modelBytes / 1048576).toFixed(1)} MB · Audio {(storageStats.audioBytes / 1048576).toFixed(2)} MB · Cache {(storageStats.cacheBytes / 1048576).toFixed(2)} MB
+          {!hasServerUrl ? (
+            <Text style={styles.hintText}>
+              Add a hospital server URL in Advanced below to enable sync.
             </Text>
           ) : null}
           <View style={styles.gap} />
           <Button
-            title="VIEW BUNDLED LICENSES"
-            variant="secondary"
-            onPress={handleOpenLicenses}
+            title={
+              syncing
+                ? 'Syncing…'
+                : sessionExpired
+                ? 'Sign In to Sync'
+                : pendingCount === 0
+                ? 'Up to Date'
+                : !knownOnline
+                ? 'Waiting for Connection'
+                : 'Sync Now'
+            }
+            loading={syncing}
+            disabled={
+              syncing || (!sessionExpired && (pendingCount === 0 || !knownOnline || !hasServerUrl))
+            }
+            onPress={sessionExpired ? onRequestSignIn : onSyncNow}
           />
-          <View style={styles.gap} />
-          <Button
-            title="EXPORT LOCAL BACKUP JSON"
-            variant="outline"
-            onPress={handleExportBackup}
-          />
-          <View style={styles.gap} />
-          <Button
-            title="RESET MEDASR TERMS PROMPT"
-            variant="outline"
-            onPress={handleResetTerms}
-          />
-          <View style={styles.gap} />
-          <Button
-            title="DELETE ALL LOCAL RECORDS"
-            variant="outline"
-            onPress={handleClearLocal}
-          />
+        </Card>
+
+        <Card>
+          <Text style={styles.sectionTitle}>Voice Mode</Text>
+          <View style={styles.modeRow}>
+            <TouchableOpacity
+              style={[styles.modeChip, voiceMode === 'STANDARD' && styles.modeChipActive]}
+              onPress={() => handleSelectVoiceMode('STANDARD')}
+              accessibilityRole="button"
+              accessibilityState={{ selected: voiceMode === 'STANDARD' }}>
+              <Text style={[styles.modeText, voiceMode === 'STANDARD' && styles.modeTextActive]}>
+                Standard (Fast)
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.modeChip, voiceMode === 'HIGH' && styles.modeChipActive]}
+              onPress={() => handleSelectVoiceMode('HIGH')}
+              accessibilityRole="button"
+              accessibilityState={{ selected: voiceMode === 'HIGH' }}>
+              <Text style={[styles.modeText, voiceMode === 'HIGH' && styles.modeTextActive]}>
+                High Accuracy
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </Card>
+
+        <Card>
+          <TouchableOpacity
+            style={styles.advancedToggle}
+            onPress={() => setShowAdvanced(v => !v)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showAdvanced }}>
+            <Text style={styles.advancedTitle}>Advanced</Text>
+            <Text style={styles.advancedAction}>{showAdvanced ? 'Hide' : 'Show'}</Text>
+          </TouchableOpacity>
+          {showAdvanced ? (
+            <View style={styles.advancedBody}>
+              <Text style={styles.fieldLabel}>Server Address</Text>
+              <View style={styles.presetRow}>
+                <TouchableOpacity
+                  style={styles.presetChip}
+                  onPress={() => {
+                    setServerDraft(EMULATOR_SERVER_URL);
+                    onSaveServerBaseUrl(EMULATOR_SERVER_URL);
+                  }}
+                  accessibilityRole="button">
+                  <Text style={styles.presetText}>Emulator</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.presetChip}
+                  onPress={() => {
+                    setServerDraft(USB_SERVER_URL);
+                    onSaveServerBaseUrl(USB_SERVER_URL);
+                  }}
+                  accessibilityRole="button">
+                  <Text style={styles.presetText}>USB</Text>
+                </TouchableOpacity>
+              </View>
+              <TextInput
+                style={styles.input}
+                value={serverDraft}
+                onChangeText={setServerDraft}
+                placeholder="https://hospital.example"
+                placeholderTextColor={colors.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                accessibilityLabel="Hospital server address"
+              />
+              <View style={styles.urlActions}>
+                <View style={styles.halfBtn}>
+                  <Button
+                    title="Save Server"
+                    variant="secondary"
+                    compact
+                    disabled={normalizeServerBaseUrl(serverDraft) === normalizeServerBaseUrl(serverBaseUrl)}
+                    onPress={handleSaveServerUrl}
+                  />
+                </View>
+              </View>
+              <View style={styles.gap} />
+              <Button
+                title={historyLock ? 'App Lock: On' : 'Enable App Lock'}
+                variant={historyLock ? 'secondary' : 'outline'}
+                onPress={handleToggleHistoryLock}
+              />
+              <View style={styles.gap} />
+              <Button
+                title="Clear Saved Records"
+                variant="outline"
+                onPress={handleClearLocal}
+              />
+            </View>
+          ) : null}
         </Card>
       </ScrollView>
-      <Modal
-        visible={licenseModalVisible}
-        animationType="slide"
-        onRequestClose={() => setLicenseModalVisible(false)}>
-        <View style={styles.modalContainer}>
-          <Text style={styles.sectionTitle}>BUNDLED LICENSES</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.licenseTabs}>
-            {licenseFiles.map(name => (
-              <TouchableOpacity
-                key={name}
-                style={[styles.licenseTab, activeLicenseTitle === name && styles.licenseTabActive]}
-                onPress={() => handleSelectLicense(name)}
-                accessibilityRole="button">
-                <Text style={[styles.licenseTabText, activeLicenseTitle === name && styles.licenseTabTextActive]}>
-                  {name}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-          <ScrollView style={styles.licenseScroll}>
-            <Text selectable style={styles.licenseBody}>{activeLicenseText}</Text>
-          </ScrollView>
-          <Button title="CLOSE" onPress={() => setLicenseModalVisible(false)} />
-        </View>
-      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -539,12 +407,10 @@ export default function ProfileScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   content: { padding: spacing.md, paddingBottom: spacing.xl },
-  kicker: { fontSize: font.small, color: colors.primary, fontWeight: '900', letterSpacing: 0.8 },
-  title: { fontSize: font.heading, lineHeight: 34, fontWeight: '900', color: colors.text, marginVertical: spacing.sm },
-  privacyCard: { borderColor: colors.success, backgroundColor: colors.successBg },
+  title: { fontSize: font.heading, lineHeight: 34, fontWeight: '900', color: colors.text, marginBottom: spacing.md },
   sectionTitle: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text, flexShrink: 1 },
-  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.sm },
-  fieldLabel: { fontSize: font.small, fontWeight: '900', color: colors.textMuted, marginTop: spacing.md, marginBottom: spacing.xs, letterSpacing: 0.4 },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xs },
+  fieldLabel: { fontSize: font.small, fontWeight: '800', color: colors.textMuted, marginTop: spacing.md, marginBottom: spacing.xs },
   input: {
     minHeight: 54,
     borderWidth: 1.5,
@@ -556,34 +422,45 @@ const styles = StyleSheet.create({
     fontSize: font.body,
     color: colors.text,
   },
-  bodyText: { color: colors.text, fontSize: font.small, lineHeight: 20, marginTop: spacing.xs },
-  secLine: { color: colors.text, fontSize: font.small, fontWeight: '800', marginTop: spacing.xs, fontVariant: ['tabular-nums'] },
-  errorText: { color: colors.danger, fontSize: font.small, lineHeight: 20, marginTop: spacing.xs },
-  chainStatus: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, marginTop: spacing.sm, borderRadius: radius.sm, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border },
-  chainMark: { width: 18, height: 18, borderRadius: 9, backgroundColor: colors.success, borderWidth: 4, borderColor: colors.successBg },
-  chainMarkNeutral: { backgroundColor: colors.textMuted, borderColor: colors.border },
-  chainMarkError: { backgroundColor: colors.danger, borderColor: colors.dangerBg },
-  chainCopy: { flex: 1 },
-  chainTitle: { color: colors.text, fontSize: font.body, fontWeight: '800' },
-  chainBody: { color: colors.textMuted, fontSize: font.small, marginTop: spacing.xs },
-  telemetry: { marginTop: spacing.md, gap: spacing.xs },
-  hash: { fontSize: 12, fontFamily: 'monospace', color: colors.textMuted, marginTop: spacing.xs },
-  auditCard: { borderColor: colors.border },
-  gap: { height: spacing.sm },
-  multilineInput: { minHeight: 84, textAlignVertical: 'top' },
-  sourceRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs },
-  sourceChip: { paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.sm, borderWidth: 1.5, borderColor: colors.border, backgroundColor: colors.background },
-  sourceChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  sourceChipText: { color: colors.textMuted, fontSize: font.small, fontWeight: '800' },
-  sourceChipTextActive: { color: '#FFFFFF' },
-  asrStatusBox: { marginTop: spacing.sm, padding: spacing.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
-  syncButton: { marginTop: spacing.sm },
-  modalContainer: { flex: 1, backgroundColor: colors.background, padding: spacing.md, gap: spacing.sm },
-  licenseTabs: { flexGrow: 0, maxHeight: 44 },
-  licenseTab: { paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, marginRight: spacing.xs, backgroundColor: colors.surfaceRaised },
-  licenseTabActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  licenseTabText: { color: colors.textMuted, fontSize: 11, fontWeight: '800' },
-  licenseTabTextActive: { color: '#FFFFFF' },
-  licenseScroll: { flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, padding: spacing.sm, backgroundColor: colors.surface },
-  licenseBody: { color: colors.text, fontSize: 12, fontFamily: 'monospace', lineHeight: 18 },
+  accountExpired: { borderColor: colors.warning },
+  expiredText: { fontSize: font.small, color: colors.warning, fontWeight: '700', marginTop: spacing.sm, lineHeight: 19 },
+  syncOnline: { borderColor: colors.success },
+  syncOffline: { borderColor: colors.warning },
+  syncCount: { fontSize: font.title, fontWeight: '900', color: colors.text, marginTop: spacing.xs },
+  bodyText: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs },
+  hintText: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs, lineHeight: 19 },
+  modeRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
+  modeChip: {
+    flex: 1,
+    minHeight: 54,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.sm,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  modeText: { color: colors.textMuted, fontSize: font.small, fontWeight: '800', textAlign: 'center' },
+  modeTextActive: { color: '#FFFFFF' },
+  advancedToggle: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 40 },
+  advancedTitle: { fontSize: font.body, fontWeight: '800', color: colors.textMuted },
+  advancedAction: { fontSize: font.small, fontWeight: '800', color: colors.primary },
+  advancedBody: { marginTop: spacing.xs },
+  presetRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm },
+  presetChip: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: radius.sm,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetText: { fontSize: font.small, fontWeight: '800', color: colors.textMuted },
+  urlActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },
+  halfBtn: { flex: 1 },
+  gap: { height: spacing.md },
 });

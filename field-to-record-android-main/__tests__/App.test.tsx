@@ -54,6 +54,7 @@ jest.mock('react-native-safe-area-context', () => {
 });
 
 import App from '../App';
+import { saveAuthSession } from '../src/auth';
 import { extractNote } from '../src/api';
 import {
   countPendingDrafts,
@@ -87,11 +88,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-test('renders standalone Cortex Nova 3-tab layout cleanly', async () => {
-  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
-  await ReactTestRenderer.act(async () => {
-    tree = ReactTestRenderer.create(<App />);
-  });
+test('renders auth screen when signed out and simplified paramedic layout when signed in', async () => {
   const collectText = (
     node: ReactTestRenderer.ReactTestRendererJSON | ReactTestRenderer.ReactTestRendererJSON[] | string | null,
     parts: string[],
@@ -115,19 +112,72 @@ test('renders standalone Cortex Nova 3-tab layout cleanly', async () => {
       }
     }
   };
+
+  // Unauthenticated startup shows clean AuthScreen with zero technical jargon
+  let authTree: ReactTestRenderer.ReactTestRenderer | undefined;
+  await ReactTestRenderer.act(async () => {
+    authTree = ReactTestRenderer.create(<App />);
+  });
+  const authParts: string[] = [];
+  collectText(authTree?.toJSON() ?? null, authParts);
+  const authSerialized = authParts.join(' ');
+  expect(authSerialized).toContain('Cortex Nova');
+  expect(authSerialized).toContain('Sign In');
+  expect(authSerialized).toContain('Sign Up');
+  expect(authSerialized).toContain('Server Settings');
+  expect(authSerialized).not.toContain('SHA-256');
+  expect(authSerialized).not.toContain('AES-256-GCM');
+  expect(authSerialized).not.toContain('Keystore');
+  await ReactTestRenderer.act(async () => {
+    authTree?.unmount();
+  });
+
+  // Cached offline session opens MainTabs directly without requiring network
+  await saveAuthSession({
+    accessToken: 'cached-jwt',
+    refreshToken: 'cached-refresh',
+    expiresAt: null,
+    authExpired: false,
+    user: {
+      id: 'u-1',
+      fullName: 'Jordan Alvarez',
+      email: 'medic1@ems.local',
+      role: 'PARAMEDIC',
+      employeeId: 'EMP-EMS-001',
+      unitCallSign: 'Medic 1',
+      department: 'Emergency Medicine',
+      status: 'active',
+    },
+  });
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  await ReactTestRenderer.act(async () => {
+    tree = ReactTestRenderer.create(<App />);
+  });
   const textParts: string[] = [];
   collectText(tree?.toJSON() ?? null, textParts);
   const serialized = textParts.join(' ');
-  expect(serialized).toContain('CORTEX NOVA');
-  expect(serialized).toMatch(/ONLINE|OFFLINE/);
-  expect(serialized).toContain('Last:');
-  expect(serialized).toContain('RECORD');
-  expect(serialized).toContain('HISTORY');
-  expect(serialized).toContain('QUEUE');
-  expect(serialized).toContain('PROFILE');
-  expect(serialized).toContain('TAP TO RECORD');
-  expect(serialized).toContain('TYPED NOTES');
-  expect(serialized).toContain('EXTRACT JSON');
+  expect(serialized).toMatch(/Synced|Offline|Pending/);
+  expect(serialized).toContain('Record');
+  expect(serialized).toContain('Patients');
+  expect(serialized).toContain('Profile');
+  expect(serialized).toContain('Type Note');
+  expect(serialized).toContain('Save Draft');
+  expect(serialized).toContain('Create Handover');
+  expect(serialized).toContain('Hospital Sync');
+  expect(serialized).toContain('Voice Mode');
+  expect(serialized).toContain('Standard (Fast)');
+  expect(serialized).toContain('High Accuracy');
+  expect(serialized).toContain('Advanced');
+  expect(serialized).toContain('Sign Out');
+  expect(serialized).not.toContain('SHA-256');
+  expect(serialized).not.toContain('AES-256-GCM');
+  expect(serialized).not.toContain('Keystore');
+  expect(serialized).not.toContain('EXTRACT JSON');
+  expect(serialized).not.toContain('ONNX');
+  expect(serialized).not.toContain('INT8');
+  expect(serialized).not.toContain('Ledger');
+  expect(serialized).not.toContain('QUEUE');
   expect(serialized).not.toContain('DEMO');
   expect(serialized).not.toContain('SAMPLE');
   await ReactTestRenderer.act(async () => {
@@ -135,13 +185,14 @@ test('renders standalone Cortex Nova 3-tab layout cleanly', async () => {
   });
 });
 
-test('buildPdfJsonFromNote produces Cortex Nova JsonToPdfMapper schema with vital trends', () => {
+test('buildPdfJsonFromNote produces json-to-pdf-updated ClinicalNote payload', () => {
   const payload = buildPdfJsonFromNote({
     resourceType: 'Bundle',
     encounterId: 'ENC-42',
     unit: 'Medic 4',
     clinician: 'R. Diaz',
     auditHash: 'abc123',
+    transcript: 'Given morphine 4 mg IV.',
     entry: [
       {
         resource: 'MedicationAdministration',
@@ -164,14 +215,28 @@ test('buildPdfJsonFromNote produces Cortex Nova JsonToPdfMapper schema with vita
     ],
     warnings: ['MISSING_EVENT_TIME'],
   });
-  expect(payload.documentTitle).toBe('Cortex Nova · Emergency Handover');
-  expect(payload.documentId).toBe('ENC-42');
-  expect(payload.statusTag).toBe('NEEDS REVIEW');
-  const tables = payload.tables as Array<{ title: string; rows: string[][] }>;
-  const procedureTable = tables.find(table => table.title === 'Procedures');
-  expect(procedureTable?.rows[0][3]).toBe('Flow rate: 4 L/min');
-  const vitalTable = tables.find(table => table.title === 'Vital Signs');
-  expect(vitalTable?.rows[1][1]).toContain('↓');
+  expect(payload.encounterId).toBe('ENC-42');
+  expect(payload.unit).toBe('Medic 4');
+  expect(payload.clinician).toBe('R. Diaz');
+  const meta = payload.recordMeta as Record<string, unknown>;
+  expect(meta.verification_status).toBe('UNVERIFIED');
+  expect(meta.block_hash).toBe('abc123');
+  expect(payload.transcript).toBe('Given morphine 4 mg IV.');
+
+  const noTranscript = buildPdfJsonFromNote(
+    {
+      resourceType: 'Bundle',
+      encounterId: 'ENC-42',
+      auditHash: 'abc123',
+      transcript: 'Should be hidden',
+      entry: [],
+    },
+    'Fallback hidden',
+    true,
+    { includeTranscript: false },
+  );
+  expect(noTranscript.transcript).toBeUndefined();
+  expect((noTranscript.recordMeta as Record<string, unknown>).verification_status).toBe('VERIFIED');
 
   const unsealedPayload = buildPdfJsonFromNote({
     resourceType: 'Bundle',
@@ -182,8 +247,9 @@ test('buildPdfJsonFromNote produces Cortex Nova JsonToPdfMapper schema with vita
     alerts: ['Allergy: Penicillin'],
     historicalContext: ['asthma'],
   });
-  expect(unsealedPayload.statusTag).toBe('PROVISIONAL / ALERT');
-  expect(unsealedPayload.statusSeverity).toBe('CRITICAL');
+  expect(unsealedPayload.auditHash).toBe('UNSEALED-OFFLINE');
+  expect((unsealedPayload.recordMeta as Record<string, unknown>).block_hash).toBeNull();
+  expect((unsealedPayload.recordMeta as Record<string, unknown>).verification_status).toBe('UNVERIFIED');
 });
 
 test('split storage indexes metadata separately from compact clinical payload', async () => {

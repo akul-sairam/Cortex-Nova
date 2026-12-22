@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   AppState,
   Keyboard,
   PermissionsAndroid,
@@ -23,9 +24,17 @@ import {
   initialWindowMetrics,
 } from 'react-native-safe-area-context';
 import type { BottomTabKey, RootStackParamList } from './src/types';
+import {
+  DEFAULT_SERVER_BASE_URL,
+  loadAuthSession,
+  loadServerBaseUrl,
+  saveServerBaseUrl,
+  signOutFromServer,
+  subscribeAuthSession,
+  type AuthSession,
+} from './src/auth';
 import { countPendingDrafts, loadHistoryLockEnabled } from './src/storage';
 import {
-  loadServerEndpoint,
   loadServerQueueState,
   saveServerEndpoint,
   subscribeServerQueue,
@@ -41,9 +50,9 @@ import {
 } from './src/utils/offlineReminder';
 import TopStatusHeader from './src/components/TopStatusHeader';
 import BottomNavBar from './src/components/BottomNavBar';
+import AuthScreen from './src/screens/AuthScreen';
 import RecordScreen from './src/screens/RecordScreen';
 import HistoryScreen from './src/screens/HistoryScreen';
-import ServerQueueScreen from './src/screens/ServerQueueScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import TranscriptScreen from './src/screens/TranscriptScreen';
 import NoteScreen from './src/screens/NoteScreen';
@@ -74,7 +83,7 @@ class AppErrorBoundary extends React.Component<
             style={styles.crashButton}
             accessibilityRole="button"
             onPress={() => this.setState({ hasError: false, message: '' })}>
-            <Text style={styles.crashButtonText}>RELOAD CORTEX NOVA</Text>
+            <Text style={styles.crashButtonText}>Reload App</Text>
           </TouchableOpacity>
         </View>
       );
@@ -83,9 +92,23 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
-type MainTabsProps = NativeStackScreenProps<RootStackParamList, 'MainTabs'>;
+type MainTabsProps = NativeStackScreenProps<RootStackParamList, 'MainTabs'> & {
+  authSession: AuthSession | null;
+  serverBaseUrl: string;
+  onSaveServerBaseUrl: (url: string) => Promise<string>;
+  onRequestReauth: () => void;
+  onSignOut: () => void;
+};
 
-function MainTabsScreen({ navigation, route }: MainTabsProps) {
+function MainTabsScreen({
+  navigation,
+  route,
+  authSession,
+  serverBaseUrl,
+  onSaveServerBaseUrl,
+  onRequestReauth,
+  onSignOut,
+}: MainTabsProps) {
   const [activeTab, setActiveTab] = useState<BottomTabKey>(
     route.params?.initialTab ?? 'Record',
   );
@@ -96,7 +119,6 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
     sentCount: 0,
     lastSyncedAt: null,
   });
-  const [serverEndpoint, setServerEndpoint] = useState('');
   const [isOnline, setIsOnline] = useState<boolean | null>(null);
   const [syncingQueue, setSyncingQueue] = useState(false);
   const syncingQueueRef = useRef(false);
@@ -178,8 +200,8 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
         return;
       }
       const ok = await PdfExport.confirmDeviceCredential(
-        'Unlock Cortex Nova Records',
-        'Verify your PIN, pattern, or biometric to view saved patient records and audit tools.',
+        'Unlock Patient Records',
+        'Verify your PIN, pattern, or biometric to view saved patients.',
       ).catch(() => false);
       if (ok) {
         setHistoryUnlocked(true);
@@ -190,49 +212,41 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
   );
 
   const refreshStatus = useCallback(async () => {
-    const [pendingDrafts, loadedQueue, loadedEndpoint] = await Promise.all([
+    const [pendingDrafts, loadedQueue] = await Promise.all([
       countPendingDrafts(),
       loadServerQueueState(),
-      loadServerEndpoint(),
     ]);
     setPendingCount(pendingDrafts);
     setQueueState(loadedQueue);
-    setServerEndpoint(loadedEndpoint);
   }, []);
 
-  const triggerQueueSync = useCallback(async (endpointOverride?: string) => {
-    if (syncingQueueRef.current) {
+  const triggerQueueSync = useCallback(async () => {
+    if (syncingQueueRef.current || authSession?.authExpired) {
       return;
     }
     const latest = await loadServerQueueState();
     if (latest.pending.length === 0) {
       return;
     }
-    const targetEndpoint = (endpointOverride ?? (await loadServerEndpoint())).trim();
-    if (!targetEndpoint) {
-      // Server integration is not built yet; keep records queued locally.
-      return;
-    }
     syncingQueueRef.current = true;
     setSyncingQueue(true);
     try {
-      const result = await syncServerQueue(targetEndpoint);
+      const result = await syncServerQueue();
       setQueueState(result.state);
     } finally {
       syncingQueueRef.current = false;
       setSyncingQueue(false);
     }
-  }, []);
+  }, [authSession?.authExpired]);
 
-  const handleSaveEndpoint = useCallback(
+  const handleSaveServerBaseUrl = useCallback(
     async (url: string) => {
-      const saved = await saveServerEndpoint(url);
-      setServerEndpoint(saved);
-      if (saved && isOnline === true) {
-        triggerQueueSync(saved).catch(() => {});
+      const saved = await onSaveServerBaseUrl(url);
+      if (saved && isOnline === true && !authSession?.authExpired) {
+        triggerQueueSync().catch(() => {});
       }
     },
-    [isOnline, triggerQueueSync],
+    [authSession?.authExpired, isOnline, onSaveServerBaseUrl, triggerQueueSync],
   );
 
   useEffect(() => {
@@ -394,15 +408,20 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
   }, []);
 
   useEffect(() => {
-    if (isOnline !== true || queueState.pending.length === 0 || syncingQueueRef.current) {
+    if (
+      isOnline !== true ||
+      queueState.pending.length === 0 ||
+      syncingQueueRef.current ||
+      authSession?.authExpired
+    ) {
       prevOnlineRef.current = isOnline;
       prevPendingCountRef.current = queueState.pending.length;
       return;
     }
     prevOnlineRef.current = isOnline;
     prevPendingCountRef.current = queueState.pending.length;
-    triggerQueueSync(serverEndpoint).catch(() => {});
-  }, [isOnline, queueState.pending.length, serverEndpoint, triggerQueueSync]);
+    triggerQueueSync().catch(() => {});
+  }, [authSession?.authExpired, isOnline, queueState.pending.length, serverBaseUrl, triggerQueueSync]);
 
   const appStateRef = useRef(AppState.currentState);
 
@@ -434,8 +453,24 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
       onLayout={handleShellLayout}>
       <TopStatusHeader
         pendingCount={pendingCount}
+        queuePendingCount={queueState.pending.length}
+        isOnline={isOnline}
         recordingSeconds={recordingSeconds}
       />
+
+      {authSession?.authExpired ? (
+        <View style={styles.authBanner} accessibilityRole="alert" testID="session-expired-banner">
+          <Text style={styles.authBannerText}>
+            Session expired. Sign in again to resume syncing — your saved records are safe.
+          </Text>
+          <TouchableOpacity
+            style={styles.authBannerButton}
+            onPress={onRequestReauth}
+            accessibilityRole="button">
+            <Text style={styles.authBannerButtonText}>Sign In</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       {/* Keep tabs mounted so switching tabs never stops recording or discards edits/search. */}
       <View
@@ -474,24 +509,22 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
           />
         </View>
 
-        <View style={[styles.tabPane, activeTab !== 'Queue' && styles.hiddenPane]}>
-          <ServerQueueScreen
+        <View style={[styles.tabPane, activeTab !== 'Profile' && styles.hiddenPane]}>
+          <ProfileScreen
+            authSession={authSession}
             queueState={queueState}
-            serverEndpoint={serverEndpoint}
+            pendingDraftCount={pendingCount}
+            serverBaseUrl={serverBaseUrl}
             isOnline={isOnline}
             syncing={syncingQueue}
             onSyncNow={() => {
               triggerQueueSync().catch(() => {});
             }}
-            onSaveEndpoint={url => {
-              handleSaveEndpoint(url).catch(() => {});
+            onSaveServerBaseUrl={url => {
+              handleSaveServerBaseUrl(url).catch(() => {});
             }}
-          />
-        </View>
-
-        <View style={[styles.tabPane, activeTab !== 'Profile' && styles.hiddenPane]}>
-          <ProfileScreen
-            pendingCount={pendingCount}
+            onRequestSignIn={onRequestReauth}
+            onSignOut={onSignOut}
             onStatusRefresh={async () => {
               await refreshStatus();
               setHistoryRefreshKey(k => k + 1);
@@ -513,42 +546,122 @@ function MainTabsScreen({ navigation, route }: MainTabsProps) {
 }
 
 export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [serverBaseUrl, setServerBaseUrl] = useState(DEFAULT_SERVER_BASE_URL);
+  const [showReauthModal, setShowReauthModal] = useState(false);
+
+  useEffect(() => {
+    const unsub = subscribeAuthSession(session => {
+      setAuthSession(session);
+      if (session && !session.authExpired) {
+        setShowReauthModal(false);
+      }
+    });
+    let active = true;
+    Promise.all([loadAuthSession(), loadServerBaseUrl()])
+      .then(([loadedSession, loadedUrl]) => {
+        if (!active) {
+          return;
+        }
+        setAuthSession(loadedSession);
+        setServerBaseUrl(loadedUrl);
+      })
+      .finally(() => {
+        if (active) {
+          setAuthReady(true);
+        }
+      });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  const handleSaveServerBaseUrl = useCallback(async (rawUrl: string): Promise<string> => {
+    const saved = await saveServerBaseUrl(rawUrl);
+    await saveServerEndpoint('').catch(() => {});
+    setServerBaseUrl(saved);
+    return saved;
+  }, []);
+
+  const handleAuthenticated = useCallback((session: AuthSession) => {
+    setAuthSession(session);
+    setShowReauthModal(false);
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    await signOutFromServer(serverBaseUrl);
+    setAuthSession(null);
+    setShowReauthModal(false);
+  }, [serverBaseUrl]);
+
+  const showAuthScreen = !authSession || showReauthModal;
+
   return (
     <AppErrorBoundary>
       <SafeAreaProvider style={styles.shell} initialMetrics={initialWindowMetrics}>
         <StatusBar barStyle="light-content" />
-        <NavigationContainer>
-          <Stack.Navigator
-            initialRouteName="MainTabs"
-            screenOptions={{
-              headerStyle: { backgroundColor: colors.surface },
-              headerTitleStyle: { color: colors.text, fontWeight: '700' },
-              headerTintColor: colors.text,
-              headerShadowVisible: false,
-              contentStyle: { backgroundColor: colors.background },
-            }}>
-            <Stack.Screen
-              name="MainTabs"
-              component={MainTabsScreen}
-              options={{ headerShown: false }}
+        {!authReady ? (
+          <SafeAreaView style={styles.bootContainer} edges={['top', 'bottom']}>
+            <ActivityIndicator size="large" color={colors.primary} />
+            <Text style={styles.bootText}>Loading Cortex Nova…</Text>
+          </SafeAreaView>
+        ) : showAuthScreen ? (
+          <SafeAreaView style={styles.authShell} edges={['top', 'bottom']}>
+            <AuthScreen
+              serverBaseUrl={serverBaseUrl}
+              initialEmail={authSession?.user.email ?? ''}
+              sessionExpiredBanner={Boolean(authSession?.authExpired)}
+              canContinueOffline={Boolean(authSession)}
+              onSaveServerBaseUrl={handleSaveServerBaseUrl}
+              onAuthenticated={handleAuthenticated}
+              onContinueOffline={() => setShowReauthModal(false)}
             />
-            <Stack.Screen
-              name="Transcript"
-              component={TranscriptScreen}
-              options={{ title: 'Cortex Nova · Transcript' }}
-            />
-            <Stack.Screen
-              name="Note"
-              component={NoteScreen}
-              options={{ title: 'Cortex Nova · Handover Note' }}
-            />
-            <Stack.Screen
-              name="Pdf"
-              component={PdfScreen}
-              options={{ title: 'Cortex Nova · Export' }}
-            />
-          </Stack.Navigator>
-        </NavigationContainer>
+          </SafeAreaView>
+        ) : (
+          <NavigationContainer>
+            <Stack.Navigator
+              initialRouteName="MainTabs"
+              screenOptions={{
+                headerStyle: { backgroundColor: colors.surface },
+                headerTitleStyle: { color: colors.text, fontWeight: '700' },
+                headerTintColor: colors.text,
+                headerShadowVisible: false,
+                contentStyle: { backgroundColor: colors.background },
+              }}>
+              <Stack.Screen name="MainTabs" options={{ headerShown: false }}>
+                {props => (
+                  <MainTabsScreen
+                    {...props}
+                    authSession={authSession}
+                    serverBaseUrl={serverBaseUrl}
+                    onSaveServerBaseUrl={handleSaveServerBaseUrl}
+                    onRequestReauth={() => setShowReauthModal(true)}
+                    onSignOut={() => {
+                      handleSignOut().catch(() => {});
+                    }}
+                  />
+                )}
+              </Stack.Screen>
+              <Stack.Screen
+                name="Transcript"
+                component={TranscriptScreen}
+                options={{ title: 'Transcript' }}
+              />
+              <Stack.Screen
+                name="Note"
+                component={NoteScreen}
+                options={{ title: 'Handover' }}
+              />
+              <Stack.Screen
+                name="Pdf"
+                component={PdfScreen}
+                options={{ title: 'Export PDF' }}
+              />
+            </Stack.Navigator>
+          </NavigationContainer>
+        )}
       </SafeAreaProvider>
     </AppErrorBoundary>
   );
@@ -556,6 +669,46 @@ export default function App() {
 
 const styles = StyleSheet.create({
   shell: { flex: 1, backgroundColor: colors.surface },
+  authShell: { flex: 1, backgroundColor: colors.background },
+  bootContainer: {
+    flex: 1,
+    backgroundColor: colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.md,
+  },
+  bootText: { color: colors.textMuted, fontSize: font.body, fontWeight: '700' },
+  authBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    backgroundColor: colors.warningBg,
+    borderBottomWidth: 1.5,
+    borderBottomColor: colors.warning,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  authBannerText: {
+    flex: 1,
+    color: colors.text,
+    fontSize: font.small,
+    fontWeight: '700',
+    lineHeight: 18,
+  },
+  authBannerButton: {
+    minHeight: 40,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.sm,
+    backgroundColor: colors.warning,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  authBannerButtonText: {
+    color: '#0D1117',
+    fontSize: font.small,
+    fontWeight: '900',
+  },
   body: { flex: 1, backgroundColor: colors.background },
   tabPane: { flex: 1 },
   hiddenPane: { display: 'none' },

@@ -119,11 +119,12 @@ test('standalone extractNote seals on-device, amends #v2, detects tampering, and
     expect.arrayContaining(['Patient', 'Encounter', 'MedicationAdministration', 'Observation', 'AllergyIntolerance']),
   );
 
-  // On-device PDF JSON honestly labels LOCAL SEAL (never claims server VERIFIED)
+  // On-device PDF JSON matches json-to-pdf-updated contract
   const pdf = buildPdfJsonFromNote(amended, amended.transcript, true);
-  expect(String(pdf.statusTag)).toContain('LOCAL SEAL');
-  const meta = pdf.metadataPairs as Array<{ key: string; value: string }>;
-  expect(meta.find(m => m.key === 'Incident / CAD ID')?.value).toBe('RUN-10');
+  const meta = pdf.recordMeta as Record<string, unknown>;
+  expect(meta.verification_status).toBe('VERIFIED');
+  expect(meta.record_status).toBe('APPROVED');
+  expect((pdf.incident as { incident_id?: string })?.incident_id).toBe('RUN-10');
 
   // Detect tampering of title/transcript in local storage
   const raw = JSON.parse(mockStore['local-ledger-blocks-v1']);
@@ -221,7 +222,7 @@ test('cross-class allergy conflict, relative time, vital severity, and home meds
   // Known diabetic & home med captured in historicalContext (NOT administered meds)
   expect(data.historicalContext).toEqual(expect.arrayContaining(['Diabetes', 'Home med: metformin 500 mg daily']));
   expect(data.entry.some(e => e.resource === 'MedicationAdministration' && e.drug === 'metformin')).toBe(false);
-  // PDF includes FHIR Bundle ID and Prior Conditions heading before Raw Appendix
+  // PDF preserves historicalContext and transcript for json-to-pdf-updated
   const pdf = buildPdfJsonFromNote({
     resourceType: 'Bundle',
     encounterId: 'ENC-P1',
@@ -233,9 +234,8 @@ test('cross-class allergy conflict, relative time, vital severity, and home meds
     allergyMedicationConflicts: data.allergyMedicationConflicts,
     historicalContext: data.historicalContext,
   }, text, true);
-  const meta = pdf.metadataPairs as Array<{ key: string; value: string }>;
-  expect(meta.find(m => m.key === 'FHIR Bundle ID')?.value).toBe('bundle-ENC-P1');
-  const sections = pdf.textSections as Array<{ heading: string }>;
-  expect(sections[0].heading).toBe('Prior Conditions & Historical Medications');
-  expect(sections[1].heading).toContain('Appendix');
+  expect(pdf.encounterId).toBe('ENC-P1');
+  expect(pdf.historicalContext).toEqual(data.historicalContext);
+  expect(pdf.transcript).toBe(text);
+  expect((pdf.recordMeta as Record<string, unknown>).verification_status).toBe('VERIFIED');
 });

@@ -5,5 +5,5 @@ rootProject.name = 'FieldToRecord'
 include ':app'
 include ':whisperlib'
 include ':pdfexport'
-project(':pdfexport').projectDir = file('../../json_to_pdf/pdfexport')
+project(':pdfexport').projectDir = file('../../json-to-pdf-updated/pdfexport')
 includeBuild('../node_modules/@react-native/gradle-plugin')

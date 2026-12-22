@@ -76,7 +76,7 @@ test('extractOfflineNoteData captures patient, procedures, vitals, alerts, and s
   expect(obsMap.get('dizziness')).toBe('PRESENT');
 });
 
-test('buildPdfJsonFromNote rejects cached PDF when tampered and matches server mapper fields', () => {
+test('buildPdfJsonFromNote emits json-to-pdf-updated schema and rejects cached PDF when tampered', () => {
   const doc = buildPdfJsonFromNote(
     {
       resourceType: 'Bundle',
@@ -109,19 +109,18 @@ test('buildPdfJsonFromNote rejects cached PDF when tampered and matches server m
     false,
   );
 
-  expect(doc.statusTag).toBe('TAMPER DETECTED');
-  expect(doc.statusSeverity).toBe('CRITICAL');
-  const tables = doc.tables as Array<{ title: string; rows: string[][] }>;
-  const procTable = tables.find(t => t.title === 'Procedures');
-  expect(procTable?.rows[0][3]).toBe('Flow rate: 4 L/min | Confirmed: 10:15 AM');
-  const medTable = tables.find(t => t.title === 'Medications');
-  expect(medTable?.rows[0][0]).toContain('For: allergy');
-  expect(doc.alerts as string[]).toEqual(
-    expect.arrayContaining(['Withheld: aspirin', 'Abnormal vitals: SpO2: 88 %']),
-  );
-  const meta = doc.metadataPairs as Array<{ key: string; value: string }>;
-  expect(meta.find(m => m.key === 'Age / Sex')?.value).toBe('45 years / Male');
-  expect(meta.find(m => m.key === 'Summary')).toBeDefined();
+  expect(doc.pdfDocument).toBeUndefined();
+  const meta = doc.recordMeta as Record<string, unknown>;
+  expect(meta.verification_status).toBe('MISMATCH');
+  expect(meta.encounter_id).toBe('ENC-77');
+  expect(meta.schema_version).toBe('v2');
+  expect(doc.chiefComplaint).toBe('chest pain');
+  expect(doc.patient).toMatchObject({ age: 45, age_unit: 'years', sex: 'male', allergy_status: 'NKDA' });
+  const entries = doc.entry as Array<{ resource: string; drug?: string; name?: string; details?: string }>;
+  expect(entries[0]).toMatchObject({ resource: 'MedicationAdministration', drug: 'aspirin', status: 'WITHHELD' });
+  expect(entries[1]).toMatchObject({ resource: 'Procedure', name: 'Oxygen supply', details: 'Flow rate: 4 L/min' });
+  const vitals = doc.vitals as Array<{ label: string; value: string; abnormal: boolean }>;
+  expect(vitals[0]).toMatchObject({ label: 'SpO2', value: '88', abnormal: true });
 });
 
 test('legacy verified status normalizes honestly to local on load', async () => {
@@ -241,10 +240,9 @@ test('extractOfflineNoteData expands India/US/UK brands and combos with spoken b
     entry: meds,
   };
   const pdf = buildPdfJsonFromNote(note, text, true);
-  const tables = pdf.tables as Array<{ title: string; rows: string[][] }>;
-  const medTable = tables.find(t => t.title === 'Medications');
-  expect(medTable?.rows.some(r => r[0].includes('Paracetamol') && r[0].includes('Spoken brand: "Calpol 650"'))).toBe(true);
-  expect(medTable?.rows.some(r => r[0].includes('Amoxicillin') && r[0].includes('Spoken brand: "Augmentin 625"'))).toBe(true);
+  const pdfEntries = pdf.entry as Array<{ resource: string; drug?: string; spokenPhrase?: string }>;
+  expect(pdfEntries.some(e => e.resource === 'MedicationAdministration' && e.drug === 'paracetamol' && e.spokenPhrase === 'Calpol 650')).toBe(true);
+  expect(pdfEntries.some(e => e.resource === 'MedicationAdministration' && e.drug === 'amoxicillin' && e.spokenPhrase === 'Augmentin 625')).toBe(true);
 
   const fhir = buildFhirR4Bundle(note) as { entry: Array<{ resource: { resourceType: string; medicationCodeableConcept?: { text: string } } }> };
   expect(

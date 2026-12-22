@@ -77,7 +77,6 @@ export default function RecordScreen({
   const [typedText, setTypedText] = useState('');
   const [liveStatus, setLiveStatus] = useState('');
   const [audioLevel, setAudioLevel] = useState(0);
-  const [audioDb, setAudioDb] = useState<number | null>(null);
   const [clipping, setClipping] = useState(false);
   const recordingRef = useRef(false);
   const nativeRecordingRef = useRef(false);
@@ -212,15 +211,11 @@ export default function RecordScreen({
             setPaused(false);
             setSeconds(0);
             setAudioLevel(0);
-            setAudioDb(null);
             setClipping(false);
             liveSubscriptionRef.current?.remove();
             liveSubscriptionRef.current = null;
           } else if (event.level !== undefined) {
             setAudioLevel(event.level);
-            if (event.db !== undefined) {
-              setAudioDb(event.db);
-            }
             if (event.clipping !== undefined) {
               setClipping(event.clipping);
             }
@@ -237,7 +232,7 @@ export default function RecordScreen({
           }
           await nativeCapture;
           nativeRecordingRef.current = true;
-          setLiveStatus('Recording offline audio. MedASR will transcribe after you stop.');
+          setLiveStatus('Recording saved on this device.');
           liveSubscriptionRef.current = {
             remove: () => {
               audioSubscription.remove();
@@ -252,7 +247,6 @@ export default function RecordScreen({
       }
       setSeconds(0);
       setPaused(false);
-      setAudioDb(null);
       setClipping(false);
       setRecording(true);
     } catch (e) {
@@ -282,7 +276,6 @@ export default function RecordScreen({
       setPaused(false);
       setSeconds(0);
       setAudioLevel(0);
-      setAudioDb(null);
       setClipping(false);
       clearLiveSession();
       onAudioRecorded(path);
@@ -325,9 +318,8 @@ export default function RecordScreen({
       setPaused(false);
       setSeconds(0);
       setAudioLevel(0);
-      setAudioDb(null);
       setClipping(false);
-      setLiveStatus('Recording canceled. Ready for the next dictation.');
+      setLiveStatus('Recording canceled.');
     } catch (e) {
       nativeRecordingRef.current = false;
       clearLiveSession();
@@ -352,7 +344,7 @@ export default function RecordScreen({
           await Sound.resumeRecorder();
         }
         setPaused(false);
-        setLiveStatus('Recording resumed. MedASR will transcribe after you stop.');
+        setLiveStatus('Recording resumed.');
       } else {
         if (nativeRecordingRef.current) {
           await PdfExport.pauseLiveAudioCapture();
@@ -361,7 +353,7 @@ export default function RecordScreen({
         }
         setPaused(true);
         setAudioLevel(0);
-        setLiveStatus('Recording paused. Tap Resume to continue.');
+        setLiveStatus('Recording paused.');
       }
     } catch (e) {
       Alert.alert('Pause/Resume failed', String(e));
@@ -412,7 +404,7 @@ export default function RecordScreen({
       setTypedText('');
       lastTypedExtractRef.current = null;
       onPendingUpdated();
-      Alert.alert('Saved locally', 'Draft saved offline. Open History or Profile to seal on-device later.');
+      Alert.alert('Draft saved', 'Saved on this phone. Open Patients to finish it later.');
     } catch (e) {
       Alert.alert('Save failed', String(e));
     }
@@ -426,8 +418,8 @@ export default function RecordScreen({
         keyboardShouldPersistTaps="handled"
         nestedScrollEnabled>
         <View style={styles.heading}>
-          <Text style={styles.title}>FIELD DICTATION</Text>
-          <Text style={styles.subtitle}>Speak naturally. Review the transcript before handover.</Text>
+          <Text style={styles.title}>Record</Text>
+          <Text style={styles.subtitle}>Speak clearly, then review before handover.</Text>
         </View>
 
         <Card style={recording ? styles.recordCardActive : styles.recordCard}>
@@ -441,25 +433,24 @@ export default function RecordScreen({
             disabled={busy}
             activeOpacity={0.82}
             accessibilityRole="button"
-            accessibilityLabel={recording ? 'Stop and transcribe recording' : 'Start recording'}
+            accessibilityLabel={recording ? 'Stop recording' : 'Start recording'}
             accessibilityState={{ disabled: busy }}
             testID="record-toggle">
             <View style={[styles.recordDot, recording && styles.recordDotActive]} />
             <Text style={[styles.recordTitle, recording && styles.recordTextActive]}>
-              {busy ? 'PLEASE WAIT' : recording ? 'STOP & TRANSCRIBE' : 'TAP TO RECORD'}
+              {busy ? 'Please wait' : recording ? 'Stop' : 'Record'}
             </Text>
             <Text style={[styles.recordHint, recording && styles.recordTextActive]}>
-              {recording ? 'Tap to finish this recording' : 'Microphone dictation'}
+              {recording ? 'Tap when finished' : 'Tap to start'}
             </Text>
           </TouchableOpacity>
 
           <View style={styles.timerRow}>
             <Text style={styles.timerLabel}>
-              {recording ? (paused ? 'PAUSED' : clipping ? 'CLIPPING!' : 'RECORDING') : 'READY'}
+              {recording ? (paused ? 'Paused' : clipping ? 'Too loud' : 'Recording') : 'Ready'}
             </Text>
             <Text style={[styles.timer, recording && !paused && styles.timerActive]}>
               {formatTime(seconds)}
-              {recording && audioDb !== null ? ` · ${Math.round(audioDb)} dB` : ''}
             </Text>
           </View>
           {recording ? (
@@ -481,7 +472,7 @@ export default function RecordScreen({
             <View style={styles.recordingActions}>
               <View style={styles.recordingActionBtn}>
                 <Button
-                  title={paused ? 'RESUME' : 'PAUSE'}
+                  title={paused ? 'Resume' : 'Pause'}
                   variant="secondary"
                   onPress={togglePause}
                   disabled={busy}
@@ -489,7 +480,7 @@ export default function RecordScreen({
               </View>
               <View style={styles.recordingActionBtn}>
                 <Button
-                  title="CANCEL"
+                  title="Cancel"
                   variant="outline"
                   onPress={confirmCancel}
                   disabled={busy}
@@ -511,8 +502,8 @@ export default function RecordScreen({
           <Card>
             <View style={styles.sectionHeading}>
               <View>
-                <Text style={styles.sectionTitle}>TYPED NOTES</Text>
-                <Text style={styles.sectionHint}>For text dictation or a quick correction</Text>
+                <Text style={styles.sectionTitle}>Type Note</Text>
+                <Text style={styles.sectionHint}>Quick manual entry</Text>
               </View>
             </View>
             <TextInput
@@ -528,20 +519,20 @@ export default function RecordScreen({
               onBlur={() => {
                 isNotesFocusedRef.current = false;
               }}
-              placeholder="Type or paste medication, dose, route, time, procedures, or observations..."
+              placeholder="Type medication, dose, route, vitals, or notes..."
               placeholderTextColor={colors.textMuted}
               textAlignVertical="top"
-              accessibilityLabel="Typed clinical notes"
+              accessibilityLabel="Type note"
             />
             <View style={styles.textButtons}>
               <Button
-                title="SAVE DRAFT"
+                title="Save Draft"
                 variant="secondary"
                 onPress={handleSaveDraft}
                 disabled={!typedText.trim()}
               />
               <Button
-                title="EXTRACT JSON"
+                title="Create Handover"
                 onPress={handleExtractText}
                 disabled={!typedText.trim()}
               />

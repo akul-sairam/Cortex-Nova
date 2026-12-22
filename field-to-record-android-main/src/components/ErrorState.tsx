@@ -1,9 +1,9 @@
 import React from 'react';
-import { Text, StyleSheet } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 import Card from './Card';
 import Button from './Button';
 import StatusBadge from './StatusBadge';
-import { colors, spacing, font } from '../theme';
+import { colors, font, spacing } from '../theme';
 
 type Props = {
   message: string;
@@ -16,13 +16,12 @@ export default function ErrorState({ message, onRetry, title, hint }: Props) {
   return (
     <Card style={{ borderColor: colors.danger }}>
       <StatusBadge label="Problem" tone="danger" />
-      <Text style={styles.title}>{title || 'Transcription failed'}</Text>
+      <Text style={styles.title}>{title || 'Could not process audio'}</Text>
       <Text style={styles.body}>{message}</Text>
       <Text style={styles.hint}>
-        {hint ||
-          'Cortex Nova runs 100% on this phone without any server or internet. Try again, and check microphone permission and available storage.'}
+        {hint || 'Check microphone access and free storage, then try again.'}
       </Text>
-      <Button title="Try again" onPress={onRetry} />
+      <Button title="Try Again" onPress={onRetry} />
     </Card>
   );
 }

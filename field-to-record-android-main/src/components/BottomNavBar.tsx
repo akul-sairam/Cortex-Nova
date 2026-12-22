@@ -1,6 +1,6 @@
 import React from 'react';
-import { View, TouchableOpacity, Text, StyleSheet } from 'react-native';
-import { colors, spacing, radius } from '../theme';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { colors, radius, spacing } from '../theme';
 import type { BottomTabKey } from '../types';
 
 type Props = {
@@ -11,10 +11,9 @@ type Props = {
 };
 
 const TABS: Array<{ key: BottomTabKey; label: string }> = [
-  { key: 'Record', label: 'RECORD' },
-  { key: 'ViewRecords', label: 'HISTORY' },
-  { key: 'Queue', label: 'QUEUE' },
-  { key: 'Profile', label: 'PROFILE' },
+  { key: 'Record', label: 'Record' },
+  { key: 'ViewRecords', label: 'Patients' },
+  { key: 'Profile', label: 'Profile' },
 ];
 
 function TabMark({ tab, active }: { tab: BottomTabKey; active: boolean }) {
@@ -28,15 +27,6 @@ function TabMark({ tab, active }: { tab: BottomTabKey; active: boolean }) {
         <View style={[styles.historyLine, { backgroundColor: markColor }]} />
         <View style={[styles.historyLine, { backgroundColor: markColor }]} />
         <View style={[styles.historyLine, { backgroundColor: markColor }]} />
-      </View>
-    );
-  }
-  if (tab === 'Queue') {
-    return (
-      <View style={styles.queueMark}>
-        <View style={[styles.queueArrowHead, { borderTopColor: markColor, borderLeftColor: markColor }]} />
-        <View style={[styles.queueArrowStem, { backgroundColor: markColor }]} />
-        <View style={[styles.queueTray, { borderColor: markColor }]} />
       </View>
     );
   }
@@ -61,21 +51,18 @@ export default function BottomNavBar({
         const badgeCount =
           tab.key === 'ViewRecords'
             ? pendingCount
-            : tab.key === 'Queue'
+            : tab.key === 'Profile'
             ? queuePendingCount
             : 0;
         const showBadge = badgeCount > 0;
         const a11ySuffix =
-          tab.key === 'Queue'
-            ? `, ${badgeCount} queued for server`
-            : `, ${badgeCount} draft${badgeCount === 1 ? '' : 's'}`;
+          tab.key === 'Profile'
+            ? `, ${badgeCount} waiting to sync`
+            : `, ${badgeCount} pending`;
         return (
           <TouchableOpacity
             key={tab.key}
-            style={[
-              styles.tab,
-              active && styles.activeTab,
-            ]}
+            style={[styles.tab, active && styles.activeTab]}
             onPress={() => onSelect(tab.key)}
             activeOpacity={0.78}
             accessibilityRole="tab"
@@ -107,7 +94,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderTopWidth: 1.5,
     borderTopColor: colors.border,
-    minHeight: 72,
+    minHeight: 74,
     paddingHorizontal: spacing.xs,
     paddingTop: spacing.xs,
   },
@@ -115,7 +102,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 68,
+    minHeight: 70,
     gap: spacing.xs,
     borderRadius: spacing.sm,
     overflow: 'hidden',
@@ -124,57 +111,30 @@ const styles = StyleSheet.create({
   activeIndicator: {
     position: 'absolute',
     top: 0,
-    width: 38,
+    width: 44,
     height: 3,
     borderRadius: radius.round,
     backgroundColor: colors.primary,
   },
   label: {
-    fontSize: 11,
+    fontSize: 13,
     fontWeight: '800',
     color: colors.textMuted,
-    letterSpacing: 0.35,
   },
   activeLabel: {
     color: colors.primary,
   },
-  recordMark: { width: 16, height: 16, borderRadius: 8 },
-  historyMark: { width: 20, height: 18, justifyContent: 'space-between', paddingVertical: 2 },
-  historyLine: { height: 3, borderRadius: 2, width: 20 },
-  queueMark: { width: 20, height: 18, alignItems: 'center', justifyContent: 'flex-end' },
-  queueArrowHead: {
-    width: 8,
-    height: 8,
-    borderTopWidth: 2.4,
-    borderLeftWidth: 2.4,
-    transform: [{ rotate: '45deg' }],
-    position: 'absolute',
-    top: 1,
-  },
-  queueArrowStem: {
-    width: 2.6,
-    height: 11,
-    borderRadius: 1,
-    position: 'absolute',
-    top: 2,
-  },
-  queueTray: {
-    width: 18,
-    height: 6,
-    borderBottomWidth: 2.4,
-    borderLeftWidth: 2.4,
-    borderRightWidth: 2.4,
-    borderBottomLeftRadius: 3,
-    borderBottomRightRadius: 3,
-  },
+  recordMark: { width: 18, height: 18, borderRadius: 9 },
+  historyMark: { width: 22, height: 18, justifyContent: 'space-between', paddingVertical: 1 },
+  historyLine: { height: 3, borderRadius: 2, width: 22 },
   profileMark: { width: 22, height: 20, alignItems: 'center', justifyContent: 'flex-end' },
-  profileHead: { width: 8, height: 8, borderRadius: 4, position: 'absolute', top: 0 },
-  profileBody: { width: 18, height: 9, borderTopLeftRadius: 9, borderTopRightRadius: 9 },
+  profileHead: { width: 9, height: 9, borderRadius: 4.5, position: 'absolute', top: 0 },
+  profileBody: { width: 20, height: 9, borderTopLeftRadius: 10, borderTopRightRadius: 10 },
   iconWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
   badge: {
     position: 'absolute',
     top: -6,
-    right: -12,
+    right: -14,
     minWidth: 18,
     height: 18,
     borderRadius: 9,

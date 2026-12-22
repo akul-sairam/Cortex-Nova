@@ -19,9 +19,7 @@ import Sound from 'react-native-nitro-sound';
 import type { RootStackParamList } from '../types';
 import {
   PdfExport,
-  type MedAsrDspMetrics,
   type MedAsrUncertainSpan,
-  type MedAsrVadMetrics,
 } from '../native/PdfExport';
 import {
   applyAllSafeSuggestions,
@@ -80,11 +78,6 @@ export default function TranscriptScreen({ navigation, route }: Props) {
   const [progress, setProgress] = useState<{ chunkIndex: number; totalChunks: number; fraction: number } | null>(null);
   const [acousticUncertainties, setAcousticUncertainties] = useState<MedAsrUncertainSpan[]>([]);
   const [customTerms, setCustomTerms] = useState<string[]>([]);
-  const [autoFixedTerms, setAutoFixedTerms] = useState<MedicalTermSuggestion[]>([]);
-  const [dspMetrics, setDspMetrics] = useState<MedAsrDspMetrics | null>(null);
-  const [vadMetrics, setVadMetrics] = useState<MedAsrVadMetrics | null>(null);
-  const [engineUsed, setEngineUsed] = useState<string>('');
-  const [showNoiseLog, setShowNoiseLog] = useState(false);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
   const [discardModalVisible, setDiscardModalVisible] = useState(false);
   const [discardModalHasSaved, setDiscardModalHasSaved] = useState(false);
@@ -137,11 +130,6 @@ export default function TranscriptScreen({ navigation, route }: Props) {
     setError(null);
     setSilentAudio(false);
     setAcousticUncertainties([]);
-    setAutoFixedTerms([]);
-    setDspMetrics(null);
-    setVadMetrics(null);
-    setEngineUsed('');
-    setShowNoiseLog(false);
     setDismissedIds([]);
     const [loadedCustomTerms, loadedEngineMode] = await Promise.all([
       loadCustomTerms(),
@@ -166,7 +154,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       if (!transcription) {
         progressSub?.remove();
         if (mountedRef.current) {
-          setError('The on-device MedASR engine is unavailable in this build.');
+          setError('Voice conversion is unavailable on this device.');
           setLoading(false);
         }
         return;
@@ -177,24 +165,20 @@ export default function TranscriptScreen({ navigation, route }: Props) {
           if (!mountedRef.current) {
             return;
           }
-          // Auto-normalize ONLY unambiguous non-LASA known typos & phonetic brand phrases.
-          // LASA pairs always remain manual-tap review items below.
+          // Auto-normalize unambiguous typos & phonetic brand phrases silently;
+          // look-alike drug pairs always stay manual review suggestions below.
           const autoNorm = applyAutoSafeNormalizations(result.text, {
             customTerms: loadedCustomTerms,
           });
           setText(autoNorm.text);
-          setAutoFixedTerms(autoNorm.applied);
           setAcousticUncertainties(result.uncertainWords ?? []);
-          setDspMetrics(result.dspMetrics ?? null);
-          setVadMetrics(result.vadMetrics ?? null);
-          setEngineUsed(result.engineUsed ?? '');
           setSilentAudio(!autoNorm.text.trim());
         })
         .catch(e => {
           if (!mountedRef.current) {
             return;
           }
-          setError(e?.message ?? 'On-device MedASR transcription failed.');
+          setError(e?.message ?? 'Could not convert speech to text.');
         })
         .finally(() => {
           progressSub?.remove();
@@ -215,8 +199,8 @@ export default function TranscriptScreen({ navigation, route }: Props) {
       return;
     }
     Alert.alert(
-      'MedASR model terms',
-      'By continuing, you agree to comply with Google’s HAI-DEF Terms and Prohibited Use Policy. Do not use this app for clinical decisions or unlicensed medical practice, in a way that could make Google a medical-device manufacturer, or in violation of applicable law. Obtain any required health regulatory authorization. Verify every transcript; the model can make serious errors. The full terms and policy are included with the app.',
+      'Voice model terms',
+      'By continuing, you agree to comply with Google’s HAI-DEF Terms and Prohibited Use Policy. Do not use this app for clinical decisions or unlicensed medical practice, in a way that could make Google a medical-device manufacturer, or in violation of applicable law. Obtain any required health regulatory authorization. Verify every transcript; speech recognition can make serious errors. The full terms and policy are included with the app.',
       [
         {
           text: 'Cancel',
@@ -224,12 +208,12 @@ export default function TranscriptScreen({ navigation, route }: Props) {
           onPress: () => {
             if (mountedRef.current) {
               setLoading(false);
-              setError('MedASR transcription was skipped because model terms were not accepted. Tap Retry to review terms or type manually.');
+              setError('Speech conversion skipped until terms are accepted. Tap Retry or type manually.');
             }
           },
         },
         {
-          text: 'Agree & transcribe',
+          text: 'Agree & Continue',
           onPress: () => {
             saveMedAsrTermsAccepted(true).catch(() => {});
             runMedAsr();
@@ -405,62 +389,46 @@ export default function TranscriptScreen({ navigation, route }: Props) {
         audioPath: persisted?.audioPath,
         audioSha256: persisted?.audioSha256,
       });
-      Alert.alert('Draft saved', 'Saved locally with audio replay. Open History to seal on-device.');
+      Alert.alert('Draft saved', 'Saved on this phone. Open Patients to finish it later.');
       navigation.popToTop();
     } catch (e) {
       Alert.alert('Could not save draft', String(e));
     }
   };
 
-  const fileName = audioPath.split('/').pop() || 'recording';
-
   return (
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.kicker}>REVIEW DICTATION</Text>
         <Text style={styles.title}>Transcript</Text>
-        <Card style={styles.fileCard}>
-          <Text style={styles.fileLabel}>RECORDING</Text>
-          <Text style={styles.file}>{fileName}</Text>
-        </Card>
 
         {silentAudio && !loading && !error ? (
           <Card style={styles.warningCard}>
-            <StatusBadge label="NO SPEECH HEARD" tone="warning" />
+            <StatusBadge label="No clear speech" tone="warning" />
             <Text style={styles.body}>
-              No speech was detected in this recording. Check microphone access or enter the dictation below.
-            </Text>
-            <Text style={styles.note}>
-              Check that your device microphone is enabled and not muted, then try again.
+              No clear speech was heard. Re-record closer to the mic or type the note below.
             </Text>
           </Card>
         ) : null}
 
         <View style={styles.sectionHeading}>
-          <Text style={styles.sectionTitle}>
-            {Platform.OS === 'android'
-              ? engineUsed.startsWith('whisper')
-                ? 'WHISPER SMALL.EN TRANSCRIPT'
-                : 'MEDASR FINAL TRANSCRIPT'
-              : 'DICTATED TEXT'}
-          </Text>
-          {!loading && !error ? <StatusBadge label="EDITABLE" tone="success" /> : null}
+          <Text style={styles.sectionTitle}>Review Speech</Text>
+          {!loading && !error ? <StatusBadge label="Editable" tone="success" /> : null}
         </View>
         {error ? (
           <>
             <ErrorState message={error} onRetry={load} />
             <Card>
               <Text style={styles.body}>
-                MedASR could not finish. Retry transcription or type the dictation manually.
+                Retry speech conversion or type the note manually below.
               </Text>
               <TextInput
                 style={styles.input}
                 multiline
                 value={text}
                 onChangeText={setText}
-                placeholder="Type clinical note manually..."
+                placeholder="Type patient note manually..."
                 placeholderTextColor={colors.textMuted}
                 textAlignVertical="top"
                 accessibilityLabel="Edit transcript"
@@ -473,13 +441,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
               <View style={styles.loadingBlock}>
                 <View style={styles.loadingRow}>
                   <ActivityIndicator color={colors.primary} size="small" />
-                  <Text style={styles.body}>
-                    {Platform.OS === 'android'
-                      ? progress
-                        ? `Transcribing chunk ${progress.chunkIndex}/${progress.totalChunks}…`
-                        : 'Transcribing recording with offline MedASR…'
-                      : 'Transcribing recording…'}
-                  </Text>
+                  <Text style={styles.body}>Converting speech…</Text>
                 </View>
                 {progress ? (
                   <View style={styles.progressTrack}>
@@ -493,7 +455,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
                 ) : null}
                 {Platform.OS === 'android' ? (
                   <Button
-                    title="CANCEL TRANSCRIPTION"
+                    title="Cancel"
                     variant="outline"
                     onPress={handleCancelTranscription}
                   />
@@ -505,7 +467,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
                 multiline
                 value={text}
                 onChangeText={setText}
-                placeholder="No speech detected — edit or type transcript here"
+                placeholder="No speech detected — type note here"
                 placeholderTextColor={colors.textMuted}
                 textAlignVertical="top"
                 accessibilityLabel="Edit transcript"
@@ -513,75 +475,22 @@ export default function TranscriptScreen({ navigation, route }: Props) {
             )}
           </Card>
         )}
-        {dspMetrics && !loading ? (
-          <Card style={styles.dspCard}>
-            <View style={styles.suggestionHeader}>
-              <StatusBadge label="DSP NOISE FILTER · 0 MB ML" tone="success" />
-              <Text style={styles.dspStat}>
-                SNR {dspMetrics.snrBeforeDb.toFixed(1)} → {dspMetrics.snrAfterDb.toFixed(1)} dB
-                {dspMetrics.snrGainDb >= 0 ? ` (+${dspMetrics.snrGainDb.toFixed(1)} dB)` : ''}
-              </Text>
-            </View>
-            <Text style={styles.suggestionHint}>
-              Processed {dspMetrics.rawDurationS.toFixed(1)}s locally · kept {dspMetrics.keptDurationS.toFixed(1)}s clean · soft-attenuated {dspMetrics.filteredDurationS.toFixed(1)}s noise/siren (original WAV preserved for replay).
-            </Text>
-            {vadMetrics ? (
-              <Text style={styles.suggestionHint}>
-                VAD ({vadMetrics.backend}) · {vadMetrics.segmentCount} speech segment(s) · {vadMetrics.speechDurationS.toFixed(1)}s speech · {vadMetrics.trimmedSilenceS.toFixed(1)}s silence gated.
-              </Text>
-            ) : null}
-            {dspMetrics.filteredSegments.length > 0 ? (
-              <>
-                <TouchableOpacity
-                  style={styles.noiseToggle}
-                  onPress={() => setShowNoiseLog(v => !v)}
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: showNoiseLog }}>
-                  <Text style={styles.noiseToggleText}>
-                    {showNoiseLog
-                      ? 'HIDE FILTERED SEGMENTS −'
-                      : `FILTERED NOISE / SIREN LOG (${dspMetrics.filteredSegments.length}) +`}
-                  </Text>
-                </TouchableOpacity>
-                {showNoiseLog
-                  ? dspMetrics.filteredSegments.map((seg, idx) => (
-                      <View key={`${seg.startS}-${idx}`} style={styles.suggestionRow}>
-                        <Text style={styles.suggestionHint}>
-                          {seg.startS.toFixed(2)}s – {seg.endS.toFixed(2)}s ·{' '}
-                          {seg.reason === 'narrowband_siren' ? 'Narrow-band siren/tone' : 'Non-vocal burst'} ·
-                          peak ratio {seg.peakRatio.toFixed(2)} · RMS {seg.rms.toFixed(3)}
-                        </Text>
-                      </View>
-                    ))
-                  : null}
-              </>
-            ) : null}
-          </Card>
-        ) : null}
-        {autoFixedTerms.length > 0 && !loading ? (
-          <Card style={styles.dspCard}>
-            <StatusBadge label="AUTO-NORMALIZED (NON-LASA)" tone="success" />
-            <Text style={styles.suggestionHint}>
-              {autoFixedTerms.map(s => `"${s.original}" → "${s.replacement}"`).join(' · ')}
-            </Text>
-          </Card>
-        ) : null}
         {suggestions.length > 0 && !loading ? (
           <Card style={styles.suggestionCard}>
             <View style={styles.suggestionHeader}>
-              <StatusBadge label="1-TAP DRUG VERIFY (LASA SAFE)" tone="warning" />
+              <StatusBadge label="Check Drug Names" tone="warning" />
               {safeSuggestionCount > 1 ? (
                 <TouchableOpacity
                   onPress={handleApplyAllSafe}
                   accessibilityRole="button"
-                  accessibilityLabel="Apply all unambiguous medical term suggestions"
+                  accessibilityLabel="Apply all suggested fixes"
                   style={styles.applyAllButton}>
-                  <Text style={styles.applyAllText}>APPLY ALL ({safeSuggestionCount})</Text>
+                  <Text style={styles.applyAllText}>Apply All ({safeSuggestionCount})</Text>
                 </TouchableOpacity>
               ) : null}
             </View>
             <Text style={styles.suggestionHint}>
-              Tap once to fix flagged terms. Look-alike / sound-alike (LASA) drugs never auto-overwrite.
+              Tap to fix flagged names. Similar-sounding drugs always ask you first.
             </Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quickChipBar}>
               {suggestions.slice(0, 6).map(item => (
@@ -620,7 +529,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
                     accessibilityLabel={`Replace ${item.original} with ${item.replacement}`}
                     style={styles.suggestionChipPrimary}>
                     <Text style={styles.suggestionChipPrimaryText}>
-                      {item.ambiguous ? 'USE' : 'APPLY'}
+                      {item.ambiguous ? 'Use' : 'Apply'}
                     </Text>
                   </TouchableOpacity>
                   {item.ambiguous && item.alternatives?.[0] ? (
@@ -639,7 +548,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
                     accessibilityRole="button"
                     accessibilityLabel={`Dismiss suggestion for ${item.original}`}
                     style={styles.suggestionChipSecondary}>
-                    <Text style={styles.suggestionChipSecondaryText}>DISMISS</Text>
+                    <Text style={styles.suggestionChipSecondaryText}>Dismiss</Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -647,7 +556,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
           </Card>
         ) : null}
         <Text style={styles.note}>
-          Check medication names, doses, routes, and times before creating the handover.
+          Check drug names, doses, routes, and times before creating the handover.
         </Text>
       </ScrollView>
 
@@ -676,24 +585,24 @@ export default function TranscriptScreen({ navigation, route }: Props) {
         <View style={styles.footerRow}>
           <View style={styles.halfButton}>
             <Button
-              title={playing ? (playPaused ? 'RESUME' : 'PAUSE') : 'PLAY AUDIO'}
+              title={playing ? (playPaused ? 'Resume' : 'Pause') : 'Play Audio'}
               variant="secondary"
               onPress={togglePlay}
               disabled={loading}
             />
           </View>
           <View style={styles.halfButton}>
-            <Button title="RE-RECORD" variant="outline" onPress={confirmDiscard} />
+            <Button title="Re-record" variant="outline" onPress={confirmDiscard} />
           </View>
         </View>
         {text.trim() ? (
           <View style={styles.footerRow}>
             <View style={styles.halfButton}>
-              <Button title="SAVE DRAFT" variant="outline" onPress={saveDraftOffline} />
+              <Button title="Save Draft" variant="outline" onPress={saveDraftOffline} />
             </View>
             <View style={styles.halfButton}>
               <Button
-                title="EXTRACT HANDOVER"
+                title="Create Handover"
                 onPress={async () => {
                   await stopPlaybackIfNeeded();
                   const cleaned = text.trim();
@@ -726,21 +635,21 @@ export default function TranscriptScreen({ navigation, route }: Props) {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalBox}>
             <StatusBadge
-              label={discardModalHasSaved ? 'COPY SAVED ON-DEVICE' : 'UNSAVED RECORDING'}
+              label={discardModalHasSaved ? 'Copy saved' : 'Unsaved note'}
               tone={discardModalHasSaved ? 'warning' : 'danger'}
             />
             <Text style={styles.modalTitle}>
-              {discardModalHasSaved ? 'Leave transcript screen?' : 'Discard transcript?'}
+              {discardModalHasSaved ? 'Leave transcript?' : 'Discard recording?'}
             </Text>
             <Text style={styles.modalBody}>
               {discardModalHasSaved
-                ? 'Any handover note or draft you already saved keeps its own archived audio recording. Leaving now clears only this temporary transcript screen and its temp audio copy.'
-                : 'Leaving now will discard this transcript and delete the temporary audio recording.'}
+                ? 'Saved notes keep their copy. Leaving clears only this screen.'
+                : 'Leaving now will discard this recording and transcript.'}
             </Text>
             <View style={styles.modalActions}>
               <View style={styles.halfButton}>
                 <Button
-                  title={discardModalHasSaved ? 'STAY HERE' : 'KEEP EDITING'}
+                  title={discardModalHasSaved ? 'Stay' : 'Keep Editing'}
                   variant="outline"
                   compact
                   onPress={() => setDiscardModalVisible(false)}
@@ -748,7 +657,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
               </View>
               <View style={styles.halfButton}>
                 <Button
-                  title={discardModalHasSaved ? 'LEAVE' : 'DISCARD'}
+                  title={discardModalHasSaved ? 'Leave' : 'Discard'}
                   variant={discardModalHasSaved ? 'primary' : 'danger'}
                   compact
                   onPress={() => {
@@ -768,11 +677,7 @@ export default function TranscriptScreen({ navigation, route }: Props) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   content: { padding: spacing.md, paddingBottom: spacing.xl },
-  kicker: { fontSize: font.small, color: colors.primary, fontWeight: '900', letterSpacing: 0.8 },
   title: { fontSize: font.heading, fontWeight: '900', color: colors.text, marginVertical: spacing.xs },
-  fileCard: { borderLeftWidth: 4, borderLeftColor: colors.primary },
-  fileLabel: { fontSize: font.small, fontWeight: '800', color: colors.textMuted, letterSpacing: 0.6 },
-  file: { fontSize: font.body, color: colors.text, fontWeight: '700', marginTop: spacing.xs },
   warningCard: { borderColor: colors.warning },
   body: { fontSize: font.body, color: colors.text, lineHeight: 24, marginTop: spacing.sm },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm },
@@ -799,10 +704,6 @@ const styles = StyleSheet.create({
   },
   note: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.sm, lineHeight: 19 },
   suggestionCard: { borderColor: colors.warning },
-  dspCard: { borderColor: colors.success },
-  dspStat: { fontSize: font.small, color: colors.success, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  noiseToggle: { paddingVertical: 6 },
-  noiseToggleText: { fontSize: 12, color: colors.primary, fontWeight: '900' },
   suggestionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs },
   quickChipBar: { flexGrow: 0, marginBottom: spacing.xs },
   quickChip: { paddingHorizontal: spacing.sm, paddingVertical: 10, borderRadius: radius.round, backgroundColor: colors.primary, marginRight: spacing.xs },
