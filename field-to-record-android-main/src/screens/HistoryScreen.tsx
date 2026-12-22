@@ -12,8 +12,15 @@ import {
 } from 'react-native';
 import { extractNote, getHistory } from '../api';
 import { dispatchGeneratedJson } from '../jsonPipeline';
-import { loadServerQueueState, subscribeServerQueue } from '../serverQueue';
-import { deleteHistoryItem, loadHistoryNote, rootEncounterId } from '../storage';
+import {
+  getLatestOutboxEntryForId,
+  loadSyncOutboxSnapshot,
+  submitConflictAsAmendment,
+  subscribeSyncOutbox,
+  type OutboxEntry,
+  type SyncOutboxSnapshot,
+} from '../sync/syncOutbox';
+import { deleteHistoryItem, loadHistoryNote } from '../storage';
 import type { ClinicalNote, HistoryItem, LedgerVerifyResult } from '../types';
 import Card from '../components/Card';
 import StatusBadge from '../components/StatusBadge';
@@ -50,42 +57,76 @@ function formatReadableTime(iso: string): string {
 
 type RowProps = {
   item: HistoryItem;
-  isSynced: boolean;
+  outboxEntry: OutboxEntry | null;
   syncing: boolean;
   onOpenNoteCard: (item: HistoryItem) => void;
   onOpenPdfCard: (item: HistoryItem) => void;
   onSyncDraft: (item: HistoryItem) => void;
+  onSubmitAmendment: (queueId: string) => void;
   onDeleteLocal: (item: HistoryItem) => void;
 };
 
+function resolveHistoryBadge(
+  item: HistoryItem,
+  outboxEntry: OutboxEntry | null,
+): { label: string; tone: 'success' | 'danger' | 'warning'; note?: string } {
+  if (item.status === 'unverified') {
+    return { label: 'Needs Review', tone: 'danger', note: 'Record integrity issue — contact admin' };
+  }
+  if (outboxEntry?.status === 'SYNCED') {
+    return { label: 'Synced', tone: 'success' };
+  }
+  if (outboxEntry?.status === 'CONFLICT') {
+    return {
+      label: 'Conflict',
+      tone: 'danger',
+      note: outboxEntry.lastError || 'Different version exists on server — submit as amendment.',
+    };
+  }
+  if (outboxEntry?.status === 'FAILED_SCHEMA') {
+    return {
+      label: 'Needs Review',
+      tone: 'danger',
+      note: outboxEntry.lastError || 'Server could not accept this record format.',
+    };
+  }
+  if (outboxEntry?.status === 'PAUSED_AUTH') {
+    return {
+      label: 'Pending',
+      tone: 'warning',
+      note: 'Waiting for hospital access to resume syncing.',
+    };
+  }
+  return { label: 'Pending', tone: 'warning' };
+}
+
 const HistoryRowCard = memo(function HistoryRowCardInner({
   item,
-  isSynced,
+  outboxEntry,
   syncing,
   onOpenNoteCard,
   onOpenPdfCard,
   onSyncDraft,
+  onSubmitAmendment,
   onDeleteLocal,
 }: RowProps) {
   const hasNote = Boolean(item.note || item.hasNote);
   const isPendingDraft = item.status === 'pending';
-  const isIntegrityIssue = item.status === 'unverified';
-  const badge = isIntegrityIssue
-    ? { label: 'Issue', tone: 'danger' as const }
-    : isSynced
-    ? { label: 'Synced', tone: 'success' as const }
-    : { label: 'Pending', tone: 'warning' as const };
+  const isConflict = outboxEntry?.status === 'CONFLICT';
+  const isIssue =
+    item.status === 'unverified' ||
+    outboxEntry?.status === 'CONFLICT' ||
+    outboxEntry?.status === 'FAILED_SCHEMA';
+  const badge = resolveHistoryBadge(item, outboxEntry);
 
   return (
-    <Card style={isIntegrityIssue ? styles.issueCard : undefined}>
+    <Card style={isIssue ? styles.issueCard : undefined}>
       <View style={styles.rowHeader}>
         <StatusBadge label={badge.label} tone={badge.tone} />
         <Text style={styles.time}>{formatReadableTime(item.time)}</Text>
       </View>
       <Text style={styles.title}>{item.title}</Text>
-      {isIntegrityIssue ? (
-        <Text style={styles.tamperText}>Record integrity issue — contact admin</Text>
-      ) : null}
+      {badge.note ? <Text style={styles.tamperText}>{badge.note}</Text> : null}
       {item.transcript ? (
         <Text style={styles.snippet} numberOfLines={2}>
           {item.transcript}
@@ -124,6 +165,17 @@ const HistoryRowCard = memo(function HistoryRowCardInner({
           </TouchableOpacity>
         ) : null}
       </View>
+      {isConflict && outboxEntry ? (
+        <View style={styles.secondaryRow}>
+          <TouchableOpacity
+            style={styles.linkBtn}
+            onPress={() => onSubmitAmendment(outboxEntry.queueId)}
+            accessibilityRole="button"
+            accessibilityLabel={`Submit amendment for ${item.title}`}>
+            <Text style={styles.amendBtnText}>Submit as Amendment</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       {isPendingDraft ? (
         <View style={styles.secondaryRow}>
           <TouchableOpacity
@@ -146,7 +198,15 @@ export default function HistoryScreen({
   onRecordsChanged,
 }: Props) {
   const [items, setItems] = useState<HistoryItem[]>([]);
-  const [sentIds, setSentIds] = useState<Set<string>>(() => new Set());
+  const [outbox, setOutbox] = useState<SyncOutboxSnapshot>({
+    entries: [],
+    activePendingCount: 0,
+    syncedCount: 0,
+    conflictCount: 0,
+    failedSchemaCount: 0,
+    pausedAuthCount: 0,
+    lastSyncedAt: null,
+  });
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [loading, setLoading] = useState(true);
@@ -162,13 +222,10 @@ export default function HistoryScreen({
   }, [query]);
 
   useEffect(() => {
-    const applyQueue = (sent: Array<{ id: string }>) => {
-      setSentIds(new Set(sent.map(s => rootEncounterId(s.id))));
-    };
-    loadServerQueueState()
-      .then(state => applyQueue(state.sent))
+    loadSyncOutboxSnapshot()
+      .then(setOutbox)
       .catch(() => {});
-    return subscribeServerQueue(state => applyQueue(state.sent));
+    return subscribeSyncOutbox(setOutbox);
   }, []);
 
   const load = useCallback(async (isPull = false) => {
@@ -179,10 +236,10 @@ export default function HistoryScreen({
     }
     setLoadError(null);
     try {
-      const [res, queue] = await Promise.all([getHistory(), loadServerQueueState()]);
+      const [res, snap] = await Promise.all([getHistory(), loadSyncOutboxSnapshot()]);
       setItems(res.items);
       setVerification(res.verification);
-      setSentIds(new Set(queue.sent.map(s => rootEncounterId(s.id))));
+      setOutbox(snap);
     } catch (e: unknown) {
       setLoadError(e instanceof Error ? e.message : 'Could not load saved patients.');
     } finally {
@@ -196,8 +253,10 @@ export default function HistoryScreen({
   }, [load, refreshTrigger]);
 
   const isItemSynced = useCallback(
-    (item: HistoryItem) => item.status === 'local' && sentIds.has(rootEncounterId(item.id)),
-    [sentIds],
+    (item: HistoryItem) =>
+      item.status === 'local' &&
+      getLatestOutboxEntryForId(outbox, item.id)?.status === 'SYNCED',
+    [outbox],
   );
 
   const handleOpenNoteCard = useCallback(
@@ -324,19 +383,50 @@ export default function HistoryScreen({
   );
   const pendingCount = items.length - syncedCount;
 
+  const handleSubmitAmendment = useCallback(
+    async (queueId: string) => {
+      try {
+        const nextEntry = await submitConflictAsAmendment(queueId);
+        if (nextEntry) {
+          onRecordsChanged();
+          await load(false);
+          Alert.alert(
+            'Amendment queued',
+            `Queued as ${nextEntry.encounterId} to send to the hospital server.`,
+          );
+        }
+      } catch (e: unknown) {
+        Alert.alert(
+          'Could not queue amendment',
+          e instanceof Error ? e.message : 'Please try again.',
+        );
+      }
+    },
+    [load, onRecordsChanged],
+  );
+
   const renderHistoryItem = useCallback(
     ({ item }: { item: HistoryItem }) => (
       <HistoryRowCard
         item={item}
-        isSynced={isItemSynced(item)}
+        outboxEntry={getLatestOutboxEntryForId(outbox, item.id)}
         syncing={syncingId === item.id}
         onOpenNoteCard={handleOpenNoteCard}
         onOpenPdfCard={handleOpenPdfCard}
         onSyncDraft={handleSyncDraft}
+        onSubmitAmendment={handleSubmitAmendment}
         onDeleteLocal={handleDeleteLocal}
       />
     ),
-    [handleDeleteLocal, handleOpenNoteCard, handleOpenPdfCard, handleSyncDraft, isItemSynced, syncingId],
+    [
+      handleDeleteLocal,
+      handleOpenNoteCard,
+      handleOpenPdfCard,
+      handleSubmitAmendment,
+      handleSyncDraft,
+      outbox,
+      syncingId,
+    ],
   );
 
   const filterChips: Array<[typeof filter, string]> = [
@@ -528,6 +618,7 @@ const styles = StyleSheet.create({
   actionsRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
   secondaryRow: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: spacing.xs },
   linkBtn: { paddingVertical: spacing.xs, paddingHorizontal: spacing.xs },
+  amendBtnText: { fontSize: font.small, color: colors.primary, fontWeight: '800' },
   deleteBtnText: { fontSize: font.small, color: colors.danger, fontWeight: '700' },
   cardBtn: {
     flex: 1,

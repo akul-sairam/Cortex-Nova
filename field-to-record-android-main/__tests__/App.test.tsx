@@ -54,7 +54,11 @@ jest.mock('react-native-safe-area-context', () => {
 });
 
 import App from '../App';
-import { saveAuthSession } from '../src/auth';
+import { saveParamedicAccess } from '../src/sync/paramedicAccess';
+import {
+  clearSyncOutbox,
+  loadSyncOutboxSnapshot,
+} from '../src/sync/syncOutbox';
 import { extractNote } from '../src/api';
 import {
   countPendingDrafts,
@@ -88,7 +92,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-test('renders auth screen when signed out and simplified paramedic layout when signed in', async () => {
+test('renders passwordless access screen when unapproved and simplified layout when approved', async () => {
   const collectText = (
     node: ReactTestRenderer.ReactTestRendererJSON | ReactTestRenderer.ReactTestRendererJSON[] | string | null,
     parts: string[],
@@ -113,41 +117,43 @@ test('renders auth screen when signed out and simplified paramedic layout when s
     }
   };
 
-  // Unauthenticated startup shows clean AuthScreen with zero technical jargon
-  let authTree: ReactTestRenderer.ReactTestRenderer | undefined;
+  // Unapproved startup shows 3-field passwordless Paramedic Access Request UI (no Password, no Login tab)
+  let accessTree: ReactTestRenderer.ReactTestRenderer | undefined;
   await ReactTestRenderer.act(async () => {
-    authTree = ReactTestRenderer.create(<App />);
+    accessTree = ReactTestRenderer.create(<App />);
   });
-  const authParts: string[] = [];
-  collectText(authTree?.toJSON() ?? null, authParts);
-  const authSerialized = authParts.join(' ');
-  expect(authSerialized).toContain('Cortex Nova');
-  expect(authSerialized).toContain('Sign In');
-  expect(authSerialized).toContain('Sign Up');
-  expect(authSerialized).toContain('Server Settings');
-  expect(authSerialized).not.toContain('SHA-256');
-  expect(authSerialized).not.toContain('AES-256-GCM');
-  expect(authSerialized).not.toContain('Keystore');
+  const accessParts: string[] = [];
+  collectText(accessTree?.toJSON() ?? null, accessParts);
+  const accessSerialized = accessParts.join(' ');
+  expect(accessSerialized).toContain('Cortex Nova');
+  expect(accessSerialized).toContain('Paramedic Access Request');
+  expect(accessSerialized).toContain('Name');
+  expect(accessSerialized).toContain('Email');
+  expect(accessSerialized).toContain('Hospital');
+  expect(accessSerialized).toContain('Submit');
+  expect(accessSerialized).toContain('Server Settings');
+  expect(accessSerialized).not.toContain('Password');
+  expect(accessSerialized).not.toContain('Sign In');
+  expect(accessSerialized).not.toContain('SHA-256');
+  expect(accessSerialized).not.toContain('AES-256-GCM');
+  expect(accessSerialized).not.toContain('Keystore');
   await ReactTestRenderer.act(async () => {
-    authTree?.unmount();
+    accessTree?.unmount();
   });
 
-  // Cached offline session opens MainTabs directly without requiring network
-  await saveAuthSession({
-    accessToken: 'cached-jwt',
-    refreshToken: 'cached-refresh',
-    expiresAt: null,
-    authExpired: false,
-    user: {
-      id: 'u-1',
-      fullName: 'Jordan Alvarez',
-      email: 'medic1@ems.local',
-      role: 'PARAMEDIC',
-      employeeId: 'EMP-EMS-001',
-      unitCallSign: 'Medic 1',
-      department: 'Emergency Medicine',
-      status: 'active',
-    },
+  // Approved offline state opens MainTabs directly without requiring network
+  await saveParamedicAccess({
+    status: 'APPROVED',
+    name: 'Jordan Alvarez',
+    email: 'medic1@hospital.org',
+    hospital: 'City General Hospital',
+    deviceId: 'CN-DEV-TEST',
+    requestId: 'REQ-1',
+    claimSecret: 'CLM-1',
+    accessToken: 'TOK-1',
+    rejectionReason: null,
+    approvedAt: '2026-12-23T00:00:00Z',
+    updatedAt: '2026-12-23T00:00:00Z',
   });
 
   let tree: ReactTestRenderer.ReactTestRenderer | undefined;
@@ -427,8 +433,8 @@ test('server queue keeps pending without endpoint, retries same ID, removes only
   expect(loadedPdf?.recordId).toBe('REC-1');
 });
 
-test('dispatchGeneratedJson deduplicates History amendments and queues same root ID', async () => {
-  await clearServerQueue();
+test('dispatchGeneratedJson deduplicates History amendments and queues latest outbox revision', async () => {
+  await clearSyncOutbox();
   await dispatchGeneratedJson({
     note: {
       resourceType: 'Bundle',
@@ -460,10 +466,11 @@ test('dispatchGeneratedJson deduplicates History amendments and queues same root
   expect(history[0].id).toBe('REC-77#v2');
   expect(history[0].title).toBe('Amended note v2');
 
-  const queue = await loadServerQueueState();
-  expect(queue.pending).toHaveLength(1);
-  expect(queue.pending[0].id).toBe('REC-77');
-  expect(queue.pending[0].title).toBe('Amended note v2');
+  const outbox = await loadSyncOutboxSnapshot();
+  expect(outbox.activePendingCount).toBe(1);
+  const active = outbox.entries.find(e => !e.supersededByQueueId);
+  expect(active?.encounterId).toBe('REC-77#v2');
+  expect(active?.revision).toBe(2);
 });
 
 test('offline reminder triggers only when offline > 2 min with unsent records', () => {

@@ -1,0 +1,150 @@
+You are working on the **Cortex Nova** Android app repository (`field-to-record-android-main/`).
+
+My friend is currently building the new **Cortex Nova Hospital Server** in a separate repo. Right now, your job is to:
+1. **Remove the old server-linked signup/login page** and replace it with the **new passwordless Sign Up + Approval flow UI** matching our design (UI + clean local state + typed API contract stub ONLY — do NOT depend on the server being live yet).
+2. **Design & scaffold the exact offline JSON Queue & Sending pipeline** matching the new Hospital Server API contract so switching from stub/mock mode to the live server later is a single config flip.
+
+Keep zero cross-repo imports. The Android app must communicate strictly over HTTP/HTTPS JSON REST APIs.
+
+---
+
+### Exact Future Hospital Server API Contract (Target Spec)
+
+Base URL (configurable via single config + collapsed `Advanced` server setting):
+- Android Emulator: `http://10.0.2.2:8000/api/v1`
+- Physical Device (USB/LAN): `http://<computer-lan-ip>:8000/api/v1`
+- Production: `https://<deployed-domain>/api/v1`
+
+Endpoints to target behind a typed client interface (defaulting to **mock/stub mode** right now until server is live):
+1. `POST /paramedics/signup`
+   - Request: `{ "name": string, "email": string, "hospital": string, "device_id": string }`
+   - Response: `{ "request_id": string, "claim_secret": string, "status": "PENDING" }` *(save `request_id` and `claim_secret` securely — `claim_secret` is shown only once)*
+2. `POST /paramedics/status`
+   - Request: `{ "request_id": string, "claim_secret": string }`
+   - Response statuses:
+     - `PENDING` (no token)
+     - `REJECTED` (optional `rejection_reason`, no token)
+     - `REVOKED` (no token)
+     - `APPROVED` -> returns `access_token` **once** *(server stores only SHA-256 hash; save locally for permanent offline unlock)*
+3. `GET /paramedics/me`
+   - Header: `Authorization: Bearer <access_token>`
+   - Used optionally when online to detect if an approved token was revoked. If offline, keep the app unlocked using the locally stored token.
+4. `POST /records/ingest`
+   - Headers:
+     - `Content-Type: application/json`
+     - `Authorization: Bearer <access_token>`
+     - `Idempotency-Key: <unique-key>`
+   - Required JSON fields: `resourceType`, `encounterId`, `auditHash`
+   - Optional fields: `patient`, `vitals`, `entry`, `observations`, `alerts`, `handoverSummary`, `transcript`
+   - Response codes:
+     - `201 Created` — saved as new record
+     - `200 OK` — idempotent replay (already saved; safe to mark synced / remove from retry queue)
+     - `401 / 403` — missing, pending, rejected, or revoked token
+     - `409 Conflict` — same `encounterId` exists with different content (must submit as amendment `#vN`)
+     - `422 Unprocessable Entity` — JSON schema mismatch
+
+---
+
+### Phase 1: Inspect Existing Code First
+Read:
+- `App.tsx`, `src/types.ts`, `src/api.ts`, `src/storage.ts`, `src/theme.ts`
+- All existing login/signup screen files and auth-related references to the old server
+- `src/screens/ProfileScreen.tsx`, `src/screens/HistoryScreen.tsx`, `src/components/TopStatusHeader.tsx`
+- `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/res/xml/network_security_config.xml`
+- `__tests__/App.test.tsx`
+
+---
+
+### Phase 2: Replace Old Signup Page with New Passwordless Approval UI
+
+**Completely remove/replace the old signup/login page and any old-server auth calls.** Do NOT add a password field or old Login tab.
+
+Build these 4 clean states using our **simple, bold, human-crafted dark emergency UI** (`Cortex Nova`, zero AI slop, zero crypto/hash jargon visible in the UI, `>= 52dp` glove-friendly inputs & buttons, `KeyboardAvoidingView` + `ScrollView`):
+
+1. **Sign Up Screen (First-time / Logged-out state):**
+   - Title: **`Cortex Nova`** / **`Paramedic Access Request`**
+   - Exactly **3 required fields** matching our sketch:
+     - **`Name`** (Paramedic full name)
+     - **`Email`** (valid email format check)
+     - **`Hospital`** (hospital name / unit)
+   - Bold full-width **`Submit`** button
+   - Inline validation errors (plain English) + tiny collapsed **`Server Settings`** link at bottom for later URL configuration (hidden cleanly out of the way).
+
+2. **Pending Approval Screen (`status === 'PENDING'`):**
+   - Clear headline: **`Waiting for Approval`**
+   - Summary showing submitted `Name`, `Email`, and `Hospital`
+   - Plain message: *"Your request has been sent to the hospital admin. Once approved, this app will unlock."*
+   - Bold **`Check Status`** button (for manual check / polling hook when server goes live) + secondary **`Edit Request`** option.
+   - *(UI preview convenience while in stub/mock mode: allow testing `Pending` / `Approved` / `Rejected` states cleanly via a dev-only toggle or test helper — never exposed in production release builds!)*
+
+3. **Rejected Screen (`status === 'REJECTED'`):**
+   - High-contrast clear red status banner: **`Request Rejected`**
+   - Shows the admin's `rejection_reason` if provided (fallback: *"Please verify your details or contact your hospital admin."*)
+   - Bold **`Edit & Resubmit`** button returning to the Sign Up form pre-filled with their details.
+
+4. **Approved State (`status === 'APPROVED'` — Permanent Offline Unlock):**
+   - Unlocks the main **Cortex Nova** app (`Record`, `Patients`, `Profile`).
+   - **Offline rule:** Store approval state, clinician profile (`name`, `email`, `hospital`), persistent `device_id`, `request_id`, `claim_secret`, and `access_token` via encrypted storage under the hood (Android Keystore / AES-256-GCM — keep zero crypto jargon in UI). Once approved, opening the app with **no internet** keeps the paramedic unlocked immediately!
+   - If the server later returns `REVOKED` (via `/paramedics/me` or `401/403` on sync), show a plain-English **`Access Revoked`** screen/banner prompting re-request — **NEVER delete unsynced local patient records!**
+
+---
+
+### Phase 3: Define & Scaffold the Offline JSON Queue & Sending Process
+
+Implement a clean, decoupled client-side sync queue module (e.g., `src/sync/syncOutbox.ts` + typed API adapter `src/sync/hospitalClient.ts`) operating behind a single mode switch (`SYNC_MODE: 'mock' | 'live'`, currently set to `'mock'`):
+
+1. **Outbox Record Wrapper (Never Mutate `auditHash` Payload!):**
+   - Keep the clinical JSON payload (`ClinicalNote` with `resourceType`, `encounterId`, `auditHash`, optional `patient`, `vitals`, `entry`, `observations`, `alerts`, `handoverSummary`, `transcript`) completely immutable.
+   - Store queue metadata in a separate encrypted outbox entry:
+     - `queueId`
+     - `encounterId`
+     - `idempotencyKey` (deterministic: `SHA256(device_id + ":" + encounterId + ":" + auditHash + ":" + revision)`)
+     - `revision` (starts at `1`; incremented for amendments `#vN` on `409 Conflict`)
+     - `payload` (`ClinicalNote` JSON)
+     - `status`: `'PENDING' | 'SENDING' | 'SYNCED' | 'CONFLICT' | 'FAILED_SCHEMA' | 'PAUSED_AUTH'`
+     - `attemptCount`
+     - `nextRetryAt` (ISO timestamp)
+     - `inFlightSince` (nullable timestamp — crash recovery lease)
+     - `lastError` (nullable plain-English message)
+     - `createdAt`, `syncedAt`
+
+2. **Enqueue Process (Offline-First):**
+   - Every time a handover note is finalized/saved locally, enqueue it atomically into the encrypted outbox with `status: 'PENDING'` — paramedics NEVER wait on the network.
+
+3. **Sending Pipeline & State Machine:**
+   - **Single-flight mutex:** Only one flush loop runs at a time (no duplicate concurrent pushes).
+   - **Crash recovery:** Before starting a flush, any item stuck in `'SENDING'` longer than 2 minutes resets back to `'PENDING'`.
+   - **FIFO order:** Pick eligible rows (`status === 'PENDING'` and `nextRetryAt <= now`) ordered oldest-first (`createdAt ASC`).
+   - **Pre-checks:** Skip sending if there is no approved `access_token` or no network; keep items safely `'PENDING'`.
+   - **HTTP Send (`POST /records/ingest`):** Attach headers `Content-Type: application/json`, `Authorization: Bearer <access_token>`, `Idempotency-Key: <idempotencyKey>`.
+   - **Exact Response Handling:**
+     - **`201 Created`:** Update to `'SYNCED'`, record `syncedAt`, remove from active retry queue (keep record locally for `HistoryScreen` view).
+     - **`200 OK` (idempotent replay):** Treat identically to synced — update to `'SYNCED'`, remove from retry queue.
+     - **`401 / 403`:** Update queue item to `'PAUSED_AUTH'`, pause remaining queue sends immediately, keep ALL unsynced records safe, and show plain-English alert (`"Hospital access required — check status or contact admin"`).
+     - **`409 Conflict`:** Same `encounterId` exists on server with different content — mark `'CONFLICT'`, do **NOT** overwrite or drop, continue sending other valid items, and expose a clean **`Submit as Amendment (#vN)`** helper (increments revision, creates fresh `idempotencyKey`, appends `#vN` amendment identifier per contract).
+     - **`422 Unprocessable Entity`:** Mark `'FAILED_SCHEMA'`, save concise reason, alert user/admin, and **do NOT block** subsequent valid items in the queue.
+     - **`5xx` / Timeout / Network Drop:** Revert to `'PENDING'`, increment `attemptCount`, schedule **exponential backoff with jitter** (`15s → 1m → 5m → 15m → 1h` max).
+
+4. **Plain-English UI Integration (`TopStatusHeader`, `HistoryScreen`, `ProfileScreen`):**
+   - `TopStatusHeader`: Show `Synced` / `Offline` / `N Pending` (no technical jargon).
+   - `HistoryScreen`: Show clean plain badges (`Synced`, `Pending`, `Needs Review`, `Conflict`) on records.
+   - `ProfileScreen`: Show signed-in paramedic `Name`, `Email`, `Hospital`, pending count, **`Sync Now`** button, and **`Sign Out`** (warning clearly if unsynced records remain).
+
+5. **Background Readiness & Network Config:**
+   - Keep `INTERNET` and `ACCESS_NETWORK_STATE` permissions present in `AndroidManifest.xml`.
+   - Ensure `network_security_config.xml` allows cleartext HTTP only for dev hosts (`10.0.2.2`, `127.0.0.1`, optional local LAN) while defaulting production to HTTPS.
+   - Structure the queue runner cleanly so a native Android `WorkManager` trigger can invoke the exact same flush logic when connectivity returns (and document the 1-step hookup when switching `SYNC_MODE` from `'mock'` to `'live'`).
+
+---
+
+### Phase 4: Verification & Handoff Notes
+1. Update/add unit tests covering:
+   - Old signup UI fully removed; new 3-field Sign Up (`Name`, `Email`, `Hospital`) validation works cleanly.
+   - `PENDING` -> `APPROVED` (offline unlock persists), `PENDING` -> `REJECTED` (shows reason + resubmit), and `REVOKED` (blocks sync without deleting local drafts).
+   - Sync outbox state machine: `201`, `200` idempotent replay, `401/403` pause without data loss, `409` amendment `#vN` handling, `422` non-blocking quarantine, `5xx`/timeout exponential backoff, stale `SENDING` lease recovery, and single-flight mutex.
+2. Run inside `field-to-record-android-main/`:
+   - `npx tsc --noEmit`
+   - `npm run lint`
+   - `npm test`
+   - Inside `android/`: `.\gradlew.bat :app:assembleDebug -PreactNativeArchitectures=x86_64`
+3. Output a short **`SERVER_INTEGRATION_SWITCH.md`** showing the exact single file/config values to flip once my friend's Hospital Server is live.

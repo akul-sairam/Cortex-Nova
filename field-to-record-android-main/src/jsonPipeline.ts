@@ -1,4 +1,4 @@
-import { enqueueServerJson } from './serverQueue';
+import { enqueueOutboxNote } from './sync/syncOutbox';
 import { replaceLocalDraft, rootEncounterId, saveHistoryItem } from './storage';
 import type { ClinicalNote, HistoryItem } from './types';
 
@@ -55,11 +55,7 @@ export async function dispatchGeneratedJson(options: JsonFanOutOptions): Promise
     await saveHistoryItem(historyItem);
   }
 
-  await enqueueServerJson({
-    id: rootId,
-    title,
-    payload: enrichedNote,
-  }).catch(() => {});
+  await enqueueOutboxNote(enrichedNote).catch(() => {});
 
   return { recordId, rootId };
 }

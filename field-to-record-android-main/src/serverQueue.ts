@@ -1,11 +1,4 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {
-  buildApiUrl,
-  loadAuthSession,
-  loadConfiguredServerBaseUrl,
-  markAuthExpired,
-  refreshAuthSession,
-} from './auth';
 import type { ClinicalNote } from './types';
 import { secureGetItem, secureRemoveItem, secureSetItem } from './utils/secureStorage';
 
@@ -241,12 +234,7 @@ async function resolveIngestEndpoint(endpointOverride?: string): Promise<string>
   if (typeof endpointOverride === 'string') {
     return endpointOverride.trim();
   }
-  const explicitEndpoint = await loadServerEndpoint();
-  if (explicitEndpoint) {
-    return explicitEndpoint;
-  }
-  const baseUrl = await loadConfiguredServerBaseUrl();
-  return baseUrl ? buildApiUrl(baseUrl, '/api/v1/records/ingest') : '';
+  return loadServerEndpoint();
 }
 
 async function postRecordOnce(
@@ -295,19 +283,6 @@ async function runSyncOnce(endpointOverride?: string): Promise<SyncQueueResult> 
     };
   }
 
-  let session = await loadAuthSession();
-  if (session?.authExpired) {
-    return {
-      state: current,
-      attempted: 0,
-      confirmed: 0,
-      failed: 0,
-      authExpired: true,
-      skippedReason: 'auth_expired',
-    };
-  }
-  let accessToken = session?.accessToken ?? null;
-
   let confirmed = 0;
   let failed = 0;
   let authExpired = false;
@@ -321,37 +296,22 @@ async function runSyncOnce(endpointOverride?: string): Promise<SyncQueueResult> 
     const encounterId = (item.payload.encounterId || item.id).trim();
 
     try {
-      let response = await postRecordOnce(
+      const response = await postRecordOnce(
         endpoint,
         encounterId,
         item.payload,
-        accessToken,
+        null,
       );
 
-      if (response.status === 401 && session?.refreshToken) {
-        const refreshed = await refreshAuthSession();
-        if (refreshed?.accessToken) {
-          session = refreshed;
-          accessToken = refreshed.accessToken;
-          response = await postRecordOnce(
-            endpoint,
-            encounterId,
-            item.payload,
-            accessToken,
-          );
-        }
-      }
-
-      if (response.status === 401) {
+      if (response.status === 401 || response.status === 403) {
         authExpired = true;
-        await markAuthExpired(true);
         failed += 1;
         remaining.push({
           ...item,
           status: 'pending',
           attempts: item.attempts + 1,
           lastAttemptAt: attemptIso,
-          lastError: 'Session expired. Sign in again to resume syncing.',
+          lastError: 'Hospital access required — check status or contact admin.',
         });
         // Preserve all remaining records untouched in Pending.
         for (let j = i + 1; j < current.pending.length; j += 1) {

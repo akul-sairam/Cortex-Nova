@@ -11,14 +11,14 @@ import {
   View,
 } from 'react-native';
 import {
-  EMULATOR_SERVER_URL,
-  USB_SERVER_URL,
-  isValidServerUrl,
-  normalizeServerBaseUrl,
-  type AuthSession,
-} from '../auth';
+  EMULATOR_API_BASE_URL,
+  USB_API_BASE_URL,
+  isValidApiBaseUrl,
+  normalizeApiBaseUrl,
+} from '../sync/hospitalConfig';
+import type { ParamedicAccessState } from '../sync/paramedicAccess';
+import { clearSyncOutbox, type SyncOutboxSnapshot } from '../sync/syncOutbox';
 import { PdfExport } from '../native/PdfExport';
-import type { ServerQueueState } from '../serverQueue';
 import {
   clearAllLocalRecords,
   loadAsrEngineMode,
@@ -35,15 +35,15 @@ import StatusBadge from '../components/StatusBadge';
 import { colors, font, radius, spacing } from '../theme';
 
 type Props = {
-  authSession: AuthSession | null;
-  queueState: ServerQueueState;
+  accessState: ParamedicAccessState;
+  outboxSnapshot: SyncOutboxSnapshot;
   pendingDraftCount: number;
   serverBaseUrl: string;
   isOnline: boolean | null;
   syncing: boolean;
   onSyncNow: () => void;
   onSaveServerBaseUrl: (url: string) => void;
-  onRequestSignIn: () => void;
+  onOpenAccessScreen: () => void;
   onSignOut: () => void;
   onStatusRefresh: () => Promise<void>;
 };
@@ -65,23 +65,23 @@ function formatLastSynced(iso: string | null): string {
 }
 
 export default function ProfileScreen({
-  authSession,
-  queueState,
+  accessState,
+  outboxSnapshot,
   pendingDraftCount,
   serverBaseUrl,
   isOnline,
   syncing,
   onSyncNow,
   onSaveServerBaseUrl,
-  onRequestSignIn,
+  onOpenAccessScreen,
   onSignOut,
   onStatusRefresh,
 }: Props) {
   const [clinicianName, setClinicianName] = useState(
-    authSession?.user.fullName || 'Field Paramedic',
+    accessState.name || 'Field Paramedic',
   );
   const [unitCallSign, setUnitCallSign] = useState(
-    authSession?.user.unitCallSign || 'Medic 1',
+    accessState.hospital || 'Medic 1',
   );
   const [voiceMode, setVoiceMode] = useState<'STANDARD' | 'HIGH'>('HIGH');
   const [historyLock, setHistoryLock] = useState(false);
@@ -106,7 +106,7 @@ export default function ProfileScreen({
 
   useEffect(() => {
     loadSettings().catch(() => {});
-  }, [loadSettings, authSession?.user.id, authSession?.user.fullName, authSession?.user.unitCallSign]);
+  }, [loadSettings, accessState.name, accessState.hospital]);
 
   const handleSaveProfile = async () => {
     try {
@@ -144,14 +144,20 @@ export default function ProfileScreen({
     await saveHistoryLockEnabled(next);
   };
 
+  const unsyncedOutboxTotal =
+    outboxSnapshot.activePendingCount +
+    outboxSnapshot.pausedAuthCount +
+    outboxSnapshot.conflictCount +
+    outboxSnapshot.failedSchemaCount;
+  const unsyncedTotal = unsyncedOutboxTotal + pendingDraftCount;
+
   const handleSignOutPress = () => {
-    const unsyncedTotal = queueState.pending.length + pendingDraftCount;
     if (unsyncedTotal > 0) {
       Alert.alert(
         'Unsynced records waiting',
         `${unsyncedTotal} record${
           unsyncedTotal === 1 ? ' is' : 's are'
-        } still waiting on this phone. They will stay saved locally, but will not sync until you sign in again.`,
+        } still waiting on this phone. They will stay saved locally, but will not sync until access is approved again.`,
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Sign Out', style: 'destructive', onPress: onSignOut },
@@ -161,7 +167,7 @@ export default function ProfileScreen({
     }
     Alert.alert(
       'Sign out?',
-      'You will need an internet connection to sign in again later.',
+      'You will need hospital approval to reconnect this device later.',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Sign Out', style: 'destructive', onPress: onSignOut },
@@ -170,8 +176,8 @@ export default function ProfileScreen({
   };
 
   const handleSaveServerUrl = () => {
-    const normalized = normalizeServerBaseUrl(serverDraft);
-    if (!normalized || !isValidServerUrl(normalized)) {
+    const normalized = normalizeApiBaseUrl(serverDraft);
+    if (!normalized || !isValidApiBaseUrl(normalized)) {
       Alert.alert('Invalid URL', 'Enter a server address starting with http:// or https://');
       return;
     }
@@ -191,6 +197,7 @@ export default function ProfileScreen({
           style: 'destructive',
           onPress: async () => {
             await clearAllLocalRecords();
+            await clearSyncOutbox();
             await onStatusRefresh();
             Alert.alert('Cleared', 'All saved records were removed from this phone.');
           },
@@ -200,13 +207,13 @@ export default function ProfileScreen({
   };
 
   const knownOnline = isOnline === true;
-  const hasServerUrl = normalizeServerBaseUrl(serverBaseUrl).length > 0;
-  const pendingCount = queueState.pending.length;
+  const isRevoked = accessState.status === 'REVOKED';
+  const pendingCount =
+    outboxSnapshot.activePendingCount + outboxSnapshot.pausedAuthCount;
   const pendingCopy =
     pendingCount === 0
       ? 'All records synced'
       : `${pendingCount} record${pendingCount === 1 ? '' : 's'} waiting to sync`;
-  const sessionExpired = Boolean(authSession?.authExpired);
 
   return (
     <KeyboardAvoidingView
@@ -215,34 +222,37 @@ export default function ProfileScreen({
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>Profile</Text>
 
-        {authSession ? (
-          <Card style={sessionExpired ? styles.accountExpired : undefined}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>{authSession.user.fullName}</Text>
-              <StatusBadge
-                label={sessionExpired ? 'Sign In Needed' : authSession.user.unitCallSign}
-                tone={sessionExpired ? 'warning' : 'success'}
-              />
-            </View>
-            <Text style={styles.bodyText}>{authSession.user.email}</Text>
-            {sessionExpired ? (
-              <>
-                <Text style={styles.expiredText}>
-                  Your session expired. Sign in again to keep syncing records.
-                </Text>
-                <View style={styles.gap} />
-                <Button title="Sign In Again" onPress={onRequestSignIn} />
-              </>
-            ) : null}
-            <View style={styles.gap} />
-            <Button
-              title="Sign Out"
-              variant="outline"
-              onPress={handleSignOutPress}
-              testID="profile-sign-out-button"
+        <Card style={isRevoked ? styles.accountWarning : undefined}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>{accessState.name || clinicianName}</Text>
+            <StatusBadge
+              label={isRevoked ? 'Revoked' : 'Approved'}
+              tone={isRevoked ? 'danger' : 'success'}
             />
-          </Card>
-        ) : null}
+          </View>
+          {accessState.email ? (
+            <Text style={styles.bodyText}>{accessState.email}</Text>
+          ) : null}
+          {accessState.hospital ? (
+            <Text style={styles.bodyText}>{accessState.hospital}</Text>
+          ) : null}
+          {isRevoked ? (
+            <>
+              <Text style={styles.warningText}>
+                Hospital access was revoked. Your saved records are safe on this phone.
+              </Text>
+              <View style={styles.gap} />
+              <Button title="Request Access" onPress={onOpenAccessScreen} />
+            </>
+          ) : null}
+          <View style={styles.gap} />
+          <Button
+            title="Sign Out"
+            variant="outline"
+            onPress={handleSignOutPress}
+            testID="profile-sign-out-button"
+          />
+        </Card>
 
         <Card>
           <Text style={styles.sectionTitle}>Paramedic &amp; Unit</Text>
@@ -255,14 +265,14 @@ export default function ProfileScreen({
             placeholderTextColor={colors.textMuted}
             accessibilityLabel="Paramedic name"
           />
-          <Text style={styles.fieldLabel}>Unit / Call Sign</Text>
+          <Text style={styles.fieldLabel}>Unit / Hospital</Text>
           <TextInput
             style={styles.input}
             value={unitCallSign}
             onChangeText={setUnitCallSign}
-            placeholder="e.g. Medic 12"
+            placeholder="e.g. City General Hospital"
             placeholderTextColor={colors.textMuted}
-            accessibilityLabel="Unit or call sign"
+            accessibilityLabel="Unit or hospital"
           />
           <View style={styles.gap} />
           <Button title="Save Profile" onPress={handleSaveProfile} />
@@ -277,21 +287,26 @@ export default function ProfileScreen({
             />
           </View>
           <Text style={styles.syncCount}>{pendingCopy}</Text>
-          <Text style={styles.bodyText}>
-            Last synced: {formatLastSynced(queueState.lastSyncedAt)}
-          </Text>
-          {!hasServerUrl ? (
-            <Text style={styles.hintText}>
-              Add a hospital server URL in Advanced below to enable sync.
+          {outboxSnapshot.conflictCount > 0 ? (
+            <Text style={styles.issueText}>
+              {outboxSnapshot.conflictCount} record{outboxSnapshot.conflictCount === 1 ? '' : 's'} with conflict — open Patients to submit as amendment.
             </Text>
           ) : null}
+          {outboxSnapshot.failedSchemaCount > 0 ? (
+            <Text style={styles.issueText}>
+              {outboxSnapshot.failedSchemaCount} record{outboxSnapshot.failedSchemaCount === 1 ? '' : 's'} need review before sending.
+            </Text>
+          ) : null}
+          <Text style={styles.bodyText}>
+            Last synced: {formatLastSynced(outboxSnapshot.lastSyncedAt)}
+          </Text>
           <View style={styles.gap} />
           <Button
             title={
               syncing
                 ? 'Syncing…'
-                : sessionExpired
-                ? 'Sign In to Sync'
+                : isRevoked
+                ? 'Request Access to Sync'
                 : pendingCount === 0
                 ? 'Up to Date'
                 : !knownOnline
@@ -299,10 +314,8 @@ export default function ProfileScreen({
                 : 'Sync Now'
             }
             loading={syncing}
-            disabled={
-              syncing || (!sessionExpired && (pendingCount === 0 || !knownOnline || !hasServerUrl))
-            }
-            onPress={sessionExpired ? onRequestSignIn : onSyncNow}
+            disabled={syncing || (!isRevoked && (pendingCount === 0 || !knownOnline))}
+            onPress={isRevoked ? onOpenAccessScreen : onSyncNow}
           />
         </Card>
 
@@ -346,8 +359,8 @@ export default function ProfileScreen({
                 <TouchableOpacity
                   style={styles.presetChip}
                   onPress={() => {
-                    setServerDraft(EMULATOR_SERVER_URL);
-                    onSaveServerBaseUrl(EMULATOR_SERVER_URL);
+                    setServerDraft(EMULATOR_API_BASE_URL);
+                    onSaveServerBaseUrl(EMULATOR_API_BASE_URL);
                   }}
                   accessibilityRole="button">
                   <Text style={styles.presetText}>Emulator</Text>
@@ -355,8 +368,8 @@ export default function ProfileScreen({
                 <TouchableOpacity
                   style={styles.presetChip}
                   onPress={() => {
-                    setServerDraft(USB_SERVER_URL);
-                    onSaveServerBaseUrl(USB_SERVER_URL);
+                    setServerDraft(USB_API_BASE_URL);
+                    onSaveServerBaseUrl(USB_API_BASE_URL);
                   }}
                   accessibilityRole="button">
                   <Text style={styles.presetText}>USB</Text>
@@ -366,7 +379,7 @@ export default function ProfileScreen({
                 style={styles.input}
                 value={serverDraft}
                 onChangeText={setServerDraft}
-                placeholder="https://hospital.example"
+                placeholder="https://hospital.example/api/v1"
                 placeholderTextColor={colors.textMuted}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -379,7 +392,7 @@ export default function ProfileScreen({
                     title="Save Server"
                     variant="secondary"
                     compact
-                    disabled={normalizeServerBaseUrl(serverDraft) === normalizeServerBaseUrl(serverBaseUrl)}
+                    disabled={normalizeApiBaseUrl(serverDraft) === normalizeApiBaseUrl(serverBaseUrl)}
                     onPress={handleSaveServerUrl}
                   />
                 </View>
@@ -422,13 +435,13 @@ const styles = StyleSheet.create({
     fontSize: font.body,
     color: colors.text,
   },
-  accountExpired: { borderColor: colors.warning },
-  expiredText: { fontSize: font.small, color: colors.warning, fontWeight: '700', marginTop: spacing.sm, lineHeight: 19 },
+  accountWarning: { borderColor: colors.danger },
+  warningText: { fontSize: font.small, color: '#FCA5A5', fontWeight: '700', marginTop: spacing.sm, lineHeight: 19 },
+  issueText: { fontSize: font.small, color: colors.warning, fontWeight: '700', marginTop: spacing.xs, lineHeight: 19 },
   syncOnline: { borderColor: colors.success },
   syncOffline: { borderColor: colors.warning },
   syncCount: { fontSize: font.title, fontWeight: '900', color: colors.text, marginTop: spacing.xs },
   bodyText: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs },
-  hintText: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs, lineHeight: 19 },
   modeRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
   modeChip: {
     flex: 1,

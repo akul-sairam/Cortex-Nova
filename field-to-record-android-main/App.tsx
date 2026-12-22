@@ -25,22 +25,27 @@ import {
 } from 'react-native-safe-area-context';
 import type { BottomTabKey, RootStackParamList } from './src/types';
 import {
-  DEFAULT_SERVER_BASE_URL,
-  loadAuthSession,
-  loadServerBaseUrl,
-  saveServerBaseUrl,
-  signOutFromServer,
-  subscribeAuthSession,
-  type AuthSession,
-} from './src/auth';
-import { countPendingDrafts, loadHistoryLockEnabled } from './src/storage';
+  DEFAULT_SERVER_API_BASE_URL,
+  loadServerApiBaseUrl,
+  saveServerApiBaseUrl,
+} from './src/sync/hospitalConfig';
 import {
-  loadServerQueueState,
-  saveServerEndpoint,
-  subscribeServerQueue,
-  syncServerQueue,
-  type ServerQueueState,
-} from './src/serverQueue';
+  clearParamedicAccess,
+  createEmptyAccessState,
+  loadParamedicAccess,
+  subscribeParamedicAccess,
+  verifyAccessWhenOnline,
+  type ParamedicAccessState,
+} from './src/sync/paramedicAccess';
+import {
+  loadSyncOutboxSnapshot,
+  markPendingReadyNow,
+  resumePausedAuthEntries,
+  runBackgroundSyncFlush,
+  subscribeSyncOutbox,
+  type SyncOutboxSnapshot,
+} from './src/sync/syncOutbox';
+import { countPendingDrafts, loadHistoryLockEnabled } from './src/storage';
 import { PdfExport } from './src/native/PdfExport';
 import {
   LAST_ONLINE_STORAGE_KEY,
@@ -50,7 +55,7 @@ import {
 } from './src/utils/offlineReminder';
 import TopStatusHeader from './src/components/TopStatusHeader';
 import BottomNavBar from './src/components/BottomNavBar';
-import AuthScreen from './src/screens/AuthScreen';
+import ParamedicAccessScreen from './src/screens/ParamedicAccessScreen';
 import RecordScreen from './src/screens/RecordScreen';
 import HistoryScreen from './src/screens/HistoryScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
@@ -93,32 +98,37 @@ class AppErrorBoundary extends React.Component<
 }
 
 type MainTabsProps = NativeStackScreenProps<RootStackParamList, 'MainTabs'> & {
-  authSession: AuthSession | null;
+  accessState: ParamedicAccessState;
   serverBaseUrl: string;
   onSaveServerBaseUrl: (url: string) => Promise<string>;
-  onRequestReauth: () => void;
+  onOpenAccessScreen: () => void;
   onSignOut: () => void;
+};
+
+const EMPTY_OUTBOX: SyncOutboxSnapshot = {
+  entries: [],
+  activePendingCount: 0,
+  syncedCount: 0,
+  conflictCount: 0,
+  failedSchemaCount: 0,
+  pausedAuthCount: 0,
+  lastSyncedAt: null,
 };
 
 function MainTabsScreen({
   navigation,
   route,
-  authSession,
+  accessState,
   serverBaseUrl,
   onSaveServerBaseUrl,
-  onRequestReauth,
+  onOpenAccessScreen,
   onSignOut,
 }: MainTabsProps) {
   const [activeTab, setActiveTab] = useState<BottomTabKey>(
     route.params?.initialTab ?? 'Record',
   );
   const [pendingCount, setPendingCount] = useState(0);
-  const [queueState, setQueueState] = useState<ServerQueueState>({
-    pending: [],
-    sent: [],
-    sentCount: 0,
-    lastSyncedAt: null,
-  });
+  const [outboxSnapshot, setOutboxSnapshot] = useState<SyncOutboxSnapshot>(EMPTY_OUTBOX);
   const [isOnline, setIsOnline] = useState<boolean | null>(null);
   const [syncingQueue, setSyncingQueue] = useState(false);
   const syncingQueueRef = useRef(false);
@@ -212,45 +222,52 @@ function MainTabsScreen({
   );
 
   const refreshStatus = useCallback(async () => {
-    const [pendingDrafts, loadedQueue] = await Promise.all([
+    const [pendingDrafts, loadedOutbox] = await Promise.all([
       countPendingDrafts(),
-      loadServerQueueState(),
+      loadSyncOutboxSnapshot(),
     ]);
     setPendingCount(pendingDrafts);
-    setQueueState(loadedQueue);
+    setOutboxSnapshot(loadedOutbox);
   }, []);
 
-  const triggerQueueSync = useCallback(async () => {
-    if (syncingQueueRef.current || authSession?.authExpired) {
-      return;
-    }
-    const latest = await loadServerQueueState();
-    if (latest.pending.length === 0) {
-      return;
-    }
-    syncingQueueRef.current = true;
-    setSyncingQueue(true);
-    try {
-      const result = await syncServerQueue();
-      setQueueState(result.state);
-    } finally {
-      syncingQueueRef.current = false;
-      setSyncingQueue(false);
-    }
-  }, [authSession?.authExpired]);
+  const triggerQueueSync = useCallback(
+    async (manual = false) => {
+      if (syncingQueueRef.current || accessState.status !== 'APPROVED') {
+        return;
+      }
+      if (manual) {
+        await markPendingReadyNow();
+      }
+      const latest = await loadSyncOutboxSnapshot();
+      if (latest.activePendingCount === 0) {
+        setOutboxSnapshot(latest);
+        return;
+      }
+      syncingQueueRef.current = true;
+      setSyncingQueue(true);
+      try {
+        const result = await runBackgroundSyncFlush({ isOnline });
+        setOutboxSnapshot(result.snapshot);
+      } finally {
+        syncingQueueRef.current = false;
+        setSyncingQueue(false);
+      }
+    },
+    [accessState.status, isOnline],
+  );
 
   const handleSaveServerBaseUrl = useCallback(
     async (url: string) => {
       const saved = await onSaveServerBaseUrl(url);
-      if (saved && isOnline === true && !authSession?.authExpired) {
-        triggerQueueSync().catch(() => {});
+      if (saved && isOnline === true && accessState.status === 'APPROVED') {
+        triggerQueueSync(true).catch(() => {});
       }
     },
-    [authSession?.authExpired, isOnline, onSaveServerBaseUrl, triggerQueueSync],
+    [accessState.status, isOnline, onSaveServerBaseUrl, triggerQueueSync],
   );
 
   useEffect(() => {
-    const unsubQueue = subscribeServerQueue(setQueueState);
+    const unsubOutbox = subscribeSyncOutbox(setOutboxSnapshot);
     let active = true;
     const netSub = PdfExport.addNetworkStatusListener(status => {
       if (active) {
@@ -270,15 +287,16 @@ function MainTabsScreen({
     });
     return () => {
       active = false;
-      unsubQueue();
+      unsubOutbox();
       netSub?.remove();
       appSub.remove();
     };
   }, []);
 
   useEffect(() => {
-    pendingQueueCountRef.current = queueState.pending.length;
-  }, [queueState.pending.length]);
+    pendingQueueCountRef.current =
+      outboxSnapshot.activePendingCount + outboxSnapshot.pausedAuthCount;
+  }, [outboxSnapshot.activePendingCount, outboxSnapshot.pausedAuthCount]);
 
   // Load persisted last-online timestamp and request POST_NOTIFICATIONS on Android 13+.
   useEffect(() => {
@@ -383,7 +401,7 @@ function MainTabsScreen({
       }
     }, 5000);
     return () => clearInterval(reminderId);
-  }, [isOnline, queueState.pending.length]);
+  }, [isOnline, outboxSnapshot.activePendingCount, outboxSnapshot.pausedAuthCount]);
 
   // Continuously check internet status while foregrounded and move pending
   // records to Sent whenever online (keeps in Pending while offline).
@@ -410,18 +428,28 @@ function MainTabsScreen({
   useEffect(() => {
     if (
       isOnline !== true ||
-      queueState.pending.length === 0 ||
-      syncingQueueRef.current ||
-      authSession?.authExpired
+      accessState.status !== 'APPROVED' ||
+      syncingQueueRef.current
     ) {
       prevOnlineRef.current = isOnline;
-      prevPendingCountRef.current = queueState.pending.length;
+      prevPendingCountRef.current = outboxSnapshot.activePendingCount;
       return;
     }
+    if (prevOnlineRef.current !== true) {
+      verifyAccessWhenOnline().catch(() => {});
+    }
     prevOnlineRef.current = isOnline;
-    prevPendingCountRef.current = queueState.pending.length;
-    triggerQueueSync().catch(() => {});
-  }, [authSession?.authExpired, isOnline, queueState.pending.length, serverBaseUrl, triggerQueueSync]);
+    prevPendingCountRef.current = outboxSnapshot.activePendingCount;
+    if (outboxSnapshot.activePendingCount > 0) {
+      triggerQueueSync(false).catch(() => {});
+    }
+  }, [
+    accessState.status,
+    isOnline,
+    outboxSnapshot.activePendingCount,
+    serverBaseUrl,
+    triggerQueueSync,
+  ]);
 
   const appStateRef = useRef(AppState.currentState);
 
@@ -453,21 +481,21 @@ function MainTabsScreen({
       onLayout={handleShellLayout}>
       <TopStatusHeader
         pendingCount={pendingCount}
-        queuePendingCount={queueState.pending.length}
+        queuePendingCount={outboxSnapshot.activePendingCount + outboxSnapshot.pausedAuthCount}
         isOnline={isOnline}
         recordingSeconds={recordingSeconds}
       />
 
-      {authSession?.authExpired ? (
-        <View style={styles.authBanner} accessibilityRole="alert" testID="session-expired-banner">
+      {accessState.status === 'REVOKED' ? (
+        <View style={styles.authBanner} accessibilityRole="alert" testID="access-revoked-banner">
           <Text style={styles.authBannerText}>
-            Session expired. Sign in again to resume syncing — your saved records are safe.
+            Hospital access revoked — your saved records are safe on this phone.
           </Text>
           <TouchableOpacity
             style={styles.authBannerButton}
-            onPress={onRequestReauth}
+            onPress={onOpenAccessScreen}
             accessibilityRole="button">
-            <Text style={styles.authBannerButtonText}>Sign In</Text>
+            <Text style={styles.authBannerButtonText}>Review</Text>
           </TouchableOpacity>
         </View>
       ) : null}
@@ -511,19 +539,19 @@ function MainTabsScreen({
 
         <View style={[styles.tabPane, activeTab !== 'Profile' && styles.hiddenPane]}>
           <ProfileScreen
-            authSession={authSession}
-            queueState={queueState}
+            accessState={accessState}
+            outboxSnapshot={outboxSnapshot}
             pendingDraftCount={pendingCount}
             serverBaseUrl={serverBaseUrl}
             isOnline={isOnline}
             syncing={syncingQueue}
             onSyncNow={() => {
-              triggerQueueSync().catch(() => {});
+              triggerQueueSync(true).catch(() => {});
             }}
             onSaveServerBaseUrl={url => {
               handleSaveServerBaseUrl(url).catch(() => {});
             }}
-            onRequestSignIn={onRequestReauth}
+            onOpenAccessScreen={onOpenAccessScreen}
             onSignOut={onSignOut}
             onStatusRefresh={async () => {
               await refreshStatus();
@@ -538,7 +566,7 @@ function MainTabsScreen({
           activeTab={activeTab}
           onSelect={handleSelectTab}
           pendingCount={pendingCount}
-          queuePendingCount={queueState.pending.length}
+          queuePendingCount={outboxSnapshot.activePendingCount + outboxSnapshot.pausedAuthCount}
         />
       ) : null}
     </SafeAreaView>
@@ -546,30 +574,33 @@ function MainTabsScreen({
 }
 
 export default function App() {
-  const [authReady, setAuthReady] = useState(false);
-  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
-  const [serverBaseUrl, setServerBaseUrl] = useState(DEFAULT_SERVER_BASE_URL);
-  const [showReauthModal, setShowReauthModal] = useState(false);
+  const [accessReady, setAccessReady] = useState(false);
+  const [accessState, setAccessState] = useState<ParamedicAccessState>(() =>
+    createEmptyAccessState(),
+  );
+  const [serverBaseUrl, setServerBaseUrl] = useState(DEFAULT_SERVER_API_BASE_URL);
+  const [showAccessOverlay, setShowAccessOverlay] = useState(false);
 
   useEffect(() => {
-    const unsub = subscribeAuthSession(session => {
-      setAuthSession(session);
-      if (session && !session.authExpired) {
-        setShowReauthModal(false);
+    const unsub = subscribeParamedicAccess(next => {
+      setAccessState(next);
+      if (next.status === 'APPROVED') {
+        setShowAccessOverlay(false);
+        resumePausedAuthEntries().catch(() => {});
       }
     });
     let active = true;
-    Promise.all([loadAuthSession(), loadServerBaseUrl()])
-      .then(([loadedSession, loadedUrl]) => {
+    Promise.all([loadParamedicAccess(), loadServerApiBaseUrl()])
+      .then(([loadedAccess, loadedUrl]) => {
         if (!active) {
           return;
         }
-        setAuthSession(loadedSession);
+        setAccessState(loadedAccess);
         setServerBaseUrl(loadedUrl);
       })
       .finally(() => {
         if (active) {
-          setAuthReady(true);
+          setAccessReady(true);
         }
       });
     return () => {
@@ -579,44 +610,47 @@ export default function App() {
   }, []);
 
   const handleSaveServerBaseUrl = useCallback(async (rawUrl: string): Promise<string> => {
-    const saved = await saveServerBaseUrl(rawUrl);
-    await saveServerEndpoint('').catch(() => {});
+    const saved = await saveServerApiBaseUrl(rawUrl);
     setServerBaseUrl(saved);
     return saved;
   }, []);
 
-  const handleAuthenticated = useCallback((session: AuthSession) => {
-    setAuthSession(session);
-    setShowReauthModal(false);
+  const handleAccessStateChange = useCallback((next: ParamedicAccessState) => {
+    setAccessState(next);
+    if (next.status === 'APPROVED') {
+      setShowAccessOverlay(false);
+      resumePausedAuthEntries().catch(() => {});
+    }
   }, []);
 
   const handleSignOut = useCallback(async () => {
-    await signOutFromServer(serverBaseUrl);
-    setAuthSession(null);
-    setShowReauthModal(false);
-  }, [serverBaseUrl]);
+    const next = await clearParamedicAccess();
+    setAccessState(next);
+    setShowAccessOverlay(false);
+  }, []);
 
-  const showAuthScreen = !authSession || showReauthModal;
+  const canEnterApp =
+    accessState.status === 'APPROVED' || accessState.status === 'REVOKED';
+  const showAccessScreen = !canEnterApp || showAccessOverlay;
 
   return (
     <AppErrorBoundary>
       <SafeAreaProvider style={styles.shell} initialMetrics={initialWindowMetrics}>
         <StatusBar barStyle="light-content" />
-        {!authReady ? (
+        {!accessReady ? (
           <SafeAreaView style={styles.bootContainer} edges={['top', 'bottom']}>
             <ActivityIndicator size="large" color={colors.primary} />
             <Text style={styles.bootText}>Loading Cortex Nova…</Text>
           </SafeAreaView>
-        ) : showAuthScreen ? (
+        ) : showAccessScreen ? (
           <SafeAreaView style={styles.authShell} edges={['top', 'bottom']}>
-            <AuthScreen
+            <ParamedicAccessScreen
+              accessState={accessState}
               serverBaseUrl={serverBaseUrl}
-              initialEmail={authSession?.user.email ?? ''}
-              sessionExpiredBanner={Boolean(authSession?.authExpired)}
-              canContinueOffline={Boolean(authSession)}
+              canContinueOffline={accessState.status === 'REVOKED'}
               onSaveServerBaseUrl={handleSaveServerBaseUrl}
-              onAuthenticated={handleAuthenticated}
-              onContinueOffline={() => setShowReauthModal(false)}
+              onAccessStateChange={handleAccessStateChange}
+              onContinueOffline={() => setShowAccessOverlay(false)}
             />
           </SafeAreaView>
         ) : (
@@ -634,10 +668,10 @@ export default function App() {
                 {props => (
                   <MainTabsScreen
                     {...props}
-                    authSession={authSession}
+                    accessState={accessState}
                     serverBaseUrl={serverBaseUrl}
                     onSaveServerBaseUrl={handleSaveServerBaseUrl}
-                    onRequestReauth={() => setShowReauthModal(true)}
+                    onOpenAccessScreen={() => setShowAccessOverlay(true)}
                     onSignOut={() => {
                       handleSignOut().catch(() => {});
                     }}
