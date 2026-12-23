@@ -1,5 +1,0 @@
-# Optional offline biomedical NER dependencies (d4data/biomedical-ner-all).
-# Install only when running backend NER (MEDICSCRIBE_USE_NER=1).
-torch>=2.2,<3.0
-transformers>=4.40,<5.0
-safetensors>=0.4,<1.0
