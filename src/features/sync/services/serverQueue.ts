@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { ClinicalNote } from './types';
-import { secureGetItem, secureRemoveItem, secureSetItem } from './utils/secureStorage';
+import type { ClinicalNote } from '../../../core/types/types';
+import { secureGetItem, secureRemoveItem, secureSetItem } from '../../../core/crypto/secureStorage';
 
 const QUEUE_KEY = 'server-queue-v1';
 const ENDPOINT_KEY = 'server-endpoint-v1';

@@ -1,12 +1,12 @@
-import { saveProfile } from '../storage';
-import { secureGetItem, secureRemoveItem, secureSetItem } from '../utils/secureStorage';
+import { saveProfile } from '../../../core/storage/storage';
+import { secureGetItem, secureRemoveItem, secureSetItem } from '../../../core/crypto/secureStorage';
 import {
   getHospitalClient,
   setMockStatusBehavior,
   type HospitalClient,
   type ParamedicApprovalStatus,
-} from './hospitalClient';
-import { SYNC_MODE } from './hospitalConfig';
+} from '../../sync/services/hospitalClient';
+import { SYNC_MODE } from '../../../core/config/hospitalConfig';
 
 const ACCESS_STATE_KEY = 'paramedic-access-state-v1';
 const DEVICE_ID_KEY = 'paramedic-device-id-v1';

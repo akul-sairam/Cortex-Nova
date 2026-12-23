@@ -5,7 +5,7 @@ import {
   findMedicalTermSuggestions,
   isLasaTerm,
   recoverMedicationTerm,
-} from '../src/medicalTermCorrector';
+} from '../src/features/clinical-note/nlp/medicalTermCorrector';
 
 test('detects known medical ASR typos and preserves leading case', () => {
   const input = 'Given Paracetomal 650 mg and ondansatron 4 mg intraveneous.';

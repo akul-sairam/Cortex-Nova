@@ -138,7 +138,7 @@ private class PageBuilder(
 
 /**
  * Native Android PdfDocument renderer matching the reference ReportLab output
- * (cortex-nova-LOC-TEST-20261222-01.pdf / json-to-pdf-updated/pdf_generator.py):
+ * (cortex-nova-LOC-TEST-20261222-01.pdf / tools/pdf-reference/pdf_generator.py):
  * - Page margins: 0.6 in (43.2 pt); Letter (612x792 pt) default or A4 (595x842 pt)
  * - ReportLab frame padding: 6 pt (text/headings at x=49.2 pt, tables full width at x=43.2 pt)
  * - Entire title bold 15 pt / 22 pt leading #0F3D5E, spaceAfter 6 pt

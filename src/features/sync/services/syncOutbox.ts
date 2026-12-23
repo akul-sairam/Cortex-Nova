@@ -1,12 +1,12 @@
-import type { ClinicalNote } from '../types';
-import { secureGetItem, secureRemoveItem, secureSetItem } from '../utils/secureStorage';
-import { sha256Hex } from '../utils/sha256';
+import type { ClinicalNote } from '../../../core/types/types';
+import { secureGetItem, secureRemoveItem, secureSetItem } from '../../../core/crypto/secureStorage';
+import { sha256Hex } from '../../../core/crypto/sha256';
 import { getHospitalClient, type HospitalClient } from './hospitalClient';
 import {
   getOrCreateDeviceId,
   loadParamedicAccess,
   markAccessRevoked,
-} from './paramedicAccess';
+} from '../../auth/services/paramedicAccess';
 
 const OUTBOX_KEY = 'sync-outbox-v1';
 const MAX_SYNCED_HISTORY = 500;

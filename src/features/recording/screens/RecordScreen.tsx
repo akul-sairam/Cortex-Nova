@@ -14,11 +14,11 @@ import {
   BackHandler,
 } from 'react-native';
 import Sound from 'react-native-nitro-sound';
-import { PdfExport } from '../native/PdfExport';
-import { loadAudioSourceMode, saveHistoryItem } from '../storage';
-import Button from '../components/Button';
-import Card from '../components/Card';
-import { colors, spacing, font, radius } from '../theme';
+import { PdfExport } from '../../../core/native/PdfExport';
+import { loadAudioSourceMode, saveHistoryItem } from '../../../core/storage/storage';
+import Button from '../../../shared/components/Button';
+import Card from '../../../shared/components/Card';
+import { colors, spacing, font, radius } from '../../../core/theme/theme';
 
 type Props = {
   onAudioRecorded: (audioPath: string) => void;

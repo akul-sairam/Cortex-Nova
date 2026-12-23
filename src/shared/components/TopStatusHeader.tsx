@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { colors, font, radius, spacing } from '../theme';
+import { colors, font, radius, spacing } from '../../core/theme/theme';
 
 type Props = {
   pendingCount?: number;

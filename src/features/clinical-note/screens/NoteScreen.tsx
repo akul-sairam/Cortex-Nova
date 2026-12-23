@@ -19,21 +19,21 @@ import type {
   NoteEntry,
   PatientInfo,
   RootStackParamList,
-} from '../types';
+} from '../../../core/types/types';
 import Sound from 'react-native-nitro-sound';
-import { amendNote, extractNote } from '../api';
+import { amendNote, extractNote } from '../services/api';
 import {
   applyMedicalTermSuggestion,
   findMedicalTermSuggestions,
-} from '../medicalTermCorrector';
-import { saveHistoryItem } from '../storage';
-import { dispatchGeneratedJson } from '../jsonPipeline';
-import { WARNING_LABELS } from '../utils/pdfPayload';
-import Button from '../components/Button';
-import Card from '../components/Card';
-import ErrorState from '../components/ErrorState';
-import StatusBadge from '../components/StatusBadge';
-import { colors, font, radius, spacing } from '../theme';
+} from '../nlp/medicalTermCorrector';
+import { saveHistoryItem } from '../../../core/storage/storage';
+import { dispatchGeneratedJson } from '../../../core/pipeline/jsonPipeline';
+import { WARNING_LABELS } from '../../export/utils/pdfPayload';
+import Button from '../../../shared/components/Button';
+import Card from '../../../shared/components/Card';
+import ErrorState from '../../../shared/components/ErrorState';
+import StatusBadge from '../../../shared/components/StatusBadge';
+import { colors, font, radius, spacing } from '../../../core/theme/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Note'>;
 

@@ -23,12 +23,12 @@ import {
   SafeAreaView,
   initialWindowMetrics,
 } from 'react-native-safe-area-context';
-import type { BottomTabKey, RootStackParamList } from './src/types';
+import type { BottomTabKey, RootStackParamList } from '../core/types/types';
 import {
   DEFAULT_SERVER_API_BASE_URL,
   loadServerApiBaseUrl,
   saveServerApiBaseUrl,
-} from './src/sync/hospitalConfig';
+} from '../core/config/hospitalConfig';
 import {
   clearParamedicAccess,
   createEmptyAccessState,
@@ -36,7 +36,7 @@ import {
   subscribeParamedicAccess,
   verifyAccessWhenOnline,
   type ParamedicAccessState,
-} from './src/sync/paramedicAccess';
+} from '../features/auth/services/paramedicAccess';
 import {
   loadSyncOutboxSnapshot,
   markPendingReadyNow,
@@ -44,25 +44,25 @@ import {
   runBackgroundSyncFlush,
   subscribeSyncOutbox,
   type SyncOutboxSnapshot,
-} from './src/sync/syncOutbox';
-import { countPendingDrafts, loadHistoryLockEnabled } from './src/storage';
-import { PdfExport } from './src/native/PdfExport';
+} from '../features/sync/services/syncOutbox';
+import { countPendingDrafts, loadHistoryLockEnabled } from '../core/storage/storage';
+import { PdfExport } from '../core/native/PdfExport';
 import {
   LAST_ONLINE_STORAGE_KEY,
   OFFLINE_REMINDER_CUTOFF_MS,
   OFFLINE_REMINDER_MESSAGE,
   shouldSendOfflineReminder,
-} from './src/utils/offlineReminder';
-import TopStatusHeader from './src/components/TopStatusHeader';
-import BottomNavBar from './src/components/BottomNavBar';
-import ParamedicAccessScreen from './src/screens/ParamedicAccessScreen';
-import RecordScreen from './src/screens/RecordScreen';
-import HistoryScreen from './src/screens/HistoryScreen';
-import ProfileScreen from './src/screens/ProfileScreen';
-import TranscriptScreen from './src/screens/TranscriptScreen';
-import NoteScreen from './src/screens/NoteScreen';
-import PdfScreen from './src/screens/PdfScreen';
-import { colors, font, radius, spacing } from './src/theme';
+} from '../features/sync/utils/offlineReminder';
+import TopStatusHeader from '../shared/components/TopStatusHeader';
+import BottomNavBar from '../shared/components/BottomNavBar';
+import ParamedicAccessScreen from '../features/auth/screens/ParamedicAccessScreen';
+import RecordScreen from '../features/recording/screens/RecordScreen';
+import HistoryScreen from '../features/history/screens/HistoryScreen';
+import ProfileScreen from '../features/profile/screens/ProfileScreen';
+import TranscriptScreen from '../features/recording/screens/TranscriptScreen';
+import NoteScreen from '../features/clinical-note/screens/NoteScreen';
+import PdfScreen from '../features/export/screens/PdfScreen';
+import { colors, font, radius, spacing } from '../core/theme/theme';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 

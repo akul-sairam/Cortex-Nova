@@ -1,4 +1,4 @@
-import type { ClinicalNote } from '../types';
+import type { ClinicalNote } from '../../../core/types/types';
 
 function medStatusToFhir(status?: string): string {
   const val = (status || '').toUpperCase();

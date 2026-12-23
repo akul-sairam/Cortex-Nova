@@ -1,73 +1,130 @@
-Good news: the app and live Vercel server sync are working end-to-end. However, there is a specific clinical extraction/propagation bug:
+You are refactoring the **Cortex Nova** repository into a clean, production-grade, feature-first layout and updating `README.md` (plus doc links/scripts) to match.
 
-After recording/processing a note, the **exact medicine name** appears on the record, **but**:
-1. **Dosage information** (e.g., `650 mg`, `2.5 mg`, `50 mcg`, `5 mg`, `4 mg`) is missing / not displayed.
-2. **Route of administration** (e.g., `PO` / `orally`, `IV`, `SL` / `sublingual`, `Nebulized`, `IM`, `Inhaled`, `IN`) is NOT being extracted as a structured field or carried through to the record, PDF, and synced JSON.
-
-Please trace the full pipeline, find every place where dosage and route are dropped or mismatched, and fix it cleanly end-to-end.
+**CRITICAL RULE:** This is a **pure structural refactor + documentation update**. Do NOT alter clinical logic, NLP rules, DSP algorithms, ASR decoding, encryption keys, SHA-256 ledger hashing, sync behavior, or Android `applicationId` / package identity (`com.fieldtorecord`). Everything must behave identically after the refactor and pass every test and Gradle build.
 
 ---
 
-### Phase 1: Trace the Full Data Pipeline (Find Every Drop Point)
-Inspect every layer in `field-to-record-android-main/` (and `json_to_pdf/`):
-1. **Transcript preprocessing & normalization** (numbers, units, `milligrams -> mg`, `micrograms -> mcg`, `650mg` without space, `sub lingual`, `intra venous`, `I.V.`, `P.O.`, `neb`).
-2. **Medication extraction & entity linking** (all NLP/regex extractor modules, `src/medicalTermCorrector.ts`, `src/data/med_lexicon.json`, and any Kotlin/TS extraction code).
-3. **Brand & combination drug normalization** (verify whether mapping `Dolo 650 -> Paracetamol` or splitting `Augmentin 625` / `Duolin` drops `dose`, `unit`, or `route` during row creation).
-4. **TypeScript models & storage** (`src/types.ts`, `src/storage.ts`) — check for **field-name mismatches** (e.g., `dose` vs `dosage` vs `strength` vs `dose_value`/`dose_unit`, or `route` vs `admin_route` vs `administrationRoute`).
-5. **UI rendering** (`src/screens/NoteScreen.tsx`, `src/screens/HistoryScreen.tsx`).
-6. **On-device PDF mapping & rendering** (`src/utils/pdfPayload.ts`, `json_to_pdf/pdfexport/.../JsonToPdfMapper.kt`, `NativePdfRenderer.kt`).
-7. **Vercel Hospital Server sync payload** (`src/sync/*` / `POST /api/v1/records/ingest` mapping — check `ANDROID_API_CONTRACT.md` or live OpenAPI schema if accessible so the synced JSON includes dosage & route in the exact fields the Vercel portal renders into its PDF).
+### Phase 1: Inspect & Pre-Flight Safety Checks
+Before moving or deleting anything:
+1. Run `git status` and inspect the exact directory tree across `field-to-record-android-main/`, `json-to-pdf-updated/`, `shared/`, `scripts/`, `archive/`, and all root files (`package.json`, `README.md`, `PROJECT_CONTEXT.md`, `ARCHITECTURE.md`, `BENCHMARKS.md`, `implementation_plan.md`, `.gitignore`, etc.).
+2. **Diff `med_lexicon.json` copies BEFORE removing `shared/`:** Compare `shared/med_lexicon.json` against `field-to-record-android-main/src/data/med_lexicon.json`. If `shared/` contains any unique entries not in `src/data/`, report them and merge them safely first so zero medication entries are lost.
+3. **Protect `archive/` safely:** Create a Git tag `legacy-python-backend` (if working in a clean Git repo) pointing to the current commit before removing `archive/` from the main working tree. If `archive/` contains untracked/uncommitted files, stop and list them instead of deleting them!
+4. Preserve gitignored local files like `android/local.properties` and any `keystore.properties` during the move (do NOT commit them).
 
 ---
 
-### Phase 2: Implement Complete Dosage & Route Extraction + Propagation
+### Phase 2: Target Production-Grade File Structure
 
-1. **Dosage Extraction & Normalization:**
-   - Extract explicit numeric + unit doses both spaced and unspaced:
-     - `650 mg`, `650mg`, `650 milligrams`, `2.5 mg`, `50 micrograms`, `50 mcg`, `5 ml`, `0.4 mg`, `4 liters per minute`, `2 puffs`, `500 units`, etc.
-     - Normalize units consistently (`milligrams/milligram -> mg`, `micrograms/microgram/ug -> mcg`, `grams/gram -> g`, `milliliters/ml -> ml`, `liters -> L`).
-   - **Embedded Brand Strengths (Critical Fix!):**
-     - When a paramedic says a brand with an embedded strength and **no explicit unit** (e.g., `"Dolo 650 orally"`, `"Calpol 650"`, `"Ecosprin 75"`, `"Augmentin 625"`), look up the strength/unit from `med_lexicon.json` and populate the exact dosage automatically (`Dolo 650 -> Paracetamol, 650 mg`, `Ecosprin 75 -> Aspirin, 75 mg`, `Augmentin 625 -> Amoxicillin 500 mg + Clavulanic Acid 125 mg`)!
-     - If an explicit dose *is* spoken after the drug (e.g., `"Asthalin 2.5 mg"`), prefer the explicitly spoken dose over any default.
+Reorganize the repository using `git mv` (preserving Git history wherever tracked) into this exact layout:
 
-2. **Route of Administration as a First-Class Structured Field (`route`):**
-   - Extract and normalize administration route both **after** the drug/dose (e.g., `"Aspirin 325 mg orally"`, `"Ondansetron 4 mg IV"`, `"Duolin nebulized"`) AND **before** the drug (e.g., `"IV Ondansetron 4 mg"`, `"oral Dolo 650"`, `"sublingual Sorbitrate 5 mg"`).
-   - Map spoken/abbreviated/misheard phrases cleanly to standard clinical labels:
-     - `orally`, `oral`, `by mouth`, `PO`, `P.O.`, `p o` → **`PO` (Oral)**
-     - `IV`, `I.V.`, `i v`, `intravenous`, `intravenously`, `intra venous` → **`IV`**
-     - `IM`, `I.M.`, `intramuscular`, `intramuscularly` → **`IM`**
-     - `SL`, `S.L.`, `sublingual`, `sub lingual`, `under the tongue` → **`SL`**
-     - `nebulized`, `nebulised`, `nebulizer`, `nebuliser`, `neb`, `via neb` → **`Nebulized`**
-     - `inhaled`, `inhaler`, `puff`, `puffs`, `MDI` → **`Inhaled`**
-     - `intranasal`, `IN`, `nasal spray` → **`IN`**
-     - `subcutaneous`, `SC`, `SQ`, `sub-q` → **`SC`**
-     - `via face mask`, `nasal cannula`, `O2`, `oxygen` → capture delivery route cleanly (`Face Mask` / `Nasal Cannula`)
-     - `topical`, `rectal` / `PR`, `IO` / `intraosseous` → **`Topical`** / **`PR`** / **`IO`**
-   - **Carry route through brand mapping & combination splitting:** When `"Augmentin 625 orally"` splits into `Amoxicillin` and `Clavulanic Acid`, **both rows must inherit `route = "PO"`**! When `"Duolin nebulized"` splits into `Ipratropium Bromide` + `Levosalbutamol`, **both rows must inherit `route = "Nebulized"`** even though no numeric dose was spoken!
-   - **Clause-boundary isolation:** Ensure one medication's dose or route never leaks onto an adjacent medication in the same sentence (e.g., `"Asthalin 2.5 mg nebulized, Duolin nebulized, and Dolo 650 orally"`).
+```text
+cortex-nova/
+├── android/
+│   ├── app/                                              # moved from field-to-record-android-main/android/app/
+│   │   └── src/main/java/com/fieldtorecord/              # keep applicationId & package `com.fieldtorecord` intact!
+│   ├── whisperlib/                                       # moved from field-to-record-android-main/android/whisperlib/
+│   ├── pdfexport/                                        # moved from json-to-pdf-updated/pdfexport/
+│   ├── build.gradle
+│   ├── gradle.properties
+│   ├── local.properties                                  # local only, gitignored
+│   └── settings.gradle                                   # links :app, :whisperlib, :pdfexport
+│
+├── src/                                                  # React Native TypeScript app (Feature-First)
+│   ├── app/
+│   │   └── App.tsx
+│   ├── core/
+│   │   ├── config/        # hospitalConfig.ts
+│   │   ├── crypto/        # secureStorage.ts
+│   │   ├── ledger/        # localLedger.ts
+│   │   ├── pipeline/      # jsonPipeline.ts
+│   │   ├── native/        # PdfExport.ts (and any other typed native bridge files)
+│   │   ├── theme/         # theme.ts
+│   │   └── types/         # types.ts
+│   ├── features/
+│   │   ├── auth/
+│   │   │   ├── screens/   # ParamedicAccessScreen.tsx
+│   │   │   └── services/  # paramedicAccess.ts
+│   │   ├── recording/
+│   │   │   └── screens/   # RecordScreen.tsx, TranscriptScreen.tsx
+│   │   ├── clinical-note/
+│   │   │   ├── data/      # med_lexicon.json (SINGLE source of truth)
+│   │   │   ├── nlp/       # offlineExtraction.ts, medicalTermCorrector.ts
+│   │   │   └── screens/   # NoteScreen.tsx
+│   │   ├── export/
+│   │   │   ├── screens/   # PdfScreen.tsx
+│   │   │   └── utils/     # pdfPayload.ts
+│   │   ├── history/
+│   │   │   └── screens/   # HistoryScreen.tsx
+│   │   ├── sync/
+│   │   │   ├── services/  # syncOutbox.ts
+│   │   │   └── utils/     # offlineReminder.ts
+│   │   └── profile/
+│   │       └── screens/   # ProfileScreen.tsx
+│   └── shared/
+│       └── components/    # BottomNavBar, Button, Card, ErrorState, StatusBadge, TopStatusHeader
+│
+├── __tests__/             # App.test.tsx, dosageAndRoute.test.tsx, medicalTermCorrector.test.ts,
+│                          # offlineAndPdf.test.ts, paramedicAccessAndOutbox.test.tsx, standalone.test.ts
+├── tools/
+│   └── pdf-reference/     # pdf_generator.py, clinical_note_schema.py, sample_note.json, README.md
+├── scripts/
+│   └── build_release_apk.ps1
+├── docs/
+│   ├── ARCHITECTURE.md
+│   ├── BENCHMARKS.md
+│   ├── PROJECT_CONTEXT.md
+│   ├── SERVER_INTEGRATION_SWITCH.md
+│   └── implementation_plan.md
+├── .gitignore             # merged cleanly from root + field-to-record-android-main/.gitignore
+├── index.js               # RN entry updated to ./src/app/App
+├── app.json
+├── babel.config.js
+├── metro.config.js
+├── jest.config.js
+├── .eslintrc* / .prettierrc* (whichever exist)
+├── package.json
+├── package-lock.json
+├── tsconfig.json
+└── README.md
 
-3. **Carry Dosage & Route Through EVERY Downstream Layer (Single Consistent Schema):**
-   - **`src/types.ts` & `src/storage.ts`:** Make sure every medication item (both **administered meds** and **prior/home meds**) cleanly carries `dose` / `dosage` (formatted e.g. `"650 mg"`), `unit`, `route`, `timing` / `frequency`, and `spoken_phrase`.
-   - **`NoteScreen.tsx`:** Display medication name + **bold dosage (`650 mg`)** + **clean route label (`PO`, `IV`, `SL`, `Nebulized`)** + timing clearly on every medication row (never silently omit them when present, and show `—` or `Not stated` only when genuinely absent).
-   - **On-device PDF (`pdfPayload.ts`, `JsonToPdfMapper.kt`, `NativePdfRenderer.kt`):** Ensure the Medications table renders **Medicine | Dosage | Route | Time** cleanly with zero truncation.
-   - **Server Sync JSON (`POST /api/v1/records/ingest`):** Ensure the serialized `ClinicalNote` payload includes `dosage` / `dose`, `unit`, and `route` in the exact field format expected by the Vercel Hospital Portal so the **server-side PDF** displays them identically.
 
----
 
-### Phase 3: Add Regression Tests & Verify End-to-End
-1. Write unit tests verifying **exact extracted `name`, `dosage`, `route`, and `timing`** for all of these sentences:
-   - `"Dolo 650 orally 15 minutes ago"` → `Paracetamol`, `650 mg`, `PO`, `15 min ago`
-   - `"Asthalin 2.5 milligrams nebulized 5 minutes ago"` → `Salbutamol`, `2.5 mg`, `Nebulized`, `5 min ago`
-   - `"Duolin nebulized 2 minutes ago"` → `Ipratropium Bromide` (`Nebulized`) + `Levosalbutamol` (`Nebulized`)
-   - `"Sorbitrate 5 milligrams sublingual 5 minutes ago"` → `Isosorbide Dinitrate`, `5 mg`, `SL`, `5 min ago`
-   - `"Ondansetron 4 milligrams IV 2 minutes ago"` → `Ondansetron`, `4 mg`, `IV`, `2 min ago`
-   - `"Augmentin 625 orally"` → `Amoxicillin 500 mg` (`PO`) + `Clavulanic Acid 125 mg` (`PO`)
-   - `"Thyroxine 50 micrograms daily"` (home med) → `Thyroxine` / `Levothyroxine`, `50 mcg`, `daily`
-   - `"IV Ondansetron 4mg"` (route before drug + unspaced unit) → `Ondansetron`, `4 mg`, `IV`
-   - Multi-drug isolation test: `"Asthalin 2.5 mg nebulized, Duolin nebulized, and Dolo 650 orally"` (confirm zero cross-bleed of doses or routes!)
-2. Add assertions verifying `dosage` and `route` survive through:
-   - `NoteScreen` rendering
-   - `pdfPayload.ts` / `JsonToPdfMapperTest.kt` PDF mapping
-   - `POST /api/v1/records/ingest` outgoing JSON payload serialization
-3. Run `npx tsc --noEmit`, `npm run lint`, `npm test`, and `./gradlew :pdfexport:testDebugUnitTest :app:assembleDebug` (or release build check).
-4. Report the exact root cause(s) found (where dosage and route were being dropped), all files changed, exact test/build outputs, and one sample serialized JSON medication object showing `name`, `dosage`, and `route` populated cleanly.
+Note: Map any additional existing source, helper, or test files found inside field-to-record-android-main/ cleanly into their matching core/, features/<domain>/, shared/, or __tests__/ directory without dropping or losing any file. Leave the internal Kotlin files inside com/fieldtorecord/pdf/ intact if moving Kotlin packages risks breaking JNI/Keystore/ProGuard references—prioritize a clean, 100% green build first (and note in your summary if pdf/ subpackage splitting is left as an optional follow-up).
+Phase 3: Update All Imports, Configs, Gradle Tasks & Scripts
+TypeScript / React Native Imports & Config:
+Update every relative import path across index.js, src/app/App.tsx, src/core/**, src/features/**, src/shared/**, and __tests__/**.
+Update tsconfig.json, jest.config.js, metro.config.js, babel.config.js, and ESLint configs if they reference old paths.
+Gradle & Native Paths:
+Update android/settings.gradle so :pdfexport resolves cleanly to new File(rootDir, 'pdfexport') (instead of ../../json-to-pdf-updated/pdfexport).
+Update android/app/build.gradle:
+Point syncMedLexiconAsset strictly to ../../src/features/clinical-note/data/med_lexicon.json (single source of truth).
+Verify whisperAssets / downloadWhisperModel, RN autolinking, node_modules paths, and proguard-rules.pro resolve cleanly from android/.
+Scripts & .gitignore:
+Merge field-to-record-android-main/.gitignore cleanly into root .gitignore (keeping node_modules/, android/local.properties, android/.gradle/, android/app/build/, keystore.properties, *.jks, etc. properly ignored without ignoring tracked models/assets).
+Update scripts/build_release_apk.ps1 paths to match the new root android/ layout.
+Remove Empty Legacy Folders & Verify Zero Stale Paths:
+Remove empty field-to-record-android-main/, json-to-pdf-updated/, and duplicate shared/ directories once all files are safely moved.
+Search the active repo for any remaining stale references to field-to-record-android-main, json-to-pdf-updated, shared/med_lexicon.json, or archive/ inside code, Gradle, scripts, and configs, and fix every one.
+Phase 4: Update README.md & Docs
+Rewrite/update the root README.md so it stays accurate, concise, and reflects the new production-grade layout:
+Keep all accurate technical facts (MedASR INT8, Whisper small.en Q5_1, Silero VAD v5, Two-Pass Ensemble, pure-Kotlin DSP, clinical NLP/dosage/route/combo/allergy engine, AES-256-GCM + SHA-256 v2 ledger, 14-section :pdfexport PDF, offline QR CNZ1:, FHIR R4, live Vercel hospital sync, 3-hour offline reminder, safety/license notices).
+Update every path, Quick Start command, Verification command, and relative link (docs/PROJECT_CONTEXT.md, docs/SERVER_INTEGRATION_SWITCH.md, docs/ARCHITECTURE.md, docs/BENCHMARKS.md, docs/implementation_plan.md, cd android, etc.).
+Include the complete new cortex-nova/ file tree AND a compact Companion Hospital Portal (cortex-nova-hospital-portal/) structure block showing how the two separate repos connect over HTTPS /api/v1.
+Note that the legacy Python reference stack is preserved under Git tag legacy-python-backend (if created).
+Update the Verification & Release APK sections with the actual freshly observed outputs from Phase 5.
+Fix relative Markdown cross-links inside docs/*.md so zero links are broken.
+Phase 5: Full Post-Refactor Verification
+Run ALL checks from the new repository root:
+Ensure JS dependencies resolve cleanly (npm install / verify node_modules).
+npx tsc --noEmit
+npm run lint
+npm test -- --watchAll=false
+cd android && .\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleRelease -PenableAbiSplits -PreactNativeArchitectures=arm64-v8a -PallowDebugSign "-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+(Note: if ggml-small.en-q5_1.bin was cached under field-to-record-android-main/android/app/build/generated/whisperAssets/ before the move, copy it to android/app/build/generated/whisperAssets/ first so Gradle doesn't have to re-download 181 MB.)
+Verify syncMedLexiconAsset writes the exact med_lexicon.json cleanly into android/app/src/main/assets/medasr/med_lexicon.json.
+Check git status and verify no untracked stray files, secrets, or local.properties were staged.
+Return a clear final summary listing:
+New directory tree confirmation & any med_lexicon.json diff findings
+Whether legacy-python-backend Git tag was created and archive/ removed cleanly
+Exact tsc, ESLint, Jest, :pdfexport:testDebugUnitTest, and :app:assembleRelease results + APK size & SHA-256
+Confirmation that README.md and docs/*.md have zero broken links.

@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { FlatList, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import type { ServerQueueItem, ServerQueueState } from '../serverQueue';
-import Button from '../components/Button';
-import Card from '../components/Card';
-import StatusBadge from '../components/StatusBadge';
-import { colors, font, radius, spacing } from '../theme';
+import type { ServerQueueItem, ServerQueueState } from '../services/serverQueue';
+import Button from '../../../shared/components/Button';
+import Card from '../../../shared/components/Card';
+import StatusBadge from '../../../shared/components/StatusBadge';
+import { colors, font, radius, spacing } from '../../../core/theme/theme';
 
 type Props = {
   queueState: ServerQueueState;

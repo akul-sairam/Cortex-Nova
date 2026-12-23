@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { colors, radius, spacing } from '../theme';
-import type { BottomTabKey } from '../types';
+import { colors, radius, spacing } from '../../core/theme/theme';
+import type { BottomTabKey } from '../../core/types/types';
 
 type Props = {
   activeTab: BottomTabKey;

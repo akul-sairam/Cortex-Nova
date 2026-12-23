@@ -1,4 +1,4 @@
-import type { ClinicalNote, PdfDocumentJson } from '../types';
+import type { ClinicalNote, PdfDocumentJson } from '../../../core/types/types';
 
 export const WARNING_LABELS: Record<string, string> = {
   MISSING_DOSE: 'Medication dose missing or unconfirmed',
@@ -31,7 +31,7 @@ export type PdfBuildOptions = {
 };
 
 /**
- * Builds the exact JSON contract consumed by json-to-pdf-updated (both the standalone
+ * Builds the exact JSON contract consumed by the PDF generator (both the standalone
  * Python ReportLab generator and the ported native Kotlin :pdfexport module).
  *
  * Returns a non-mutated copy of the ClinicalNote fields plus `recordMeta`

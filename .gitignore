@@ -1,3 +1,68 @@
+# OSX
+.DS_Store
+
+# Xcode / iOS
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+xcuserdata
+*.xccheckout
+*.moved-aside
+DerivedData
+*.hmap
+*.ipa
+*.xcuserstate
+**/.xcode.env.local
+
+# Android / IntelliJ / Gradle
+.idea
+*.iml
+*.hprof
+local.properties
+android/local.properties
+.gradle/
+android/.gradle/
+build/
+android/app/build/
+.kotlin/
+.cxx/
+*.keystore
+*.jks
+keystore.properties
+!debug.keystore
+
+# Node.js / React Native
+node_modules/
+npm-debug.log
+yarn-error.log
+*.jsbundle
+.metro-health-check*
+/coverage
+
+# Yarn
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/sdks
+!.yarn/versions
+
+# Ruby / CocoaPods / Fastlane
+**/Pods/
+/vendor/bundle/
+**/fastlane/report.xml
+**/fastlane/Preview.html
+**/fastlane/screenshots
+**/fastlane/test_output
+
+# Vendored native source checkout (not committed; required for :whisperlib CMake build)
+third_party/
+
 # Python / virtual environment
 .venv/
 __pycache__/
@@ -5,19 +70,13 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 discuss/
-# Offline model weights & local ledger data
+
+# Local / legacy data & model caches
 speech-to-text-engine-main/models/
 Field-to-Record-main/models/
 edge_server/data/
+archive/
 *.db
-
-# Android / Gradle build outputs
-local.properties
-.gradle/
-build/
-.kotlin/
-.cxx/
-node_modules/
 
 # Local developer guides
 LIVE_DEBUG_GUIDE.md

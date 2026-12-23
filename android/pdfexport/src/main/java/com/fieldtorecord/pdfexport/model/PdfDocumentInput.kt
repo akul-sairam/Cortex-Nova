@@ -1,7 +1,7 @@
 package com.fieldtorecord.pdfexport.model
 
 /**
- * Standalone hospital header metadata matching json-to-pdf-updated/pdf_generator.py HospitalInfo.
+ * Standalone hospital header metadata matching tools/pdf-reference/pdf_generator.py HospitalInfo.
  */
 data class HospitalInfo(
     val hospitalName: String = DEFAULT_HOSPITAL_NAME,
@@ -20,7 +20,7 @@ data class HospitalInfo(
 }
 
 /**
- * Normalized clinical handover record matching json-to-pdf-updated/pdf_generator.py.
+ * Normalized clinical handover record matching tools/pdf-reference/pdf_generator.py.
  */
 data class PdfDocumentInput(
     val encounterId: String = "UNKNOWN",

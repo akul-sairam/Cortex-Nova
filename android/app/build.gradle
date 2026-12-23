@@ -78,7 +78,7 @@ android {
     // Keep CMake intermediate paths well below Windows' 260-char MAX_PATH limit.
     externalNativeBuild {
         cmake {
-            buildStagingDirectory = file("../../../.cxx")
+            buildStagingDirectory = file("../../.cxx")
         }
     }
 
@@ -177,9 +177,9 @@ dependencies {
     }
 }
 
-// Single source of truth: keep Android asset copy of med_lexicon.json synced from RN src/data/.
+// Single source of truth: keep Android asset copy of med_lexicon.json synced from RN src/features/clinical-note/data/.
 tasks.register("syncMedLexiconAsset", Copy) {
-    from("${project.projectDir}/../../src/data/med_lexicon.json")
+    from("${project.projectDir}/../../src/features/clinical-note/data/med_lexicon.json")
     into("${project.projectDir}/src/main/assets/medasr")
 }
 

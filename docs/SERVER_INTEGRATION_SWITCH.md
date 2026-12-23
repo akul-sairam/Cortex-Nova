@@ -2,7 +2,7 @@
 
 The Android app is now connected to the live Vercel Hospital Portal by default (`SYNC_MODE = 'live'`).
 
-## Current Configuration ([src/sync/hospitalConfig.ts](src/sync/hospitalConfig.ts))
+## Current Configuration ([src/core/config/hospitalConfig.ts](../src/core/config/hospitalConfig.ts))
 
 ```ts
 export const SYNC_MODE: SyncMode = 'live';
@@ -31,6 +31,6 @@ To switch environments inside the app, expand **Advanced** on the Sign Up screen
 
 ## Native Android `WorkManager` Hookup (Optional Background Trigger)
 
-`runBackgroundSyncFlush()` in [src/sync/syncOutbox.ts](src/sync/syncOutbox.ts) is headless, single-flight, and lease-recovering (`> 2 min`):
+`runBackgroundSyncFlush()` in [src/features/sync/services/syncOutbox.ts](../src/features/sync/services/syncOutbox.ts) is headless, single-flight, and lease-recovering (`> 2 min`):
 1. Register `AppRegistry.registerHeadlessTask('CortexNovaSyncTask', () => () => runBackgroundSyncFlush({ isOnline: true }))` in `index.js`.
 2. Schedule a `NetworkType.CONNECTED` `WorkManager` worker invoking `CortexNovaSyncTask`.

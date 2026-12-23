@@ -1,4 +1,4 @@
-import medLexicon from './data/med_lexicon.json';
+import medLexicon from '../data/med_lexicon.json';
 
 /**
  * Lightweight, safe post-ASR medical term suggestion engine (< 15 KB, zero deps).

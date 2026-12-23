@@ -37,13 +37,13 @@ jest.mock('react-native-safe-area-context', () => {
   };
 });
 
-import { extractNote } from '../src/api';
-import { extractOfflineNoteData } from '../src/offlineExtraction';
-import { LiveHospitalClient } from '../src/sync/hospitalClient';
-import { DEFAULT_SERVER_API_BASE_URL } from '../src/sync/hospitalConfig';
-import { buildPdfJsonFromNote } from '../src/utils/pdfPayload';
-import NoteScreen from '../src/screens/NoteScreen';
-import type { NoteEntry } from '../src/types';
+import { extractNote } from '../src/features/clinical-note/services/api';
+import { extractOfflineNoteData } from '../src/features/clinical-note/nlp/offlineExtraction';
+import { LiveHospitalClient } from '../src/features/sync/services/hospitalClient';
+import { DEFAULT_SERVER_API_BASE_URL } from '../src/core/config/hospitalConfig';
+import { buildPdfJsonFromNote } from '../src/features/export/utils/pdfPayload';
+import NoteScreen from '../src/features/clinical-note/screens/NoteScreen';
+import type { NoteEntry } from '../src/core/types/types';
 
 type MedEntry = Extract<NoteEntry, { resource: 'MedicationAdministration' }>;
 

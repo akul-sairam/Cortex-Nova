@@ -1,8 +1,11 @@
 # Implementation Plan: Cortex Nova — Completed Build & Follow-Up Roadmap
 
+> [!NOTE]
+> Historical milestone log (`2026-12-20`). The repository was subsequently refactored into a root feature-first layout (`android/`, `src/`, `__tests__/`, `tools/pdf-reference/`, `docs/`); the legacy Python stack is preserved under Git tag `legacy-python-backend`.
+
 **Updated:** 2026-12-20  
-**Release APK:** `field-to-record-android-main/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk` (**156.46 MB**, zero network permissions, demo assets removed)  
-**Docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [BENCHMARKS.md](BENCHMARKS.md) · [docs/PITCH_AND_FAQ.md](docs/PITCH_AND_FAQ.md)
+**Release APK (historical baseline):** `app-arm64-v8a-release.apk` (**156.46 MB**, zero network permissions, demo assets removed)  
+**Docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [BENCHMARKS.md](BENCHMARKS.md) · [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)
 
 ---
 

@@ -16,10 +16,10 @@ import {
   USB_API_BASE_URL,
   isValidApiBaseUrl,
   normalizeApiBaseUrl,
-} from '../sync/hospitalConfig';
-import type { ParamedicAccessState } from '../sync/paramedicAccess';
-import { clearSyncOutbox, type SyncOutboxSnapshot } from '../sync/syncOutbox';
-import { PdfExport } from '../native/PdfExport';
+} from '../../../core/config/hospitalConfig';
+import type { ParamedicAccessState } from '../../auth/services/paramedicAccess';
+import { clearSyncOutbox, type SyncOutboxSnapshot } from '../../sync/services/syncOutbox';
+import { PdfExport } from '../../../core/native/PdfExport';
 import {
   clearAllLocalRecords,
   loadAsrEngineMode,
@@ -28,12 +28,12 @@ import {
   saveAsrEngineMode,
   saveHistoryLockEnabled,
   saveProfile,
-} from '../storage';
-import type { AsrEngineMode } from '../types';
-import Button from '../components/Button';
-import Card from '../components/Card';
-import StatusBadge from '../components/StatusBadge';
-import { colors, font, radius, spacing } from '../theme';
+} from '../../../core/storage/storage';
+import type { AsrEngineMode } from '../../../core/types/types';
+import Button from '../../../shared/components/Button';
+import Card from '../../../shared/components/Card';
+import StatusBadge from '../../../shared/components/StatusBadge';
+import { colors, font, radius, spacing } from '../../../core/theme/theme';
 
 type Props = {
   accessState: ParamedicAccessState;

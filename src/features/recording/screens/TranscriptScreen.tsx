@@ -16,30 +16,30 @@ import {
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Sound from 'react-native-nitro-sound';
-import type { RootStackParamList } from '../types';
+import type { RootStackParamList } from '../../../core/types/types';
 import {
   PdfExport,
   type MedAsrUncertainSpan,
-} from '../native/PdfExport';
+} from '../../../core/native/PdfExport';
 import {
   applyAllSafeSuggestions,
   applyAutoSafeNormalizations,
   applyMedicalTermSuggestion,
   findMedicalTermSuggestions,
   type MedicalTermSuggestion,
-} from '../medicalTermCorrector';
+} from '../../clinical-note/nlp/medicalTermCorrector';
 import {
   loadAsrEngineMode,
   loadCustomTerms,
   loadMedAsrTermsAccepted,
   saveHistoryItem,
   saveMedAsrTermsAccepted,
-} from '../storage';
-import Button from '../components/Button';
-import Card from '../components/Card';
-import ErrorState from '../components/ErrorState';
-import StatusBadge from '../components/StatusBadge';
-import { colors, spacing, font, radius } from '../theme';
+} from '../../../core/storage/storage';
+import Button from '../../../shared/components/Button';
+import Card from '../../../shared/components/Card';
+import ErrorState from '../../../shared/components/ErrorState';
+import StatusBadge from '../../../shared/components/StatusBadge';
+import { colors, spacing, font, radius } from '../../../core/theme/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Transcript'>;
 

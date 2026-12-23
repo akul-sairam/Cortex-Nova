@@ -10,15 +10,15 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   }),
 }));
 
-import { extractOfflineNoteData } from '../src/offlineExtraction';
+import { extractOfflineNoteData } from '../src/features/clinical-note/nlp/offlineExtraction';
 import {
   clearAllLocalRecords,
   deleteHistoryItem,
   loadHistory,
   saveHistoryItem,
-} from '../src/storage';
-import { buildFhirR4Bundle } from '../src/utils/fhirExport';
-import { buildPdfJsonFromNote } from '../src/utils/pdfPayload';
+} from '../src/core/storage/storage';
+import { buildFhirR4Bundle } from '../src/features/export/utils/fhirExport';
+import { buildPdfJsonFromNote } from '../src/features/export/utils/pdfPayload';
 
 beforeEach(() => {
   for (const key of Object.keys(mockStore)) {
@@ -76,7 +76,7 @@ test('extractOfflineNoteData captures patient, procedures, vitals, alerts, and s
   expect(obsMap.get('dizziness')).toBe('PRESENT');
 });
 
-test('buildPdfJsonFromNote emits json-to-pdf-updated schema and rejects cached PDF when tampered', () => {
+test('buildPdfJsonFromNote emits PDF generator schema and rejects cached PDF when tampered', () => {
   const doc = buildPdfJsonFromNote(
     {
       resourceType: 'Bundle',

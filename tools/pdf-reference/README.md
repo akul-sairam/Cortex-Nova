@@ -1,4 +1,4 @@
-# JSON-to-PDF Converter (`json-to-pdf-updated`)
+# JSON-to-PDF Reference Converter (`tools/pdf-reference`)
 
 Standalone copy of the server's structured clinical handover PDF engine (`backend/app/services/pdf_generator.py`), decoupled from FastAPI and SQLAlchemy so you can drop it into your app-side repo as-is.
 
@@ -12,7 +12,7 @@ The original server files were left untouched.
 - `requirements.txt` — Minimal dependency list (`reportlab>=4.2.5`).
 - `sample_note.json` — Synthetic `ClinicalNote` example exercising every rendered PDF section.
 - `test_pdf_generator.py` — Standalone tests with no FastAPI/SQLAlchemy/DB dependency.
-- `pdfexport/` — Native Kotlin Android `:pdfexport` library module (linked by `field-to-record-android-main/android/settings.gradle`) porting this exact 14-section layout (`#0F3D5E` / `#7F1D1D`, 0.6 in margins, repeating grid table headers, Audit Reference footer) to `android.graphics.pdf.PdfDocument` with optional `LETTER`/`A4` page size and watermark support.
+- Native Android port: `android/pdfexport/` (linked Gradle module `:pdfexport` in `android/settings.gradle`) ports this exact 14-section layout (`#0F3D5E` / `#7F1D1D`, 0.6 in margins, repeating grid table headers, Audit Reference footer) to `android.graphics.pdf.PdfDocument` with optional `LETTER`/`A4` page size and watermark support.
 
 ## What Was Decoupled from the Server
 

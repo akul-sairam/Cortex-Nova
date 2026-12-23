@@ -28,7 +28,7 @@ subprojects { sub ->
             sub.android {
                 externalNativeBuild {
                     cmake {
-                        buildStagingDirectory = new File(rootProject.projectDir, "../../.cxx/${sub.name}")
+                        buildStagingDirectory = new File(rootProject.projectDir, "../.cxx/${sub.name}")
                     }
                 }
             }

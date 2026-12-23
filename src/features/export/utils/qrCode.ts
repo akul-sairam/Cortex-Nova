@@ -1,5 +1,5 @@
 /* eslint-disable no-bitwise */
-import type { ClinicalNote } from '../types';
+import type { ClinicalNote } from '../../../core/types/types';
 
 /**
  * Pure TypeScript ISO/IEC 18004 QR Code encoder (Versions 1–10, Byte mode, EC Level L).

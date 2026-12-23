@@ -10,18 +10,18 @@ import {
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { RootStackParamList } from '../types';
-import { verifyLocalChain } from '../api';
-import { PdfExport, type PdfExportOutput } from '../native/PdfExport';
-import { loadSavedPdfRef, rootEncounterId, savePdfRef } from '../storage';
+import type { RootStackParamList } from '../../../core/types/types';
+import { verifyLocalChain } from '../../clinical-note/services/api';
+import { PdfExport, type PdfExportOutput } from '../../../core/native/PdfExport';
+import { loadSavedPdfRef, rootEncounterId, savePdfRef } from '../../../core/storage/storage';
 import { buildPdfJsonFromNote } from '../utils/pdfPayload';
 import { buildHandoverQrPayload } from '../utils/qrCode';
-import { sha256Hex } from '../utils/sha256';
-import Button from '../components/Button';
-import Card from '../components/Card';
+import { sha256Hex } from '../../../core/crypto/sha256';
+import Button from '../../../shared/components/Button';
+import Card from '../../../shared/components/Card';
 import QrCodeMatrix from '../components/QrCodeMatrix';
-import StatusBadge from '../components/StatusBadge';
-import { colors, font, radius, spacing } from '../theme';
+import StatusBadge from '../../../shared/components/StatusBadge';
+import { colors, font, radius, spacing } from '../../../core/theme/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Pdf'>;
 type BusyAction = 'preview' | 'save' | 'share' | 'print' | null;

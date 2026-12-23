@@ -1,9 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { clearLocalLedger } from './localLedger';
-import { PdfExport } from './native/PdfExport';
-import { clearServerQueue } from './serverQueue';
-import type { AsrEngineMode, AudioSourceMode, ClinicalNote, ClinicianProfile, HistoryItem } from './types';
-import { secureGetItem, secureRemoveItem, secureSetItem } from './utils/secureStorage';
+import { clearLocalLedger } from '../ledger/localLedger';
+import { PdfExport } from '../native/PdfExport';
+import { clearServerQueue } from '../../features/sync/services/serverQueue';
+import type { AsrEngineMode, AudioSourceMode, ClinicalNote, ClinicianProfile, HistoryItem } from '../types/types';
+import { secureGetItem, secureRemoveItem, secureSetItem } from '../crypto/secureStorage';
 
 const INDEX_KEY = 'notes-index-v3';
 const LEGACY_HISTORY_KEY = 'notes-history-v2';

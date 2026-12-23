@@ -10,8 +10,8 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { extractNote, getHistory } from '../api';
-import { dispatchGeneratedJson } from '../jsonPipeline';
+import { extractNote, getHistory } from '../../clinical-note/services/api';
+import { dispatchGeneratedJson } from '../../../core/pipeline/jsonPipeline';
 import {
   getLatestOutboxEntryForId,
   loadSyncOutboxSnapshot,
@@ -19,12 +19,12 @@ import {
   subscribeSyncOutbox,
   type OutboxEntry,
   type SyncOutboxSnapshot,
-} from '../sync/syncOutbox';
-import { deleteHistoryItem, loadHistoryNote } from '../storage';
-import type { ClinicalNote, HistoryItem, LedgerVerifyResult } from '../types';
-import Card from '../components/Card';
-import StatusBadge from '../components/StatusBadge';
-import { colors, font, radius, spacing } from '../theme';
+} from '../../sync/services/syncOutbox';
+import { deleteHistoryItem, loadHistoryNote } from '../../../core/storage/storage';
+import type { ClinicalNote, HistoryItem, LedgerVerifyResult } from '../../../core/types/types';
+import Card from '../../../shared/components/Card';
+import StatusBadge from '../../../shared/components/StatusBadge';
+import { colors, font, radius, spacing } from '../../../core/theme/theme';
 
 type Props = {
   refreshTrigger: number;

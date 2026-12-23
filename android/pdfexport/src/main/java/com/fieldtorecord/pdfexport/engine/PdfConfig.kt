@@ -6,7 +6,7 @@ enum class PageSize(val pointsWidth: Float, val pointsHeight: Float) {
 }
 
 /**
- * Styling defaults matching json-to-pdf-updated/pdf_generator.py exactly:
+ * Styling defaults matching tools/pdf-reference/pdf_generator.py exactly:
  * - 0.6 inch (43.2 pt) margins
  * - Primary navy #0F3D5E
  * - Allergy table header crimson #7F1D1D

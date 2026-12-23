@@ -1,5 +1,8 @@
 # Cortex Nova — Session Implementation Tracker
 
+> [!NOTE]
+> Historical session log (`2026-12-21`). The offline reminder cutoff is now `OFFLINE_REMINDER_CUTOFF_MS = 3 * 60 * 60_000` (3 hours) in `src/features/sync/utils/offlineReminder.ts`, driven from `src/app/App.tsx`.
+
 Date: `2026-12-21`
 
 ## Offline Push / Local Notification Feature

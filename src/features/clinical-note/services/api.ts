@@ -1,6 +1,6 @@
-import { amendLocalRecord, sealLocalRecord, verifyLocalLedger } from './localLedger';
-import { extractOfflineNoteData } from './offlineExtraction';
-import { loadHistory, loadProfile } from './storage';
+import { amendLocalRecord, sealLocalRecord, verifyLocalLedger } from '../../../core/ledger/localLedger';
+import { extractOfflineNoteData } from '../nlp/offlineExtraction';
+import { loadHistory, loadProfile } from '../../../core/storage/storage';
 import type {
   ClinicalNote,
   HistoryItem,
@@ -10,7 +10,7 @@ import type {
   PatientInfo,
   ReviewStatus,
   VitalEntry,
-} from './types';
+} from '../../../core/types/types';
 
 export type {
   ClinicalNote,
@@ -18,7 +18,7 @@ export type {
   LedgerVerifyResult,
   NoteEntry,
   ObservationEntry,
-} from './types';
+} from '../../../core/types/types';
 
 function buildLocalNote(
   transcript: string,

@@ -20,11 +20,11 @@ class JsonToPdfMapperTest {
 
     @Test
     fun sampleNoteMapsAll14SectionsInExactServerOrder() {
-        val sampleFile = File("../sample_note.json")
+        val sampleFile = File("../../tools/pdf-reference/sample_note.json")
         val json = if (sampleFile.exists()) {
             sampleFile.readText(Charsets.UTF_8)
         } else {
-            File("json-to-pdf-updated/sample_note.json").readText(Charsets.UTF_8)
+            File("tools/pdf-reference/sample_note.json").readText(Charsets.UTF_8)
         }
         val input = mapper.parse(json)
         assertEquals("LOC-1766379500-SAMPLE", input.encounterId)

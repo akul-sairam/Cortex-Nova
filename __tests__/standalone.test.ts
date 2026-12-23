@@ -10,23 +10,23 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   }),
 }));
 
-import { extractNote } from '../src/api';
+import { extractNote } from '../src/features/clinical-note/services/api';
 import {
   amendLocalRecord,
   clearLocalLedger,
   verifyLocalLedger,
-} from '../src/localLedger';
-import { extractOfflineNoteData } from '../src/offlineExtraction';
-import { buildFhirR4Bundle } from '../src/utils/fhirExport';
-import { buildPdfJsonFromNote } from '../src/utils/pdfPayload';
+} from '../src/core/ledger/localLedger';
+import { extractOfflineNoteData } from '../src/features/clinical-note/nlp/offlineExtraction';
+import { buildFhirR4Bundle } from '../src/features/export/utils/fhirExport';
+import { buildPdfJsonFromNote } from '../src/features/export/utils/pdfPayload';
 import {
   buildHandoverQrPayload,
   computeFormatBitsEcL,
   computeVersionBits,
   encodeQrMatrix,
-} from '../src/utils/qrCode';
-import { findMedicalTermSuggestions } from '../src/medicalTermCorrector';
-import { sha256Hex } from '../src/utils/sha256';
+} from '../src/features/export/utils/qrCode';
+import { findMedicalTermSuggestions } from '../src/features/clinical-note/nlp/medicalTermCorrector';
+import { sha256Hex } from '../src/core/crypto/sha256';
 
 beforeEach(() => {
   for (const key of Object.keys(mockStore)) {
@@ -119,7 +119,7 @@ test('standalone extractNote seals on-device, amends #v2, detects tampering, and
     expect.arrayContaining(['Patient', 'Encounter', 'MedicationAdministration', 'Observation', 'AllergyIntolerance']),
   );
 
-  // On-device PDF JSON matches json-to-pdf-updated contract
+  // On-device PDF JSON matches PDF generator contract
   const pdf = buildPdfJsonFromNote(amended, amended.transcript, true);
   const meta = pdf.recordMeta as Record<string, unknown>;
   expect(meta.verification_status).toBe('VERIFIED');
@@ -222,7 +222,7 @@ test('cross-class allergy conflict, relative time, vital severity, and home meds
   // Known diabetic & home med captured in historicalContext (NOT administered meds)
   expect(data.historicalContext).toEqual(expect.arrayContaining(['Diabetes', 'Home med: metformin 500 mg daily']));
   expect(data.entry.some(e => e.resource === 'MedicationAdministration' && e.drug === 'metformin')).toBe(false);
-  // PDF preserves historicalContext and transcript for json-to-pdf-updated
+  // PDF preserves historicalContext and transcript for PDF generator
   const pdf = buildPdfJsonFromNote({
     resourceType: 'Bundle',
     encounterId: 'ENC-P1',

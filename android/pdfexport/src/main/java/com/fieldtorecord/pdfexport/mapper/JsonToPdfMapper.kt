@@ -11,7 +11,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Pure-Kotlin port of json-to-pdf-updated/pdf_generator.py mapping.
+ * Pure-Kotlin port of tools/pdf-reference/pdf_generator.py mapping.
  *
  * Accepts a raw ClinicalNote JSON object (matching ClinicalNoteIngest / src/types.ts),
  * optionally carrying embedded `hospital` and `recordMeta`/`record_meta` objects, OR a
@@ -299,7 +299,7 @@ class JsonToPdfMapper(
     }
 
     /**
-     * Emits blocks in the exact 14-section order of json-to-pdf-updated/pdf_generator.py.
+     * Emits blocks in the exact 14-section order of tools/pdf-reference/pdf_generator.py.
      */
     fun toBlocks(input: PdfDocumentInput): List<PdfBlock> = buildList {
         // 1. Hospital Header
@@ -588,7 +588,7 @@ class JsonToPdfMapper(
         const val UNSEALED_OFFLINE = "UNSEALED-OFFLINE"
         private const val EM_DASH = "\u2014"
 
-        // Column widths matching json-to-pdf-updated/pdf_generator.py (each row sums to 7.3 in).
+        // Column widths matching tools/pdf-reference/pdf_generator.py (each row sums to 7.3 in).
         val ENCOUNTER_COL_WIDTHS_IN = listOf(1.2f, 2.45f, 1.2f, 2.45f)
         val TWO_COL_WIDTHS_IN = listOf(2.0f, 5.3f)
         val VITALS_COL_WIDTHS_IN = listOf(1.8f, 1.3f, 1.1f, 1.3f, 1.8f)

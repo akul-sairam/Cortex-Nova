@@ -1,6 +1,6 @@
-import type { ClinicalNote, LedgerVerifyResult } from './types';
-import { secureGetItem, secureRemoveItem, secureSetItem } from './utils/secureStorage';
-import { canonicalJson, sha256Hex } from './utils/sha256';
+import type { ClinicalNote, LedgerVerifyResult } from '../types/types';
+import { secureGetItem, secureRemoveItem, secureSetItem } from '../crypto/secureStorage';
+import { canonicalJson, sha256Hex } from '../crypto/sha256';
 
 const LOCAL_LEDGER_KEY = 'local-ledger-blocks-v1';
 const GENESIS_HASH = '0'.repeat(64);

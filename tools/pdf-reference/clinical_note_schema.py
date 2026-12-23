@@ -69,7 +69,7 @@ class AllergyConflictSchema(BaseModel):
 
 
 class ClinicalNoteIngest(BaseModel):
-    """Pydantic contract matching field-to-record-android-main/src/types.ts ClinicalNote."""
+    """Pydantic contract matching src/core/types/types.ts ClinicalNote."""
 
     model_config = ConfigDict(extra="allow")
 

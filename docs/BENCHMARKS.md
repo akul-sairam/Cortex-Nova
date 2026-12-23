@@ -1,5 +1,8 @@
 # Cortex Nova — Measured Performance Benchmarks
 
+> [!NOTE]
+> Historical `2026-12-20` baseline measurements (pre-Whisper, pre-Silero VAD, pre-live HTTPS sync). Current build verification metrics are tracked in the root [README.md](../README.md).
+
 All numbers below were measured directly in this workspace on **2026-12-20** (zero estimated or synthetic claims). Physical-device-only metrics are explicitly marked pending because `adb devices` returned no attached device during the build session.
 
 ---

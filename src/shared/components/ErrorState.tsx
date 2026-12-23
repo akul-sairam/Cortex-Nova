@@ -3,7 +3,7 @@ import { StyleSheet, Text } from 'react-native';
 import Card from './Card';
 import Button from './Button';
 import StatusBadge from './StatusBadge';
-import { colors, font, spacing } from '../theme';
+import { colors, font, spacing } from '../../core/theme/theme';
 
 type Props = {
   message: string;

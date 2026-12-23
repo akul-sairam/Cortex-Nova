@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$AndroidDir = Join-Path $RepoRoot "field-to-record-android-main\android"
+$AndroidDir = Join-Path $RepoRoot "android"
 
 if (-not $env:JAVA_HOME) {
     $DefaultJdk = "C:\Program Files\Java\jdk-17"

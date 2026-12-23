@@ -1,6 +1,6 @@
-import { enqueueOutboxNote } from './sync/syncOutbox';
-import { replaceLocalDraft, rootEncounterId, saveHistoryItem } from './storage';
-import type { ClinicalNote, HistoryItem } from './types';
+import { enqueueOutboxNote } from '../../features/sync/services/syncOutbox';
+import { replaceLocalDraft, rootEncounterId, saveHistoryItem } from '../storage/storage';
+import type { ClinicalNote, HistoryItem } from '../types/types';
 
 export type JsonFanOutOptions = {
   note: ClinicalNote;

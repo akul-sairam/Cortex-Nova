@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { colors, radius, spacing, font } from '../theme';
+import { colors, radius, spacing, font } from '../../core/theme/theme';
 
 type Props = { label: string; tone: 'success' | 'danger' | 'warning' };
 

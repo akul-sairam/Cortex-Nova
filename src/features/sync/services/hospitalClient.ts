@@ -1,11 +1,11 @@
-import type { ClinicalNote } from '../types';
+import type { ClinicalNote } from '../../../core/types/types';
 import {
   SYNC_MODE,
   buildEndpointUrl,
   isValidApiBaseUrl,
   loadServerApiBaseUrl,
   type SyncMode,
-} from './hospitalConfig';
+} from '../../../core/config/hospitalConfig';
 
 export type ParamedicApprovalStatus = 'PENDING' | 'REJECTED' | 'REVOKED' | 'APPROVED';
 

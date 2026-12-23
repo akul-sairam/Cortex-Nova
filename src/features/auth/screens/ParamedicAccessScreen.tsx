@@ -17,18 +17,18 @@ import {
   USB_API_BASE_URL,
   isValidApiBaseUrl,
   normalizeApiBaseUrl,
-} from '../sync/hospitalConfig';
+} from '../../../core/config/hospitalConfig';
 import {
   checkAccessStatus,
   previewMockAccessStatus,
   resetToEditAccessRequest,
   submitAccessRequest,
   type ParamedicAccessState,
-} from '../sync/paramedicAccess';
-import Button from '../components/Button';
-import Card from '../components/Card';
-import StatusBadge from '../components/StatusBadge';
-import { colors, font, radius, spacing } from '../theme';
+} from '../services/paramedicAccess';
+import Button from '../../../shared/components/Button';
+import Card from '../../../shared/components/Card';
+import StatusBadge from '../../../shared/components/StatusBadge';
+import { colors, font, radius, spacing } from '../../../core/theme/theme';
 
 type Props = {
   accessState: ParamedicAccessState;

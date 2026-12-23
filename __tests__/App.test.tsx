@@ -53,33 +53,33 @@ jest.mock('react-native-safe-area-context', () => {
   };
 });
 
-import App from '../App';
-import { saveParamedicAccess } from '../src/sync/paramedicAccess';
+import App from '../src/app/App';
+import { saveParamedicAccess } from '../src/features/auth/services/paramedicAccess';
 import {
   clearSyncOutbox,
   loadSyncOutboxSnapshot,
-} from '../src/sync/syncOutbox';
-import { extractNote } from '../src/api';
+} from '../src/features/sync/services/syncOutbox';
+import { extractNote } from '../src/features/clinical-note/services/api';
 import {
   countPendingDrafts,
   loadHistory,
   loadHistoryNote,
   saveHistoryItem,
-} from '../src/storage';
-import { buildPdfJsonFromNote } from '../src/utils/pdfPayload';
+} from '../src/core/storage/storage';
+import { buildPdfJsonFromNote } from '../src/features/export/utils/pdfPayload';
 import {
   clearServerQueue,
   enqueueServerJson,
   loadServerQueueState,
   saveServerEndpoint,
   syncServerQueue,
-} from '../src/serverQueue';
-import { dispatchGeneratedJson } from '../src/jsonPipeline';
-import { loadSavedPdfRef, savePdfRef } from '../src/storage';
+} from '../src/features/sync/services/serverQueue';
+import { dispatchGeneratedJson } from '../src/core/pipeline/jsonPipeline';
+import { loadSavedPdfRef, savePdfRef } from '../src/core/storage/storage';
 import {
   getOfflineDurationMs,
   shouldSendOfflineReminder,
-} from '../src/utils/offlineReminder';
+} from '../src/features/sync/utils/offlineReminder';
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -191,7 +191,7 @@ test('renders passwordless access screen when unapproved and simplified layout w
   });
 });
 
-test('buildPdfJsonFromNote produces json-to-pdf-updated ClinicalNote payload', () => {
+test('buildPdfJsonFromNote produces PDF generator ClinicalNote payload', () => {
   const payload = buildPdfJsonFromNote({
     resourceType: 'Bundle',
     encounterId: 'ENC-42',

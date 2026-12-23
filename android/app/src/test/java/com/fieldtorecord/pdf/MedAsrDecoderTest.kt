@@ -16,7 +16,7 @@ class MedAsrDecoderTest {
         val candidates = listOf(
             File("src/main/assets/$relPath"),
             File("app/src/main/assets/$relPath"),
-            File("field-to-record-android-main/android/app/src/main/assets/$relPath"),
+            File("android/app/src/main/assets/$relPath"),
         )
         return candidates.firstOrNull { it.isFile }
             ?: error("Could not locate asset $relPath from cwd=${File(".").absolutePath}")

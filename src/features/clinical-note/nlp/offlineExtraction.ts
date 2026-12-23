@@ -1,4 +1,4 @@
-import medLexicon from './data/med_lexicon.json';
+import medLexicon from '../data/med_lexicon.json';
 import { recoverMedicationTerm } from './medicalTermCorrector';
 import type {
   AllergyConflict,
@@ -11,7 +11,7 @@ import type {
   RecordMetadata,
   StructuredAllergy,
   VitalEntry,
-} from './types';
+} from '../../../core/types/types';
 
 type MedicationRule = {
   pattern: RegExp;

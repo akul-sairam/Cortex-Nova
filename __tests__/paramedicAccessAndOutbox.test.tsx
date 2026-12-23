@@ -14,7 +14,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   }),
 }));
 
-jest.mock('../src/native/PdfExport', () => ({
+jest.mock('../src/core/native/PdfExport', () => ({
   PdfExport: {
     encryptSensitiveText: jest.fn(async (plain: string) => `CNENC1:mock:${plain}`),
     decryptSensitiveText: jest.fn(async (env: string) => env.replace(/^CNENC1:mock:/, '')),
@@ -30,7 +30,7 @@ import {
   setMockStatusBehavior,
   type HospitalClient,
   type IngestRecordResult,
-} from '../src/sync/hospitalClient';
+} from '../src/features/sync/services/hospitalClient';
 
 function mockClient(): HospitalClient {
   return new MockHospitalClient();
@@ -39,7 +39,7 @@ import {
   DEFAULT_SERVER_API_BASE_URL,
   SYNC_MODE,
   normalizeApiBaseUrl,
-} from '../src/sync/hospitalConfig';
+} from '../src/core/config/hospitalConfig';
 import {
   checkAccessStatus,
   clearParamedicAccess,
@@ -48,7 +48,7 @@ import {
   submitAccessRequest,
   validateAccessRequestInput,
   verifyAccessWhenOnline,
-} from '../src/sync/paramedicAccess';
+} from '../src/features/auth/services/paramedicAccess';
 import {
   BACKOFF_DELAYS_MS,
   STALE_SENDING_LEASE_MS,
@@ -59,10 +59,10 @@ import {
   resumePausedAuthEntries,
   runBackgroundSyncFlush,
   submitConflictAsAmendment,
-} from '../src/sync/syncOutbox';
-import ParamedicAccessScreen from '../src/screens/ParamedicAccessScreen';
-import ProfileScreen from '../src/screens/ProfileScreen';
-import type { ClinicalNote } from '../src/types';
+} from '../src/features/sync/services/syncOutbox';
+import ParamedicAccessScreen from '../src/features/auth/screens/ParamedicAccessScreen';
+import ProfileScreen from '../src/features/profile/screens/ProfileScreen';
+import type { ClinicalNote } from '../src/core/types/types';
 
 function makeNote(encounterId: string, auditHash: string): ClinicalNote {
   return {
@@ -384,7 +384,7 @@ test('syncOutbox handles 201, 200 replay, 409 amendment, 422 quarantine, 5xx bac
     ingestRecord: async req => outcomes[req.payload.encounterId || ''] ?? outcomes['LOC-500'],
   };
 
-  const nowMs = Date.parse('2026-12-23T01:00:00Z');
+  const nowMs = Date.now() + 1_000;
   const res = await runBackgroundSyncFlush({
     isOnline: true,
     nowMs,

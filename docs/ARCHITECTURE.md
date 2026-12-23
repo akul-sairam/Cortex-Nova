@@ -1,5 +1,8 @@
 # Cortex Nova — System Architecture
 
+> [!NOTE]
+> Historical architecture baseline (`2026-12-20`, pre-Whisper/Silero/live-sync). See the root [README.md](../README.md) and [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for the current feature-first layout (`android/`, `src/`, `tools/pdf-reference/`, `docs/`), and Git tag `legacy-python-backend` for the removed Python reference stack.
+
 **Cortex Nova** is an offline, edge-deployed clinical voice-to-handover system designed for ambulances, basements, tunnels, rural responses, and disaster zones where cloud connectivity fails or PHI must never leave the device.
 
 ---
