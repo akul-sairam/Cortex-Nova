@@ -97,6 +97,16 @@ function resolveHistoryBadge(
       note: 'Waiting for hospital access to resume syncing.',
     };
   }
+  if (item.status === 'pending') {
+    return { label: 'Pending', tone: 'warning' };
+  }
+  if (!outboxEntry && item.reviewStatus !== 'APPROVED') {
+    return {
+      label: 'Needs Sign-Off',
+      tone: 'warning',
+      note: 'Approve and sign off before sending to hospital.',
+    };
+  }
   return { label: 'Pending', tone: 'warning' };
 }
 

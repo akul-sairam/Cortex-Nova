@@ -3,6 +3,7 @@ import { extractOfflineNoteData } from '../nlp/offlineExtraction';
 import { loadHistory, loadProfile } from '../../../core/storage/storage';
 import type {
   ClinicalNote,
+  HandoverSummary,
   HistoryItem,
   LedgerVerifyResult,
   NoteEntry,
@@ -19,6 +20,12 @@ export type {
   NoteEntry,
   ObservationEntry,
 } from '../../../core/types/types';
+
+export function generatePatientId(): string {
+  const stamp = Date.now().toString(36).toUpperCase();
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `PT-${stamp}-${rand}`;
+}
 
 function buildLocalNote(
   transcript: string,
@@ -51,7 +58,11 @@ function buildLocalNote(
     title: titleParts.length > 0 ? titleParts.join(' + ') : 'On-device clinical handover note',
     transcript,
     reviewStatus: 'PENDING',
-    patient: data.patient,
+    patient: {
+      ...(data.patient ?? {}),
+      patient_id:
+        data.patient?.patient_id?.trim() || generatePatientId(),
+    },
     incident: data.incident,
     chiefComplaint: data.chiefComplaint,
     disposition: data.disposition,
@@ -105,6 +116,7 @@ export async function amendNote(
     vitals?: VitalEntry[];
     alerts?: string[];
     historicalContext?: string[];
+    handoverSummary?: HandoverSummary | null;
     patient?: PatientInfo | null;
     chiefComplaint?: string | null;
     disposition?: string | null;
@@ -125,6 +137,10 @@ export async function amendNote(
     vitals: update.vitals ?? baseNote.vitals,
     alerts: update.alerts ?? baseNote.alerts,
     historicalContext: update.historicalContext ?? baseNote.historicalContext,
+    handoverSummary:
+      update.handoverSummary !== undefined
+        ? update.handoverSummary
+        : baseNote.handoverSummary,
     patient: update.patient ?? baseNote.patient,
     chiefComplaint: update.chiefComplaint ?? baseNote.chiefComplaint,
     disposition: update.disposition ?? baseNote.disposition,

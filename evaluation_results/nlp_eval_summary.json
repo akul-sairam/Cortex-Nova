@@ -1,0 +1,456 @@
+{
+  "generatedAt": "2026-12-23T06:28:17.593Z",
+  "corpusSize": 10,
+  "counts": {
+    "medication": {
+      "tp": 18,
+      "fp": 4,
+      "fn": 5
+    },
+    "dosage": {
+      "correct": 14,
+      "total": 23
+    },
+    "route": {
+      "correct": 18,
+      "total": 23
+    },
+    "procedure": {
+      "tp": 4,
+      "fp": 7,
+      "fn": 4
+    },
+    "vital": {
+      "tp": 35,
+      "fp": 0,
+      "fn": 0
+    },
+    "priorCondition": {
+      "tp": 5,
+      "fp": 0,
+      "fn": 0
+    },
+    "allergy": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 0
+    },
+    "demographicAge": {
+      "correct": 10,
+      "total": 10
+    },
+    "demographicSex": {
+      "correct": 10,
+      "total": 10
+    },
+    "schemaValid": 10,
+    "totalCases": 10
+  },
+  "metrics": {
+    "medication": {
+      "tp": 18,
+      "fp": 4,
+      "fn": 5,
+      "precision": 0.8181818181818182,
+      "recall": 0.782608695652174,
+      "f1": 0.8
+    },
+    "procedure": {
+      "tp": 4,
+      "fp": 7,
+      "fn": 4,
+      "precision": 0.36363636363636365,
+      "recall": 0.5,
+      "f1": 0.4210526315789474
+    },
+    "vital": {
+      "tp": 35,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1
+    },
+    "priorCondition": {
+      "tp": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1
+    },
+    "allergy": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1
+    },
+    "overallEntities": {
+      "tp": 65,
+      "fp": 11,
+      "fn": 9,
+      "precision": 0.8552631578947368,
+      "recall": 0.8783783783783784,
+      "f1": 0.8666666666666667
+    },
+    "dosageAccuracy": 0.6086956521739131,
+    "routeAccuracy": 0.782608695652174,
+    "ageAccuracy": 1,
+    "sexAccuracy": 1,
+    "schemaSuccessRate": 1
+  },
+  "nlp30Runs": [
+    {
+      "run": 1,
+      "extractMs": 22.711,
+      "jsonMs": 1.102,
+      "schemaValid": true
+    },
+    {
+      "run": 2,
+      "extractMs": 24.819,
+      "jsonMs": 1.453,
+      "schemaValid": true
+    },
+    {
+      "run": 3,
+      "extractMs": 21.682,
+      "jsonMs": 1.103,
+      "schemaValid": true
+    },
+    {
+      "run": 4,
+      "extractMs": 23.143,
+      "jsonMs": 1.056,
+      "schemaValid": true
+    },
+    {
+      "run": 5,
+      "extractMs": 22.012,
+      "jsonMs": 0.98,
+      "schemaValid": true
+    },
+    {
+      "run": 6,
+      "extractMs": 21.111,
+      "jsonMs": 1.034,
+      "schemaValid": true
+    },
+    {
+      "run": 7,
+      "extractMs": 19.835,
+      "jsonMs": 1.063,
+      "schemaValid": true
+    },
+    {
+      "run": 8,
+      "extractMs": 21.508,
+      "jsonMs": 1.001,
+      "schemaValid": true
+    },
+    {
+      "run": 9,
+      "extractMs": 21.055,
+      "jsonMs": 1.904,
+      "schemaValid": true
+    },
+    {
+      "run": 10,
+      "extractMs": 21.765,
+      "jsonMs": 1.41,
+      "schemaValid": true
+    }
+  ],
+  "perCase": [
+    {
+      "id": "case_01_chest_pain_15s",
+      "extractMs": 152.955,
+      "jsonMs": 10.438,
+      "schemaValid": true,
+      "actualMeds": [
+        "aspirin 324mg PO"
+      ],
+      "actualProcs": [],
+      "actualVitals": [
+        "BP:146/90",
+        "HR:102",
+        "SpO2:95"
+      ],
+      "actualAllergies": [],
+      "actualHist": [],
+      "conflicts": [],
+      "warnings": [
+        "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "id": "case_02_acs_brands_30s",
+      "extractMs": 69.371,
+      "jsonMs": 14.057,
+      "schemaValid": true,
+      "actualMeds": [
+        "paracetamol 650mg PO",
+        "morphine 4mg IV",
+        "ipratropium bromide mcg Nebulized",
+        "levosalbutamol mg Nebulized"
+      ],
+      "actualProcs": [
+        "oxygen",
+        "nasal cannula",
+        "12 lead ecg"
+      ],
+      "actualVitals": [
+        "BP:168/98",
+        "HR:118",
+        "SpO2:91"
+      ],
+      "actualAllergies": [
+        "penicillin"
+      ],
+      "actualHist": [
+        "diabetes",
+        "hypertension",
+        "metformin 500 milligrams daily"
+      ],
+      "conflicts": [],
+      "warnings": [
+        "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+        "MISSING_ROUTE",
+        "MISSING_EVENT_TIME",
+        "VERIFY_COMBINATION_DOSE",
+        "MISSING_DOSE",
+        "MISSING_OXYGEN_FLOW_RATE"
+      ]
+    },
+    {
+      "id": "case_03_allergy_conflict_60s",
+      "extractMs": 49.499,
+      "jsonMs": 14.146,
+      "schemaValid": true,
+      "actualMeds": [
+        "amoxicillin 500mg PO",
+        "clavulanic acid 125mg PO",
+        "ibuprofen 400mg PO",
+        "paracetamol 325mg PO",
+        "epinephrine  IM",
+        "ondansetron  IV",
+        "albuterol  Nebulized"
+      ],
+      "actualProcs": [
+        "iv access",
+        "oxygen",
+        "non-rebreather mask",
+        "12 lead ecg"
+      ],
+      "actualVitals": [
+        "BP:86/54",
+        "HR:136",
+        "RR:28",
+        "SpO2:88",
+        "BP:104/68",
+        "HR:118",
+        "SpO2:94"
+      ],
+      "actualAllergies": [
+        "penicillin"
+      ],
+      "actualHist": [
+        "asthma",
+        "ecosprin 75 milligrams daily"
+      ],
+      "conflicts": [
+        {
+          "medication": "amoxicillin",
+          "allergen": "penicillin",
+          "severity": "UNKNOWN"
+        }
+      ],
+      "warnings": [
+        "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+        "MISSING_ROUTE",
+        "VERIFY_COMBINATION_DOSE",
+        "MISSING_EVENT_TIME",
+        "MISSING_DOSE",
+        "MISSING_OXYGEN_FLOW_RATE"
+      ]
+    },
+    {
+      "id": "case_04_dolo_sl_nitrate",
+      "extractMs": 14.989,
+      "jsonMs": 4.136,
+      "schemaValid": true,
+      "actualMeds": [
+        "paracetamol 650mg PO",
+        "isosorbide dinitrate 5mg SL"
+      ],
+      "actualProcs": [],
+      "actualVitals": [
+        "BP:152/94",
+        "HR:92",
+        "SpO2:96"
+      ],
+      "actualAllergies": [],
+      "actualHist": [],
+      "conflicts": [],
+      "warnings": [
+        "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "id": "case_05_asthma_nebulizer",
+      "extractMs": 8.26,
+      "jsonMs": 5.45,
+      "schemaValid": true,
+      "actualMeds": [
+        "albuterol 2.5mg Nebulized"
+      ],
+      "actualProcs": [
+        "oxygen"
+      ],
+      "actualVitals": [
+        "BP:124/78",
+        "HR:112",
+        "RR:26",
+        "SpO2:90"
+      ],
+      "actualAllergies": [],
+      "actualHist": [
+        "asthma"
+      ],
+      "conflicts": [],
+      "warnings": [
+        "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "id": "case_06_opioid_overdose",
+      "extractMs": 17.113,
+      "jsonMs": 12.363,
+      "schemaValid": true,
+      "actualMeds": [
+        "naloxone 2mg IN"
+      ],
+      "actualProcs": [
+        "bag valve mask"
+      ],
+      "actualVitals": [
+        "HR:56",
+        "RR:6",
+        "SpO2:82"
+      ],
+      "actualAllergies": [],
+      "actualHist": [],
+      "conflicts": [],
+      "warnings": [
+        "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "id": "case_07_anaphylaxis_epi",
+      "extractMs": 6.288,
+      "jsonMs": 4.362,
+      "schemaValid": true,
+      "actualMeds": [
+        "epinephrine 0.3mg IM"
+      ],
+      "actualProcs": [],
+      "actualVitals": [
+        "BP:92/60",
+        "HR:128",
+        "SpO2:93"
+      ],
+      "actualAllergies": [
+        "peanut"
+      ],
+      "actualHist": [],
+      "conflicts": [],
+      "warnings": [
+        "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "id": "case_08_nausea_fluid_iv",
+      "extractMs": 8.503,
+      "jsonMs": 4.579,
+      "schemaValid": true,
+      "actualMeds": [
+        "ondansetron 4mg IV",
+        "paracetamol 1mg IV"
+      ],
+      "actualProcs": [],
+      "actualVitals": [
+        "BP:110/70",
+        "HR:98",
+        "Temp:38.4"
+      ],
+      "actualAllergies": [],
+      "actualHist": [],
+      "conflicts": [],
+      "warnings": [
+        "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "id": "case_09_dotted_routes",
+      "extractMs": 4.975,
+      "jsonMs": 5.046,
+      "schemaValid": true,
+      "actualMeds": [
+        "aspirin 300mg PO",
+        "morphine 2L IV"
+      ],
+      "actualProcs": [
+        "oxygen therapy"
+      ],
+      "actualVitals": [
+        "BP:160/95",
+        "HR:88",
+        "SpO2:97"
+      ],
+      "actualAllergies": [],
+      "actualHist": [
+        "hypertension"
+      ],
+      "conflicts": [],
+      "warnings": [
+        "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+        "MISSING_EVENT_TIME",
+        "MISSING_OXYGEN_FLOW_RATE"
+      ]
+    },
+    {
+      "id": "case_10_negation_oxygen",
+      "extractMs": 6.186,
+      "jsonMs": 1.217,
+      "schemaValid": true,
+      "actualMeds": [
+        "ibuprofen 400mg PO"
+      ],
+      "actualProcs": [
+        "oxygen therapy"
+      ],
+      "actualVitals": [
+        "BP:118/76",
+        "HR:74",
+        "SpO2:99"
+      ],
+      "actualAllergies": [],
+      "actualHist": [],
+      "conflicts": [],
+      "warnings": [
+        "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+        "MISSING_OXYGEN_FLOW_RATE",
+        "MISSING_EVENT_TIME"
+      ]
+    }
+  ],
+  "asrResults": {}
+}

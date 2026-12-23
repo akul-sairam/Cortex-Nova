@@ -1,0 +1,153 @@
+{
+  "resourceType": "Bundle",
+  "id": "bundle-EVAL-CASE_01_CHEST_PAIN_15S",
+  "type": "collection",
+  "timestamp": "2026-12-23T12:00:00Z",
+  "meta": {
+    "tag": [
+      {
+        "system": "urn:field-to-record:local-audit-hash",
+        "code": "0ce3b2c56191a935dd3adb935a9a4b53a6306df1dbc1f9cb8f687bae73cd14c8"
+      }
+    ]
+  },
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:patient-EVAL-CASE_01_CHEST_PAIN_15S",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "patient-EVAL-CASE_01_CHEST_PAIN_15S",
+        "gender": "male"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:encounter-EVAL-CASE_01_CHEST_PAIN_15S",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "encounter-EVAL-CASE_01_CHEST_PAIN_15S",
+        "status": "finished",
+        "class": {
+          "code": "EMER",
+          "display": "emergency"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_01_CHEST_PAIN_15S"
+        },
+        "period": {
+          "start": "2026-12-23T12:00:00Z"
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_01_CHEST_PAIN_15S-1",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_01_CHEST_PAIN_15S-1",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "aspirin"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_01_CHEST_PAIN_15S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_01_CHEST_PAIN_15S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": {
+            "value": 324,
+            "unit": "mg"
+          },
+          "route": {
+            "text": "PO"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_01_CHEST_PAIN_15S-1",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_01_CHEST_PAIN_15S-1",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "BP"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_01_CHEST_PAIN_15S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_01_CHEST_PAIN_15S"
+        },
+        "valueString": "146/90 mmHg"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_01_CHEST_PAIN_15S-2",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_01_CHEST_PAIN_15S-2",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "HR"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_01_CHEST_PAIN_15S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_01_CHEST_PAIN_15S"
+        },
+        "valueString": "102 bpm"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_01_CHEST_PAIN_15S-3",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_01_CHEST_PAIN_15S-3",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "SpO2"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_01_CHEST_PAIN_15S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_01_CHEST_PAIN_15S"
+        },
+        "valueString": "95 %"
+      }
+    }
+  ]
+}

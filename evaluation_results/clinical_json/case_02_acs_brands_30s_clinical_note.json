@@ -1,0 +1,329 @@
+{
+  "resourceType": "Bundle",
+  "encounterId": "EVAL-CASE_02_ACS_BRANDS_30S",
+  "timestamp": "2026-12-23T12:00:00Z",
+  "unit": "Medic 1",
+  "clinician": "Eval Paramedic",
+  "title": "metformin + paracetamol + morphine + ipratropium bromide + levosalbutamol + Oxygen + Nasal cannula + 12 lead ECG",
+  "transcript": "Patient Priya Nair, 58 year old female, chest pain. History of diabetes and hypertension, metformin 500 milligrams daily. Severe penicillin allergy. Blood pressure 168 over 98, heart rate 118, oxygen saturation 91 percent. Given Calpol 650 milligrams orally, morphine 4 milligrams IV, and Duolin nebulized. Oxygen 4 liters per minute nasal cannula. 12 lead ECG performed. City General ED.",
+  "reviewStatus": "APPROVED",
+  "sealScope": "local",
+  "auditHash": "470da1ce195769a4b5ccbdda3ddd3d34d0b2f6f7031fec77f8278c3184329dd5",
+  "entry": [
+    {
+      "resource": "MedicationAdministration",
+      "drug": "metformin",
+      "normalizationType": "EXACT_GENERIC",
+      "dosage": {
+        "value": 500,
+        "unit": "mg",
+        "route": "UNSPECIFIED"
+      },
+      "dose": "500 mg",
+      "unit": "mg",
+      "route": "UNSPECIFIED",
+      "frequency": "daily",
+      "timing": "daily",
+      "status": "HOME_MED",
+      "reason": null,
+      "effectiveTime": "daily",
+      "reviewStatus": "PENDING",
+      "warnings": [
+        "MISSING_ROUTE"
+      ]
+    },
+    {
+      "resource": "MedicationAdministration",
+      "drug": "paracetamol",
+      "brandName": "Calpol",
+      "spokenPhrase": "Calpol",
+      "normalizationType": "BRAND_TO_GENERIC",
+      "dosage": {
+        "value": 650,
+        "unit": "mg",
+        "route": "PO"
+      },
+      "dose": "650 mg",
+      "unit": "mg",
+      "route": "PO",
+      "frequency": null,
+      "timing": null,
+      "status": "ADMINISTERED",
+      "reason": null,
+      "effectiveTime": "Unspecified",
+      "reviewStatus": "PENDING",
+      "warnings": [
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "resource": "MedicationAdministration",
+      "drug": "morphine",
+      "normalizationType": "EXACT_GENERIC",
+      "dosage": {
+        "value": 4,
+        "unit": "mg",
+        "route": "IV"
+      },
+      "dose": "4 mg",
+      "unit": "mg",
+      "route": "IV",
+      "frequency": null,
+      "timing": null,
+      "status": "ADMINISTERED",
+      "reason": null,
+      "effectiveTime": "Unspecified",
+      "reviewStatus": "PENDING",
+      "warnings": [
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "resource": "MedicationAdministration",
+      "drug": "ipratropium bromide",
+      "brandName": "Duolin",
+      "spokenPhrase": "Duolin",
+      "normalizationType": "COMBINATION_EXPANDED",
+      "dosage": {
+        "value": null,
+        "unit": "mcg",
+        "route": "Nebulized"
+      },
+      "dose": null,
+      "unit": "mcg",
+      "route": "Nebulized",
+      "frequency": null,
+      "timing": null,
+      "status": "ADMINISTERED",
+      "reason": null,
+      "effectiveTime": "Unspecified",
+      "reviewStatus": "PENDING",
+      "warnings": [
+        "VERIFY_COMBINATION_DOSE",
+        "MISSING_DOSE",
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "resource": "MedicationAdministration",
+      "drug": "levosalbutamol",
+      "brandName": "Duolin",
+      "spokenPhrase": "Duolin",
+      "normalizationType": "COMBINATION_EXPANDED",
+      "dosage": {
+        "value": null,
+        "unit": "mg",
+        "route": "Nebulized"
+      },
+      "dose": null,
+      "unit": "mg",
+      "route": "Nebulized",
+      "frequency": null,
+      "timing": null,
+      "status": "ADMINISTERED",
+      "reason": null,
+      "effectiveTime": "Unspecified",
+      "reviewStatus": "PENDING",
+      "warnings": [
+        "VERIFY_COMBINATION_DOSE",
+        "MISSING_DOSE",
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "resource": "Procedure",
+      "name": "Oxygen",
+      "details": "Route: Nasal Cannula",
+      "status": "NEEDS_REVIEW",
+      "performedTime": "Unspecified",
+      "confirmationTime": null,
+      "reviewStatus": "PENDING",
+      "warnings": [
+        "MISSING_OXYGEN_FLOW_RATE",
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "resource": "Procedure",
+      "name": "Nasal cannula",
+      "details": null,
+      "status": "NEEDS_REVIEW",
+      "performedTime": "Unspecified",
+      "confirmationTime": null,
+      "reviewStatus": "PENDING",
+      "warnings": [
+        "MISSING_EVENT_TIME"
+      ]
+    },
+    {
+      "resource": "Procedure",
+      "name": "12 lead ECG",
+      "details": null,
+      "status": "PERFORMED",
+      "performedTime": "Unspecified",
+      "confirmationTime": null,
+      "reviewStatus": "PENDING",
+      "warnings": [
+        "MISSING_EVENT_TIME"
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "observation": "chest pain",
+      "status": "PRESENT",
+      "time": "Unspecified",
+      "sourceText": "Patient Priya Nair, 58 year old female, chest pain",
+      "reviewStatus": "PENDING",
+      "warnings": []
+    }
+  ],
+  "vitals": [
+    {
+      "label": "BP",
+      "value": "168/98",
+      "unit": "mmHg",
+      "abnormal": true,
+      "severity": "HIGH"
+    },
+    {
+      "label": "HR",
+      "value": "118",
+      "unit": "bpm",
+      "abnormal": true,
+      "severity": "HIGH"
+    },
+    {
+      "label": "SpO2",
+      "value": "91",
+      "unit": "%",
+      "abnormal": true,
+      "severity": "LOW"
+    }
+  ],
+  "alerts": [
+    "Allergy: penicillin"
+  ],
+  "allergiesStructured": [
+    {
+      "allergen": "penicillin",
+      "reaction": null,
+      "severity": "UNKNOWN"
+    }
+  ],
+  "allergyMedicationConflicts": [],
+  "historicalContext": [
+    "diabetes",
+    "hypertension",
+    "metformin 500 milligrams daily"
+  ],
+  "homeMedications": [
+    {
+      "drug": "metformin",
+      "brandName": null,
+      "spokenPhrase": null,
+      "dosage": {
+        "value": 500,
+        "unit": "mg",
+        "route": "UNSPECIFIED"
+      },
+      "dose": "500 mg",
+      "unit": "mg",
+      "route": "UNSPECIFIED",
+      "frequency": "daily",
+      "timing": "daily"
+    }
+  ],
+  "patient": {
+    "name": null,
+    "patient_id": null,
+    "dob": null,
+    "age": 58,
+    "age_unit": "years",
+    "sex": "female",
+    "weight": null,
+    "pregnancy_status": null,
+    "language": null,
+    "allergy_status": "REPORTED"
+  },
+  "incident": {
+    "incident_id": null,
+    "location": null,
+    "eta": null,
+    "transport_priority": null
+  },
+  "handoverSummary": {
+    "SAMPLE": {
+      "symptoms": [
+        "chest pain"
+      ],
+      "allergies": [
+        "Allergy: penicillin"
+      ],
+      "medications": [
+        "metformin",
+        "paracetamol",
+        "morphine",
+        "ipratropium bromide",
+        "levosalbutamol"
+      ],
+      "past_history": [
+        "diabetes",
+        "hypertension",
+        "metformin 500 milligrams daily"
+      ],
+      "last_oral_intake": null,
+      "events_leading_up": null
+    },
+    "MIST": {
+      "mechanism": null,
+      "injuries_or_illness": [
+        "chest pain"
+      ],
+      "signs_vitals": [
+        "BP 168/98 mmHg",
+        "HR 118 bpm",
+        "SpO2 91 %"
+      ],
+      "treatments": [
+        "metformin",
+        "paracetamol",
+        "morphine",
+        "ipratropium bromide",
+        "levosalbutamol",
+        "Oxygen",
+        "Nasal cannula",
+        "12 lead ECG"
+      ]
+    }
+  },
+  "chiefComplaint": null,
+  "disposition": null,
+  "recordMetadata": {
+    "record_start_time": null,
+    "warnings": []
+  },
+  "warnings": [
+    "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+    "MISSING_ROUTE",
+    "MISSING_EVENT_TIME",
+    "VERIFY_COMBINATION_DOSE",
+    "MISSING_DOSE",
+    "MISSING_OXYGEN_FLOW_RATE"
+  ],
+  "payloadHash": "b18ab9ff383a5262959e5b760d1818c5fdc299cf33e94ab882cd95cf7fa8a61a",
+  "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "recordMeta": {
+    "encounter_id": "EVAL-CASE_02_ACS_BRANDS_30S",
+    "verification_status": "VERIFIED",
+    "received_at": "2026-12-23T12:00:00Z",
+    "record_status": "APPROVED",
+    "schema_version": "v2",
+    "payload_hash": "b18ab9ff383a5262959e5b760d1818c5fdc299cf33e94ab882cd95cf7fa8a61a",
+    "block_hash": "470da1ce195769a4b5ccbdda3ddd3d34d0b2f6f7031fec77f8278c3184329dd5",
+    "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "hospital": {
+    "hospital_name": "City General Hospital (Synthetic)"
+  }
+}

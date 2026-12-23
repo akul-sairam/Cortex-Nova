@@ -177,6 +177,9 @@ export async function enqueueServerJson(item: {
   payload: ClinicalNote;
 }): Promise<ServerQueueState> {
   const current = await loadServerQueueState();
+  if (item.payload?.reviewStatus !== 'APPROVED') {
+    return current;
+  }
   const id = rootIdOf(item.id);
   if (!id) {
     return current;
@@ -292,6 +295,10 @@ async function runSyncOnce(endpointOverride?: string): Promise<SyncQueueResult> 
 
   for (let i = 0; i < current.pending.length; i += 1) {
     const item = current.pending[i];
+    if (item.payload?.reviewStatus !== 'APPROVED') {
+      remaining.push(item);
+      continue;
+    }
     const attemptIso = new Date().toISOString();
     const encounterId = (item.payload.encounterId || item.id).trim();
 
@@ -420,7 +427,16 @@ export async function promotePendingToSent(): Promise<ServerQueueState> {
     return current;
   }
   const nowIso = new Date().toISOString();
-  const moved: ServerQueueItem[] = current.pending.map(item => ({
+  const approved = current.pending.filter(
+    item => item.payload?.reviewStatus === 'APPROVED',
+  );
+  const unapproved = current.pending.filter(
+    item => item.payload?.reviewStatus !== 'APPROVED',
+  );
+  if (approved.length === 0) {
+    return current;
+  }
+  const moved: ServerQueueItem[] = approved.map(item => ({
     ...item,
     status: 'sent' as const,
     sentAt: nowIso,
@@ -434,7 +450,7 @@ export async function promotePendingToSent(): Promise<ServerQueueState> {
     ...current.sent.filter(s => !movedRoots.has(rootIdOf(s.id))),
   ].slice(0, MAX_SENT_ITEMS);
   return saveState({
-    pending: [],
+    pending: unapproved,
     sent: nextSent,
     sentCount: current.sentCount + moved.length,
     lastSyncedAt: nowIso,

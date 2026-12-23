@@ -170,11 +170,15 @@ test('renders passwordless access screen when unapproved and simplified layout w
   expect(serialized).toContain('Type Note');
   expect(serialized).toContain('Save Draft');
   expect(serialized).toContain('Create Handover');
-  expect(serialized).toContain('Hospital Sync');
-  expect(serialized).toContain('Voice Mode');
-  expect(serialized).toContain('Standard (Fast)');
-  expect(serialized).toContain('High Accuracy');
-  expect(serialized).toContain('Advanced');
+  expect(serialized).toContain('Edit Profile');
+  expect(serialized).not.toContain('Paramedic & Unit');
+  expect(serialized).not.toContain('Hospital Sync');
+  expect(serialized).not.toContain('Voice Mode');
+  expect(serialized).toContain('Enable Security');
+  expect(serialized).toContain('App Lock');
+  expect(serialized).not.toContain('Advanced');
+  expect(serialized).not.toContain('Server Address');
+  expect(serialized).not.toContain('Clear Saved Records');
   expect(serialized).toContain('Sign Out');
   expect(serialized).not.toContain('SHA-256');
   expect(serialized).not.toContain('AES-256-GCM');
@@ -350,6 +354,7 @@ test('server queue keeps pending without endpoint, retries same ID, removes only
     resourceType: 'Bundle',
     encounterId: 'REC-1',
     auditHash: 'hash1',
+    reviewStatus: 'APPROVED' as const,
     entry: [],
   };
   const fetchSpy = jest.fn();
@@ -433,13 +438,14 @@ test('server queue keeps pending without endpoint, retries same ID, removes only
   expect(loadedPdf?.recordId).toBe('REC-1');
 });
 
-test('dispatchGeneratedJson deduplicates History amendments and queues latest outbox revision', async () => {
+test('dispatchGeneratedJson keeps unapproved notes local and queues only approved revisions', async () => {
   await clearSyncOutbox();
   await dispatchGeneratedJson({
     note: {
       resourceType: 'Bundle',
       encounterId: 'REC-77',
       auditHash: 'h1',
+      reviewStatus: 'PENDING',
       timestamp: '2026-12-22T01:00:00Z',
       entry: [],
     },
@@ -452,25 +458,61 @@ test('dispatchGeneratedJson deduplicates History amendments and queues latest ou
       resourceType: 'Bundle',
       encounterId: 'REC-77#v2',
       auditHash: 'h2',
-      timestamp: '2026-12-22T01:05:00Z',
+      reviewStatus: 'EDITED',
+      timestamp: '2026-12-22T01:02:00Z',
       entry: [],
     },
-    title: 'Amended note v2',
+    title: 'Edited note v2',
     transcript: 'Given aspirin 324 mg PO.',
     status: 'local',
     previousId: 'REC-77',
   });
 
+  // Unapproved notes stay local only — never queued for hospital submission.
+  const beforeApproval = await loadSyncOutboxSnapshot();
+  expect(beforeApproval.entries).toHaveLength(0);
+  expect(beforeApproval.activePendingCount).toBe(0);
+
+  await dispatchGeneratedJson({
+    note: {
+      resourceType: 'Bundle',
+      encounterId: 'REC-77#v3',
+      auditHash: 'h3',
+      reviewStatus: 'APPROVED',
+      timestamp: '2026-12-22T01:05:00Z',
+      entry: [],
+    },
+    title: 'Approved note v3',
+    transcript: 'Given aspirin 324 mg PO.',
+    status: 'local',
+    previousId: 'REC-77#v2',
+  });
+  await dispatchGeneratedJson({
+    note: {
+      resourceType: 'Bundle',
+      encounterId: 'REC-77#v4',
+      auditHash: 'h4',
+      reviewStatus: 'APPROVED',
+      timestamp: '2026-12-22T01:06:00Z',
+      entry: [],
+    },
+    title: 'Amended approved note v4',
+    transcript: 'Given aspirin 324 mg PO.',
+    status: 'local',
+    previousId: 'REC-77#v3',
+  });
+
   const history = await loadHistory();
   expect(history).toHaveLength(1);
-  expect(history[0].id).toBe('REC-77#v2');
-  expect(history[0].title).toBe('Amended note v2');
+  expect(history[0].id).toBe('REC-77#v4');
+  expect(history[0].title).toBe('Amended approved note v4');
+  expect(history[0].reviewStatus).toBe('APPROVED');
 
   const outbox = await loadSyncOutboxSnapshot();
   expect(outbox.activePendingCount).toBe(1);
   const active = outbox.entries.find(e => !e.supersededByQueueId);
-  expect(active?.encounterId).toBe('REC-77#v2');
-  expect(active?.revision).toBe(2);
+  expect(active?.encounterId).toBe('REC-77#v4');
+  expect(active?.revision).toBe(4);
 });
 
 test('offline reminder triggers only when offline > 2 min with unsent records', () => {

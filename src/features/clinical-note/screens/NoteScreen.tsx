@@ -1,4 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentRef } from 'react';
+import type {
+  GestureResponderEvent,
+  LayoutChangeEvent,
+} from 'react-native';
 import {
   ActivityIndicator,
   Alert,
@@ -21,7 +26,7 @@ import type {
   RootStackParamList,
 } from '../../../core/types/types';
 import Sound from 'react-native-nitro-sound';
-import { amendNote, extractNote } from '../services/api';
+import { amendNote, extractNote, generatePatientId } from '../services/api';
 import {
   applyMedicalTermSuggestion,
   findMedicalTermSuggestions,
@@ -36,6 +41,129 @@ import StatusBadge from '../../../shared/components/StatusBadge';
 import { colors, font, radius, spacing } from '../../../core/theme/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Note'>;
+
+const PRIOR_CONDITION_CHIPS = [
+  'Diabetes',
+  'Hypertension',
+  'Asthma',
+  'Cardiac Hx',
+  'Metformin 500 mg daily',
+  'Ecosprin 75 mg daily',
+];
+
+const syncPastHistoryInNote = (
+  target: ClinicalNote,
+  nextHistory: string[],
+): ClinicalNote => ({
+  ...target,
+  historicalContext: nextHistory,
+  handoverSummary: target.handoverSummary
+    ? {
+        ...target.handoverSummary,
+        SAMPLE: {
+          ...target.handoverSummary.SAMPLE,
+          past_history: nextHistory,
+        },
+      }
+    : target.handoverSummary,
+});
+
+export type HandoverValidationResult = {
+  valid: boolean;
+  patientName?: string;
+  patientId?: string;
+  gender?: string;
+  medications: Record<number, { dose?: string; route?: string }>;
+  firstErrorKey: string | null;
+  errorCount: number;
+};
+
+const isMedicationDoseMissing = (
+  entry: Extract<NoteEntry, { resource: 'MedicationAdministration' }>,
+): boolean => {
+  if (entry.dosage.value !== null && entry.dosage.value !== undefined) {
+    return !Number.isFinite(entry.dosage.value) || entry.dosage.value <= 0;
+  }
+  return !(entry.dose || '').trim();
+};
+
+const isMedicationRouteMissing = (
+  entry: Extract<NoteEntry, { resource: 'MedicationAdministration' }>,
+): boolean => {
+  const route = (entry.dosage.route || entry.route || '').trim();
+  return !route || route.toUpperCase() === 'UNSPECIFIED';
+};
+
+export const validateHandoverNote = (
+  note: ClinicalNote,
+): HandoverValidationResult => {
+  const medications: Record<number, { dose?: string; route?: string }> = {};
+  let firstErrorKey: string | null = null;
+  let errorCount = 0;
+
+  const markFirst = (key: string) => {
+    if (!firstErrorKey) {
+      firstErrorKey = key;
+    }
+    errorCount += 1;
+  };
+
+  let patientName: string | undefined;
+  if (!(note.patient?.name || '').trim()) {
+    patientName = 'Patient name is required.';
+    markFirst('patientName');
+  }
+
+  let patientId: string | undefined;
+  if (!(note.patient?.patient_id || '').trim()) {
+    patientId = 'Patient identity is required.';
+    markFirst('patientId');
+  }
+
+  let gender: string | undefined;
+  const normalizedSex = (note.patient?.sex || '').trim().toLowerCase();
+  if (normalizedSex !== 'male' && normalizedSex !== 'female') {
+    gender = 'Gender is required.';
+    markFirst('gender');
+  }
+
+  note.entry.forEach((item, index) => {
+    if (item.resource !== 'MedicationAdministration') {
+      return;
+    }
+    const medErr: { dose?: string; route?: string } = {};
+    if (isMedicationDoseMissing(item)) {
+      medErr.dose = 'Medication dose is required.';
+      markFirst(`med-${index}-dose`);
+    }
+    if (isMedicationRouteMissing(item)) {
+      medErr.route = 'Route of administration is required.';
+      markFirst(`med-${index}-route`);
+    }
+    if (medErr.dose || medErr.route) {
+      medications[index] = medErr;
+    }
+  });
+
+  return {
+    valid: errorCount === 0,
+    patientName,
+    patientId,
+    gender,
+    medications,
+    firstErrorKey,
+    errorCount,
+  };
+};
+
+const formatMs = (ms: number): string => {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60)
+    .toString()
+    .padStart(2, '0');
+  const s = (totalSec % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+};
 
 const formatRouteLabel = (route?: string): string => {
   const cleaned = (route || '').trim();
@@ -91,6 +219,19 @@ const formatReadableTime = (iso?: string): string => {
   });
 };
 
+const ensureNoteHasPatientId = (target: ClinicalNote): ClinicalNote => {
+  if ((target.patient?.patient_id || '').trim()) {
+    return target;
+  }
+  return {
+    ...target,
+    patient: {
+      ...(target.patient ?? {}),
+      patient_id: generatePatientId(),
+    },
+  };
+};
+
 const formatPatientSummary = (patient?: PatientInfo | null): string | null => {
   if (!patient) {
     return null;
@@ -111,8 +252,15 @@ const formatPatientSummary = (patient?: PatientInfo | null): string | null => {
 export default function NoteScreen({ navigation, route }: Props) {
   const { transcript, savedNote, draftId, audioPath, audioSha256, verificationValid } = route.params;
   const insets = useSafeAreaInsets();
-  const [note, setNote] = useState<ClinicalNote | null>(savedNote ?? null);
+  const [note, setNote] = useState<ClinicalNote | null>(() =>
+    savedNote ? ensureNoteHasPatientId(savedNote) : null,
+  );
   const [playingAudio, setPlayingAudio] = useState(false);
+  const [playPaused, setPlayPaused] = useState(false);
+  const [playEnded, setPlayEnded] = useState(false);
+  const [playPosMs, setPlayPosMs] = useState(0);
+  const [playDurMs, setPlayDurMs] = useState(0);
+  const [seekTrackWidth, setSeekTrackWidth] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [showTranscript, setShowTranscript] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -123,10 +271,23 @@ export default function NoteScreen({ navigation, route }: Props) {
   const [safetyModalVisible, setSafetyModalVisible] = useState(false);
   const [safetyAckChecked, setSafetyAckChecked] = useState(false);
   const [quickHistoryText, setQuickHistoryText] = useState('');
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const [scrollRequestId, setScrollRequestId] = useState(0);
   const [currentVerificationValid, setCurrentVerificationValid] = useState<boolean | null | undefined>(
     verificationValid,
   );
   const startedExtractionRef = useRef(false);
+  const scrollViewRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const editCardYRef = useRef(0);
+  const editFieldRelYRef = useRef<Record<string, number>>({});
+  const medCardYRef = useRef<Record<number, number>>({});
+  const medFieldRelYRef = useRef<Record<string, number>>({});
+  const pendingScrollKeyRef = useRef<string | null>(null);
+  const seekingRef = useRef(false);
+  const playDurRef = useRef(0);
+  useEffect(() => {
+    playDurRef.current = playDurMs;
+  }, [playDurMs]);
   const editedTranscriptSuggestions = useMemo(() => {
     if (!editing || !draftNote?.transcript?.trim()) {
       return [];
@@ -165,7 +326,7 @@ export default function NoteScreen({ navigation, route }: Props) {
 
   const load = useCallback((force = false) => {
     if (savedNote) {
-      setNote(savedNote);
+      setNote(ensureNoteHasPatientId(savedNote));
       setError(null);
       setCurrentVerificationValid(verificationValid);
       return;
@@ -178,11 +339,11 @@ export default function NoteScreen({ navigation, route }: Props) {
     setError(null);
     extractNote(transcript, draftId)
       .then(async n => {
-        const enriched: ClinicalNote = {
+        const enriched: ClinicalNote = ensureNoteHasPatientId({
           ...n,
           audioPath: n.audioPath ?? audioPath,
           audioSha256: n.audioSha256 ?? audioSha256,
-        };
+        });
         setNote(enriched);
         const isOffline = !enriched.auditHash || enriched.auditHash === 'UNSEALED-OFFLINE';
         setCurrentVerificationValid(isOffline ? null : true);
@@ -209,9 +370,35 @@ export default function NoteScreen({ navigation, route }: Props) {
   useEffect(() => {
     return () => {
       Sound.stopPlayer().catch(() => {});
+      Sound.removePlayBackListener?.();
       Sound.removePlaybackEndListener();
     };
   }, []);
+
+  useEffect(() => {
+    if (!scrollRequestId || !pendingScrollKeyRef.current) {
+      return;
+    }
+    const targetKey = pendingScrollKeyRef.current;
+    const timer = setTimeout(() => {
+      let targetY: number | undefined;
+      if (targetKey in editFieldRelYRef.current) {
+        targetY = editCardYRef.current + editFieldRelYRef.current[targetKey];
+      } else if (targetKey in medFieldRelYRef.current) {
+        const match = /^med-(\d+)-/.exec(targetKey);
+        const cardY = match ? medCardYRef.current[Number(match[1])] || 0 : 0;
+        targetY = cardY + medFieldRelYRef.current[targetKey];
+      }
+      if (typeof targetY === 'number' && scrollViewRef.current) {
+        scrollViewRef.current.scrollTo({
+          y: Math.max(0, targetY - spacing.md),
+          animated: true,
+        });
+      }
+      pendingScrollKeyRef.current = null;
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [scrollRequestId, editing]);
 
   useEffect(() => {
     load(false);
@@ -265,19 +452,30 @@ export default function NoteScreen({ navigation, route }: Props) {
     if (!note) {
       return;
     }
-    setDraftNote(JSON.parse(JSON.stringify(note)) as ClinicalNote);
+    const copy = ensureNoteHasPatientId(
+      JSON.parse(JSON.stringify(note)) as ClinicalNote,
+    );
+    setDraftNote(copy);
     setAmendmentText('');
     setEditing(true);
   };
 
-  const updateDraftEntry = (idx: number, patch: Partial<NoteEntry>) => {
+  const updateDraftEntry = (
+    idx: number,
+    patch: Partial<NoteEntry> | ((prev: NoteEntry) => NoteEntry),
+  ) => {
     setDraftNote(curr => {
       if (!curr) {
         return curr;
       }
-      const nextEntries = curr.entry.map((item, i) =>
-        i === idx ? ({ ...item, ...patch } as NoteEntry) : item,
-      );
+      const nextEntries = curr.entry.map((item, i) => {
+        if (i !== idx) {
+          return item;
+        }
+        return typeof patch === 'function'
+          ? patch(item)
+          : ({ ...item, ...patch } as NoteEntry);
+      });
       return { ...curr, entry: nextEntries };
     });
   };
@@ -295,56 +493,83 @@ export default function NoteScreen({ navigation, route }: Props) {
     target: ClinicalNote,
     reviewStatus: 'EDITED' | 'APPROVED',
     overrideAmendmentNote?: string,
+    options?: { silent?: boolean },
   ) => {
     setSaving(true);
     try {
-      const sealed = Boolean(target.auditHash?.trim()) && target.auditHash !== 'UNSEALED-OFFLINE';
+      const normalizedPatient: PatientInfo | null | undefined = target.patient
+        ? {
+            ...target.patient,
+            ...(target.patient.name !== undefined
+              ? { name: target.patient.name?.trim() || null }
+              : {}),
+            ...(target.patient.patient_id !== undefined
+              ? { patient_id: target.patient.patient_id?.trim() || null }
+              : {}),
+            ...(target.patient.sex !== undefined
+              ? { sex: target.patient.sex?.trim() || null }
+              : {}),
+          }
+        : target.patient;
+      const normalizedTarget: ClinicalNote = {
+        ...target,
+        patient: normalizedPatient,
+      };
+      const sealed =
+        Boolean(normalizedTarget.auditHash?.trim()) &&
+        normalizedTarget.auditHash !== 'UNSEALED-OFFLINE';
       const finalAmendmentNote = (overrideAmendmentNote ?? amendmentText).trim() || undefined;
       let updated: ClinicalNote;
-      if (sealed && target.encounterId) {
+      if (sealed && normalizedTarget.encounterId) {
         updated = await amendNote(
-          target.encounterId,
+          normalizedTarget.encounterId,
           {
             reviewStatus,
             amendmentNote: finalAmendmentNote,
-            transcript: target.transcript,
-            title: summarize(target),
-            entry: target.entry,
-            observations: target.observations,
-            vitals: target.vitals,
-            alerts: target.alerts,
-            historicalContext: target.historicalContext,
-            patient: target.patient,
-            chiefComplaint: target.chiefComplaint,
-            disposition: target.disposition,
+            transcript: normalizedTarget.transcript,
+            title: summarize(normalizedTarget),
+            entry: normalizedTarget.entry,
+            observations: normalizedTarget.observations,
+            vitals: normalizedTarget.vitals,
+            alerts: normalizedTarget.alerts,
+            historicalContext: normalizedTarget.historicalContext,
+            handoverSummary: normalizedTarget.handoverSummary,
+            patient: normalizedTarget.patient,
+            chiefComplaint: normalizedTarget.chiefComplaint,
+            disposition: normalizedTarget.disposition,
           },
-          target,
+          normalizedTarget,
         );
         setCurrentVerificationValid(true);
       } else {
         updated = {
-          ...target,
+          ...normalizedTarget,
           reviewStatus,
           amendmentNote: finalAmendmentNote || null,
-          title: summarize(target),
+          title: summarize(normalizedTarget),
         };
       }
       setNote(updated);
       setEditing(false);
       setDraftNote(null);
+      if (validateHandoverNote(updated).valid) {
+        setValidationAttempted(false);
+      }
       await dispatchGeneratedJson({
         note: updated,
         title: summarize(updated),
         transcript: updated.transcript || transcript,
         status: updated.auditHash === 'UNSEALED-OFFLINE' ? 'pending' : 'local',
-        previousId: target.encounterId || draftId,
+        previousId: normalizedTarget.encounterId || draftId,
         audioPath: note?.audioPath ?? audioPath,
         audioSha256: note?.audioSha256 ?? audioSha256,
       });
-      Alert.alert(
-        reviewStatus === 'APPROVED' ? 'Signed off' : 'Changes saved',
-        'Patient handover updated.',
-      );
+      if (!options?.silent) {
+        Alert.alert(
+          reviewStatus === 'APPROVED' ? 'Signed off' : 'Changes saved',
+          'Patient handover updated.',
+        );
+      }
     } catch (e) {
       Alert.alert('Save failed', e instanceof Error ? e.message : String(e));
     } finally {
@@ -378,51 +603,249 @@ export default function NoteScreen({ navigation, route }: Props) {
   }
 
   const activeNote = editing && draftNote ? draftNote : note;
+  const validation = validateHandoverNote(activeNote);
   const replayPath = activeNote.audioPath ?? audioPath;
-  const toggleReplay = async () => {
+
+  const startAudioPlayback = async (initialSeekMs = 0) => {
     if (!replayPath) {
       return;
     }
     try {
       if (playingAudio) {
-        await Sound.stopPlayer();
-        Sound.removePlaybackEndListener();
-        setPlayingAudio(false);
-        return;
+        await Sound.stopPlayer().catch(() => {});
       }
-      Sound.addPlaybackEndListener(() => setPlayingAudio(false));
+      Sound.removePlayBackListener?.();
+      Sound.removePlaybackEndListener();
+      Sound.setSubscriptionDuration?.(0.15);
+      Sound.addPlayBackListener?.(e => {
+        if (!seekingRef.current) {
+          setPlayPosMs(Math.max(0, e.currentPosition));
+        }
+        if (e.duration > 0) {
+          setPlayDurMs(e.duration);
+        }
+      });
+      Sound.addPlaybackEndListener(e => {
+        setPlayingAudio(false);
+        setPlayPaused(false);
+        setPlayEnded(true);
+        const endDur = e?.duration > 0 ? e.duration : playDurRef.current;
+        if (endDur > 0) {
+          setPlayDurMs(endDur);
+          setPlayPosMs(endDur);
+        }
+        Sound.removePlayBackListener?.();
+      });
       await Sound.startPlayer(replayPath);
       setPlayingAudio(true);
+      setPlayPaused(false);
+      setPlayEnded(false);
+      if (initialSeekMs > 0) {
+        await Sound.seekToPlayer?.(initialSeekMs).catch(() => {});
+        setPlayPosMs(initialSeekMs);
+      } else {
+        setPlayPosMs(0);
+      }
     } catch (e) {
       setPlayingAudio(false);
+      setPlayPaused(false);
       Alert.alert('Playback unavailable', String(e));
     }
+  };
+
+  const handlePlayPauseResume = async () => {
+    if (!replayPath) {
+      return;
+    }
+    try {
+      if (playingAudio && !playPaused) {
+        await Sound.pausePlayer();
+        setPlayPaused(true);
+        return;
+      }
+      if (playingAudio && playPaused) {
+        await Sound.resumePlayer();
+        setPlayPaused(false);
+        return;
+      }
+      await startAudioPlayback(0);
+    } catch (e) {
+      setPlayingAudio(false);
+      setPlayPaused(false);
+      Alert.alert('Playback unavailable', String(e));
+    }
+  };
+
+  const handleReplayFromStart = async () => {
+    if (!replayPath) {
+      return;
+    }
+    if (playingAudio) {
+      try {
+        await Sound.seekToPlayer(0);
+        setPlayPosMs(0);
+        setPlayEnded(false);
+        if (playPaused) {
+          await Sound.resumePlayer();
+          setPlayPaused(false);
+        }
+        return;
+      } catch {
+        // Fall through to fresh restart.
+      }
+    }
+    await startAudioPlayback(0);
+  };
+
+  const seekAudioToMs = async (targetMs: number) => {
+    if (playDurMs <= 0) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(playDurMs, Math.round(targetMs)));
+    setPlayPosMs(clamped);
+    setPlayEnded(false);
+    if (playingAudio) {
+      await Sound.seekToPlayer(clamped).catch(() => {});
+    } else {
+      await startAudioPlayback(clamped);
+    }
+  };
+
+  const seekAudioRelative = async (deltaMs: number) => {
+    if (playDurMs <= 0) {
+      return;
+    }
+    await seekAudioToMs(playPosMs + deltaMs);
+  };
+
+  const positionFromTouch = (e: GestureResponderEvent): number => {
+    if (seekTrackWidth <= 0 || playDurMs <= 0) {
+      return 0;
+    }
+    const x = Math.max(0, Math.min(seekTrackWidth, e.nativeEvent.locationX));
+    return Math.round((x / seekTrackWidth) * playDurMs);
+  };
+
+  const handleSeekBarGrant = (e: GestureResponderEvent) => {
+    if (playDurMs <= 0 || seekTrackWidth <= 0) {
+      return;
+    }
+    seekingRef.current = true;
+    setPlayPosMs(positionFromTouch(e));
+  };
+
+  const handleSeekBarMove = (e: GestureResponderEvent) => {
+    if (!seekingRef.current || playDurMs <= 0 || seekTrackWidth <= 0) {
+      return;
+    }
+    setPlayPosMs(positionFromTouch(e));
+  };
+
+  const handleSeekBarRelease = async (e: GestureResponderEvent) => {
+    if (!seekingRef.current) {
+      return;
+    }
+    seekingRef.current = false;
+    await seekAudioToMs(positionFromTouch(e));
+  };
+
+  const recordEditFieldLayout = (key: string, relY: number) => {
+    editFieldRelYRef.current[key] = relY;
+  };
+
+  const recordMedFieldLayout = (key: string, relY: number) => {
+    medFieldRelYRef.current[key] = relY;
+  };
+
+  const ensureValidOrFocusFirst = (target: ClinicalNote): boolean => {
+    const result = validateHandoverNote(target);
+    if (result.valid) {
+      setValidationAttempted(false);
+      return true;
+    }
+    setValidationAttempted(true);
+    pendingScrollKeyRef.current = result.firstErrorKey;
+    if (!editing) {
+      beginEdit();
+    }
+    setScrollRequestId(id => id + 1);
+    return false;
   };
   const hasSeal = Boolean(note.auditHash?.trim()) && note.auditHash !== 'UNSEALED-OFFLINE';
   const isTampered = currentVerificationValid === false;
   const sourceTranscript = activeNote.transcript || transcript;
   const patientSummary = formatPatientSummary(activeNote.patient);
 
-  const handleAddPriorHistory = async (rawValue: string) => {
-    const cleaned = rawValue.trim();
-    if (!cleaned || !note) {
+  const selectedConditionKeys = new Set(
+    (activeNote.historicalContext ?? []).map(item => item.trim().toLowerCase()),
+  );
+
+  const applyPriorHistoryUpdate = async (
+    nextHist: string[],
+    amendmentMessage: string,
+  ) => {
+    if (editing && draftNote) {
+      setDraftNote(curr => (curr ? syncPastHistoryInNote(curr, nextHist) : curr));
       return;
     }
-    const existing = note.historicalContext ?? [];
-    if (existing.some(x => x.toLowerCase() === cleaned.toLowerCase())) {
+    if (!note) {
+      return;
+    }
+    const updatedTarget = syncPastHistoryInNote(note, nextHist);
+    await persistUpdate(updatedTarget, 'EDITED', amendmentMessage, { silent: true });
+  };
+
+  const handleAddPriorHistory = async (rawValue: string) => {
+    const cleaned = rawValue.trim();
+    if (!cleaned) {
+      return;
+    }
+    const existing = activeNote.historicalContext ?? [];
+    if (existing.some(x => x.trim().toLowerCase() === cleaned.toLowerCase())) {
       setQuickHistoryText('');
       return;
     }
-    const nextHist = [...existing, cleaned];
     setQuickHistoryText('');
-    await persistUpdate(
-      { ...note, historicalContext: nextHist },
-      'EDITED',
+    await applyPriorHistoryUpdate(
+      [...existing, cleaned],
       `Added prior history / home med: ${cleaned}`,
     );
   };
 
+  const handleTogglePriorHistory = async (rawValue: string) => {
+    const cleaned = rawValue.trim();
+    if (!cleaned) {
+      return;
+    }
+    const key = cleaned.toLowerCase();
+    const existing = activeNote.historicalContext ?? [];
+    if (existing.some(x => x.trim().toLowerCase() === key)) {
+      const nextHist = existing.filter(x => x.trim().toLowerCase() !== key);
+      await applyPriorHistoryUpdate(
+        nextHist,
+        `Removed prior history / home med: ${cleaned}`,
+      );
+      return;
+    }
+    await applyPriorHistoryUpdate(
+      [...existing, cleaned],
+      `Added prior history / home med: ${cleaned}`,
+    );
+  };
+
+  const handleRemovePriorHistory = async (item: string, idx: number) => {
+    const existing = activeNote.historicalContext ?? [];
+    const nextHist = existing.filter((_, i) => i !== idx);
+    await applyPriorHistoryUpdate(
+      nextHist,
+      `Removed prior history / home med: ${item}`,
+    );
+  };
+
   const handleApprovePress = () => {
+    if (!ensureValidOrFocusFirst(note)) {
+      return;
+    }
     if (criticalHazards.length > 0) {
       setSafetyAckChecked(false);
       setSafetyModalVisible(true);
@@ -431,11 +854,28 @@ export default function NoteScreen({ navigation, route }: Props) {
     persistUpdate(note, 'APPROVED');
   };
 
+  const handleExportPdf = () => {
+    if (!ensureValidOrFocusFirst(note)) {
+      return;
+    }
+    navigation.navigate('Pdf', {
+      note,
+      transcript: sourceTranscript,
+      verificationValid: currentVerificationValid,
+    });
+  };
+
+  const playbackProgressPct =
+    playDurMs > 0 ? Math.max(0, Math.min(100, (playPosMs / playDurMs) * 100)) : 0;
+
   return (
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        ref={scrollViewRef}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>{summarize(activeNote)}</Text>
 
         <View style={styles.topActionRow}>
@@ -504,11 +944,52 @@ export default function NoteScreen({ navigation, route }: Props) {
               <Text style={styles.identityValue}>{patientSummary}</Text>
             </View>
           ) : null}
-          {activeNote.patient?.name ? (
-            <View style={styles.identityRow}>
-              <Text style={styles.identityLabel}>Name</Text>
-              <Text style={styles.identityValue}>{activeNote.patient.name}</Text>
-            </View>
+          <View style={styles.identityRow}>
+            <Text style={styles.identityLabel}>
+              Name <Text style={styles.requiredAsterisk}>*</Text>
+            </Text>
+            <Text
+              style={[
+                styles.identityValue,
+                !activeNote.patient?.name?.trim() && styles.missingValueText,
+              ]}>
+              {activeNote.patient?.name?.trim() || 'Required'}
+            </Text>
+          </View>
+          {!editing && validationAttempted && validation.patientName ? (
+            <Text style={styles.fieldError}>{validation.patientName}</Text>
+          ) : null}
+          <View style={styles.identityRow}>
+            <Text style={styles.identityLabel}>
+              Patient Identity <Text style={styles.requiredAsterisk}>*</Text>
+            </Text>
+            <Text
+              selectable={false}
+              style={[
+                styles.identityValue,
+                styles.identityIdValue,
+                !activeNote.patient?.patient_id?.trim() && styles.missingValueText,
+              ]}>
+              {activeNote.patient?.patient_id?.trim() || 'Auto-generating…'}
+            </Text>
+          </View>
+          {!editing && validationAttempted && validation.patientId ? (
+            <Text style={styles.fieldError}>{validation.patientId}</Text>
+          ) : null}
+          <View style={styles.identityRow}>
+            <Text style={styles.identityLabel}>
+              Gender <Text style={styles.requiredAsterisk}>*</Text>
+            </Text>
+            <Text
+              style={[
+                styles.identityValue,
+                !activeNote.patient?.sex?.trim() && styles.missingValueText,
+              ]}>
+              {activeNote.patient?.sex?.trim() || 'Required'}
+            </Text>
+          </View>
+          {!editing && validationAttempted && validation.gender ? (
+            <Text style={styles.fieldError}>{validation.gender}</Text>
           ) : null}
           {activeNote.chiefComplaint ? (
             <View style={styles.identityRow}>
@@ -581,73 +1062,185 @@ export default function NoteScreen({ navigation, route }: Props) {
         </Card>
 
         {editing && draftNote ? (
-          <Card style={styles.editCard}>
-            <Text style={styles.sectionTitle}>Patient Details</Text>
-            <Text style={styles.fieldLabel}>Age</Text>
-            <TextInput
-              style={styles.input}
-              keyboardType="numeric"
-              value={draftNote.patient?.age !== null && draftNote.patient?.age !== undefined ? String(draftNote.patient.age) : ''}
-              onChangeText={val =>
-                setDraftNote(curr =>
-                  curr
-                    ? {
-                        ...curr,
-                        patient: {
-                          ...(curr.patient ?? {}),
-                          age: val.trim() ? Number(val.replace(/[^\d]/g, '')) : null,
-                          age_unit: curr.patient?.age_unit || 'years',
-                        },
-                      }
-                    : curr,
-                )
-              }
-              placeholder="e.g. 45"
-              placeholderTextColor={colors.textMuted}
-            />
-            <Text style={styles.fieldLabel}>Gender</Text>
-            <TextInput
-              style={styles.input}
-              value={draftNote.patient?.sex || ''}
-              onChangeText={val =>
-                setDraftNote(curr =>
-                  curr
-                    ? { ...curr, patient: { ...(curr.patient ?? {}), sex: val.trim() || null } }
-                    : curr,
-                )
-              }
-              placeholder="male / female"
-              placeholderTextColor={colors.textMuted}
-            />
-            <Text style={styles.fieldLabel}>Chief Complaint</Text>
-            <TextInput
-              style={styles.input}
-              value={draftNote.chiefComplaint || ''}
-              onChangeText={val =>
-                setDraftNote(curr => (curr ? { ...curr, chiefComplaint: val } : curr))
-              }
-              placeholder="e.g. chest pain"
-              placeholderTextColor={colors.textMuted}
-            />
-            <Text style={styles.fieldLabel}>Destination</Text>
-            <TextInput
-              style={styles.input}
-              value={draftNote.disposition || ''}
-              onChangeText={val =>
-                setDraftNote(curr => (curr ? { ...curr, disposition: val } : curr))
-              }
-              placeholder="e.g. City General ED"
-              placeholderTextColor={colors.textMuted}
-            />
-            <Text style={styles.fieldLabel}>Reason for Edit (Optional)</Text>
-            <TextInput
-              style={styles.input}
-              value={amendmentText}
-              onChangeText={setAmendmentText}
-              placeholder="Note any correction"
-              placeholderTextColor={colors.textMuted}
-            />
-          </Card>
+          <View
+            onLayout={(e: LayoutChangeEvent) => {
+              editCardYRef.current = e.nativeEvent.layout.y;
+            }}>
+            <Card style={styles.editCard}>
+              <Text style={styles.sectionTitle}>Patient Details</Text>
+              {validationAttempted && !validation.valid ? (
+                <Text style={styles.validationBanner}>
+                  Complete {validation.errorCount} required field(s) marked with * before exporting PDF or signing off.
+                </Text>
+              ) : null}
+              <View
+                onLayout={(e: LayoutChangeEvent) =>
+                  recordEditFieldLayout('patientName', e.nativeEvent.layout.y)
+                }>
+                <Text style={styles.fieldLabel}>
+                  Patient Name <Text style={styles.requiredAsterisk}>*</Text>
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    validationAttempted && validation.patientName && styles.inputError,
+                  ]}
+                  value={draftNote.patient?.name || ''}
+                  onChangeText={val =>
+                    setDraftNote(curr =>
+                      curr
+                        ? {
+                            ...curr,
+                            patient: { ...(curr.patient ?? {}), name: val || null },
+                          }
+                        : curr,
+                    )
+                  }
+                  placeholder="e.g. Ramesh Rao"
+                  placeholderTextColor={colors.textMuted}
+                  accessibilityLabel="Patient Name"
+                />
+                {validationAttempted && validation.patientName ? (
+                  <Text style={styles.fieldError}>{validation.patientName}</Text>
+                ) : null}
+              </View>
+              <View
+                onLayout={(e: LayoutChangeEvent) =>
+                  recordEditFieldLayout('patientId', e.nativeEvent.layout.y)
+                }>
+                <Text style={styles.fieldLabel}>
+                  Patient Identity <Text style={styles.requiredAsterisk}>*</Text>
+                </Text>
+                <View
+                  style={[styles.input, styles.readOnlyInput]}
+                  accessibilityRole="text"
+                  accessibilityLabel="Patient Identity (read-only)"
+                  accessibilityState={{ disabled: true }}>
+                  <Text selectable={false} style={styles.readOnlyText}>
+                    {draftNote.patient?.patient_id || ''}
+                  </Text>
+                  <Text style={styles.readOnlyBadge}>Auto-generated</Text>
+                </View>
+                {validationAttempted && validation.patientId ? (
+                  <Text style={styles.fieldError}>{validation.patientId}</Text>
+                ) : null}
+              </View>
+              <Text style={styles.fieldLabel}>Age</Text>
+              <TextInput
+                style={styles.input}
+                keyboardType="numeric"
+                value={draftNote.patient?.age !== null && draftNote.patient?.age !== undefined ? String(draftNote.patient.age) : ''}
+                onChangeText={val =>
+                  setDraftNote(curr =>
+                    curr
+                      ? {
+                          ...curr,
+                          patient: {
+                            ...(curr.patient ?? {}),
+                            age: val.trim() ? Number(val.replace(/[^\d]/g, '')) : null,
+                            age_unit: curr.patient?.age_unit || 'years',
+                          },
+                        }
+                      : curr,
+                  )
+                }
+                placeholder="e.g. 45"
+                placeholderTextColor={colors.textMuted}
+              />
+              <View
+                onLayout={(e: LayoutChangeEvent) =>
+                  recordEditFieldLayout('gender', e.nativeEvent.layout.y)
+                }>
+                <Text style={styles.fieldLabel}>
+                  Gender <Text style={styles.requiredAsterisk}>*</Text>
+                </Text>
+                <View
+                  style={styles.genderOptionRow}
+                  accessibilityRole="radiogroup"
+                  accessibilityLabel="Gender">
+                  {(['male', 'female'] as const).map(option => {
+                    const selected =
+                      (draftNote.patient?.sex || '').trim().toLowerCase() ===
+                      option;
+                    const label = option === 'male' ? 'Male' : 'Female';
+                    return (
+                      <TouchableOpacity
+                        key={option}
+                        style={[
+                          styles.genderOption,
+                          selected && styles.genderOptionSelected,
+                          validationAttempted &&
+                            validation.gender &&
+                            !selected &&
+                            styles.inputError,
+                        ]}
+                        onPress={() =>
+                          setDraftNote(curr =>
+                            curr
+                              ? {
+                                  ...curr,
+                                  patient: {
+                                    ...(curr.patient ?? {}),
+                                    sex: option,
+                                  },
+                                }
+                              : curr,
+                          )
+                        }
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: selected }}
+                        accessibilityLabel={label}>
+                        <View
+                          style={[
+                            styles.radioDot,
+                            selected && styles.radioDotSelected,
+                          ]}
+                        />
+                        <Text
+                          style={[
+                            styles.genderOptionText,
+                            selected && styles.genderOptionTextSelected,
+                          ]}>
+                          {label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                {validationAttempted && validation.gender ? (
+                  <Text style={styles.fieldError}>{validation.gender}</Text>
+                ) : null}
+              </View>
+              <Text style={styles.fieldLabel}>Chief Complaint</Text>
+              <TextInput
+                style={styles.input}
+                value={draftNote.chiefComplaint || ''}
+                onChangeText={val =>
+                  setDraftNote(curr => (curr ? { ...curr, chiefComplaint: val } : curr))
+                }
+                placeholder="e.g. chest pain"
+                placeholderTextColor={colors.textMuted}
+              />
+              <Text style={styles.fieldLabel}>Destination</Text>
+              <TextInput
+                style={styles.input}
+                value={draftNote.disposition || ''}
+                onChangeText={val =>
+                  setDraftNote(curr => (curr ? { ...curr, disposition: val } : curr))
+                }
+                placeholder="e.g. City General ED"
+                placeholderTextColor={colors.textMuted}
+              />
+              <Text style={styles.fieldLabel}>Reason for Edit (Optional)</Text>
+              <TextInput
+                style={styles.input}
+                value={amendmentText}
+                onChangeText={setAmendmentText}
+                placeholder="Note any correction"
+                placeholderTextColor={colors.textMuted}
+              />
+            </Card>
+          </View>
         ) : null}
 
         {activeNote.vitals && activeNote.vitals.length > 0 ? (
@@ -711,26 +1304,49 @@ export default function NoteScreen({ navigation, route }: Props) {
             ))
           ) : null}
           {(activeNote.historicalContext?.length ?? 0) > 0 ? (
-            activeNote.historicalContext!.map(item => (
-              <Text key={item} style={styles.bodyLine}>• {item}</Text>
-            ))
+            <View style={styles.selectedConditionList}>
+              {activeNote.historicalContext!.map((item, idx) => (
+                <View key={`${item}-${idx}`} style={styles.selectedConditionRow}>
+                  <Text style={styles.selectedConditionText}>• {item}</Text>
+                  <TouchableOpacity
+                    style={[styles.removeConditionBtn, saving && styles.quickAddBtnDisabled]}
+                    disabled={saving}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    onPress={() => handleRemovePriorHistory(item, idx)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${item}`}>
+                    <Text style={styles.removeConditionIcon}>×</Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
           ) : (activeNote.homeMedications?.length ?? 0) === 0 ? (
             <Text style={styles.quickHint}>
               None recorded yet. Tap to add:
             </Text>
           ) : null}
           <View style={styles.quickChipRow}>
-            {['Diabetes', 'Hypertension', 'Asthma', 'Cardiac Hx', 'Metformin 500 mg daily', 'Ecosprin 75 mg daily'].map(chip => (
-              <TouchableOpacity
-                key={chip}
-                style={styles.quickChip}
-                disabled={saving}
-                onPress={() => handleAddPriorHistory(chip)}
-                accessibilityRole="button"
-                accessibilityLabel={`Add ${chip}`}>
-                <Text style={styles.quickChipText}>+ {chip}</Text>
-              </TouchableOpacity>
-            ))}
+            {PRIOR_CONDITION_CHIPS.map(chip => {
+              const isSelected = selectedConditionKeys.has(chip.trim().toLowerCase());
+              return (
+                <TouchableOpacity
+                  key={chip}
+                  style={[styles.quickChip, isSelected && styles.quickChipSelected]}
+                  disabled={saving}
+                  onPress={() => handleTogglePriorHistory(chip)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
+                  accessibilityLabel={isSelected ? `Remove ${chip}` : `Add ${chip}`}>
+                  <Text
+                    style={[
+                      styles.quickChipText,
+                      isSelected && styles.quickChipTextSelected,
+                    ]}>
+                    {isSelected ? `${chip}  ×` : `+ ${chip}`}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
           <View style={styles.quickAddRow}>
             <TextInput
@@ -772,175 +1388,259 @@ export default function NoteScreen({ navigation, route }: Props) {
             </Text>
           </Card>
         ) : (
-          activeNote.entry.map((entry, index) => (
-            <Card key={`${entry.resource}-${index}-${entry.resource === 'MedicationAdministration' ? entry.drug : entry.name}`}>
-              {entry.resource === 'MedicationAdministration' ? (
-                <>
-                  <View style={styles.sectionHeader}>
-                    <StatusBadge label={entry.status || 'MEDICATION'} tone={eventTone(entry.status)} />
-                    {editing ? (
-                      <TouchableOpacity onPress={() => removeDraftEntry(index)} accessibilityRole="button">
-                        <Text style={styles.deleteText}>REMOVE</Text>
-                      </TouchableOpacity>
-                    ) : null}
-                  </View>
-                  {editing ? (
+          activeNote.entry.map((entry, index) => {
+            const medError = validation.medications[index];
+            return (
+              <View
+                key={`${entry.resource}-${index}-${entry.resource === 'MedicationAdministration' ? entry.drug : entry.name}`}
+                onLayout={(e: LayoutChangeEvent) => {
+                  medCardYRef.current[index] = e.nativeEvent.layout.y;
+                }}>
+                <Card
+                  style={
+                    validationAttempted && medError ? styles.cardError : undefined
+                  }>
+                  {entry.resource === 'MedicationAdministration' ? (
                     <>
-                      <Text style={styles.fieldLabel}>MEDICATION</Text>
-                      <TextInput
-                        style={styles.input}
-                        value={entry.drug}
-                        onChangeText={val => updateDraftEntry(index, { drug: val })}
-                      />
-                      <View style={styles.inlineRow}>
-                        <View style={styles.inlineHalf}>
-                          <Text style={styles.fieldLabel}>DOSE</Text>
-                          <TextInput
-                            style={styles.input}
-                            keyboardType="decimal-pad"
-                            value={entry.dosage.value !== null && entry.dosage.value !== undefined ? String(entry.dosage.value) : ''}
-                            onChangeText={val => {
-                              const nextVal = val.trim() ? Number(val) : null;
-                              const nextDose =
-                                nextVal !== null && Number.isFinite(nextVal)
-                                  ? `${nextVal} ${entry.dosage.unit || ''}`.trim()
-                                  : null;
-                              updateDraftEntry(index, {
-                                dosage: {
-                                  ...entry.dosage,
-                                  value: nextVal,
-                                },
-                                dose: nextDose,
-                              });
-                            }}
-                          />
-                        </View>
-                        <View style={styles.inlineHalf}>
-                          <Text style={styles.fieldLabel}>UNIT</Text>
-                          <TextInput
-                            style={styles.input}
-                            value={entry.dosage.unit}
-                            onChangeText={val => {
-                              const nextDose =
-                                entry.dosage.value !== null && entry.dosage.value !== undefined
-                                  ? `${entry.dosage.value} ${val}`.trim()
-                                  : null;
-                              updateDraftEntry(index, {
-                                dosage: { ...entry.dosage, unit: val },
-                                unit: val,
-                                dose: nextDose,
-                              });
-                            }}
-                          />
-                        </View>
+                      <View style={styles.sectionHeader}>
+                        <StatusBadge label={entry.status || 'MEDICATION'} tone={eventTone(entry.status)} />
+                        {editing ? (
+                          <TouchableOpacity onPress={() => removeDraftEntry(index)} accessibilityRole="button">
+                            <Text style={styles.deleteText}>REMOVE</Text>
+                          </TouchableOpacity>
+                        ) : null}
                       </View>
-                      <View style={styles.inlineRow}>
-                        <View style={styles.inlineHalf}>
-                          <Text style={styles.fieldLabel}>ROUTE</Text>
+                      {editing ? (
+                        <>
+                          <Text style={styles.fieldLabel}>MEDICATION</Text>
                           <TextInput
                             style={styles.input}
-                            value={entry.dosage.route === 'UNSPECIFIED' ? '' : entry.dosage.route}
-                            placeholder="e.g. PO, IV, SL, Nebulized"
-                            placeholderTextColor={colors.textMuted}
-                            onChangeText={val =>
-                              updateDraftEntry(index, {
-                                dosage: { ...entry.dosage, route: val.trim() || 'UNSPECIFIED' },
-                                route: val.trim() || 'UNSPECIFIED',
-                              })
-                            }
+                            value={entry.drug}
+                            onChangeText={val => updateDraftEntry(index, { drug: val })}
                           />
-                        </View>
-                        <View style={styles.inlineHalf}>
+                          <View
+                            style={styles.inlineRow}
+                            onLayout={(e: LayoutChangeEvent) =>
+                              recordMedFieldLayout(
+                                `med-${index}-dose`,
+                                e.nativeEvent.layout.y,
+                              )
+                            }>
+                            <View style={styles.inlineHalf}>
+                              <Text style={styles.fieldLabel}>
+                                DOSE <Text style={styles.requiredAsterisk}>*</Text>
+                              </Text>
+                              <TextInput
+                                style={[
+                                  styles.input,
+                                  validationAttempted && medError?.dose && styles.inputError,
+                                ]}
+                                keyboardType="decimal-pad"
+                                value={entry.dosage.value !== null && entry.dosage.value !== undefined ? String(entry.dosage.value) : ''}
+                                accessibilityLabel={`Medication ${index + 1} dose`}
+                                onChangeText={val => {
+                                  const nextVal = val.trim() ? Number(val) : null;
+                                  updateDraftEntry(index, prev => {
+                                    if (prev.resource !== 'MedicationAdministration') {
+                                      return prev;
+                                    }
+                                    const nextDose =
+                                      nextVal !== null && Number.isFinite(nextVal)
+                                        ? `${nextVal} ${prev.dosage.unit || ''}`.trim()
+                                        : null;
+                                    return {
+                                      ...prev,
+                                      dosage: {
+                                        ...prev.dosage,
+                                        value: nextVal,
+                                      },
+                                      dose: nextDose,
+                                    };
+                                  });
+                                }}
+                              />
+                              {validationAttempted && medError?.dose ? (
+                                <Text style={styles.fieldError}>{medError.dose}</Text>
+                              ) : null}
+                            </View>
+                            <View style={styles.inlineHalf}>
+                              <Text style={styles.fieldLabel}>UNIT</Text>
+                              <TextInput
+                                style={styles.input}
+                                value={entry.dosage.unit}
+                                onChangeText={val => {
+                                  updateDraftEntry(index, prev => {
+                                    if (prev.resource !== 'MedicationAdministration') {
+                                      return prev;
+                                    }
+                                    const nextDose =
+                                      prev.dosage.value !== null &&
+                                      prev.dosage.value !== undefined
+                                        ? `${prev.dosage.value} ${val}`.trim()
+                                        : null;
+                                    return {
+                                      ...prev,
+                                      dosage: { ...prev.dosage, unit: val },
+                                      unit: val,
+                                      dose: nextDose,
+                                    };
+                                  });
+                                }}
+                              />
+                            </View>
+                          </View>
+                          <View
+                            style={styles.inlineRow}
+                            onLayout={(e: LayoutChangeEvent) =>
+                              recordMedFieldLayout(
+                                `med-${index}-route`,
+                                e.nativeEvent.layout.y,
+                              )
+                            }>
+                            <View style={styles.inlineHalf}>
+                              <Text style={styles.fieldLabel}>
+                                ROUTE <Text style={styles.requiredAsterisk}>*</Text>
+                              </Text>
+                              <TextInput
+                                style={[
+                                  styles.input,
+                                  validationAttempted && medError?.route && styles.inputError,
+                                ]}
+                                value={entry.dosage.route === 'UNSPECIFIED' ? '' : entry.dosage.route}
+                                placeholder="e.g. PO, IV, SL, Nebulized"
+                                placeholderTextColor={colors.textMuted}
+                                accessibilityLabel={`Medication ${index + 1} route`}
+                                onChangeText={val =>
+                                  updateDraftEntry(index, prev => {
+                                    if (prev.resource !== 'MedicationAdministration') {
+                                      return prev;
+                                    }
+                                    return {
+                                      ...prev,
+                                      dosage: {
+                                        ...prev.dosage,
+                                        route: val || 'UNSPECIFIED',
+                                      },
+                                      route: val || 'UNSPECIFIED',
+                                    };
+                                  })
+                                }
+                              />
+                              {validationAttempted && medError?.route ? (
+                                <Text style={styles.fieldError}>{medError.route}</Text>
+                              ) : null}
+                            </View>
+                            <View style={styles.inlineHalf}>
+                              <Text style={styles.fieldLabel}>TIME</Text>
+                              <TextInput
+                                style={styles.input}
+                                value={entry.effectiveTime}
+                                onChangeText={val => updateDraftEntry(index, { effectiveTime: val, timing: val })}
+                              />
+                            </View>
+                          </View>
+                        </>
+                      ) : (
+                        <>
+                          <Text style={styles.eventTitle}>{entry.drug}</Text>
+                          {entry.spokenPhrase || entry.brandName ? (
+                            <Text style={styles.brandTrace}>
+                              Spoken: "{entry.spokenPhrase || entry.brandName}"
+                            </Text>
+                          ) : null}
+                          <View style={styles.eventDetails}>
+                            <Text style={styles.detailLabel}>
+                              DOSE <Text style={styles.requiredAsterisk}>*</Text>
+                            </Text>
+                            <Text
+                              style={[
+                                styles.detailValue,
+                                validationAttempted && medError?.dose && styles.missingValueText,
+                              ]}>
+                              {formatDoseLabel(entry) || 'Required'}
+                            </Text>
+                          </View>
+                          {validationAttempted && medError?.dose ? (
+                            <Text style={styles.fieldError}>{medError.dose}</Text>
+                          ) : null}
+                          <View style={styles.eventDetails}>
+                            <Text style={styles.detailLabel}>
+                              ROUTE <Text style={styles.requiredAsterisk}>*</Text>
+                            </Text>
+                            <Text
+                              style={[
+                                styles.detailValue,
+                                validationAttempted && medError?.route && styles.missingValueText,
+                              ]}>
+                              {formatRouteLabel(entry.dosage.route || entry.route) || 'Required'}
+                            </Text>
+                          </View>
+                          {validationAttempted && medError?.route ? (
+                            <Text style={styles.fieldError}>{medError.route}</Text>
+                          ) : null}
+                          {entry.frequency ? (
+                            <View style={styles.eventDetails}>
+                              <Text style={styles.detailLabel}>FREQ</Text>
+                              <Text style={styles.detailValue}>{entry.frequency}</Text>
+                            </View>
+                          ) : null}
+                          {entry.reason ? <Text style={styles.bodyLine}>Reason: {entry.reason}</Text> : null}
+                          <Text style={styles.bodyLine}>Time: {entry.effectiveTime}</Text>
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <View style={styles.sectionHeader}>
+                        <StatusBadge label={entry.status || 'PROCEDURE'} tone={eventTone(entry.status)} />
+                        {editing ? (
+                          <TouchableOpacity onPress={() => removeDraftEntry(index)} accessibilityRole="button">
+                            <Text style={styles.deleteText}>REMOVE</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                      {editing ? (
+                        <>
+                          <Text style={styles.fieldLabel}>PROCEDURE</Text>
+                          <TextInput
+                            style={styles.input}
+                            value={entry.name}
+                            onChangeText={val => updateDraftEntry(index, { name: val })}
+                          />
+                          <Text style={styles.fieldLabel}>DETAILS</Text>
+                          <TextInput
+                            style={styles.input}
+                            value={entry.details || ''}
+                            onChangeText={val => updateDraftEntry(index, { details: val || null })}
+                          />
                           <Text style={styles.fieldLabel}>TIME</Text>
                           <TextInput
                             style={styles.input}
-                            value={entry.effectiveTime}
-                            onChangeText={val => updateDraftEntry(index, { effectiveTime: val, timing: val })}
+                            value={entry.performedTime}
+                            onChangeText={val => updateDraftEntry(index, { performedTime: val })}
                           />
-                        </View>
-                      </View>
-                    </>
-                  ) : (
-                    <>
-                      <Text style={styles.eventTitle}>{entry.drug}</Text>
-                      {entry.spokenPhrase || entry.brandName ? (
-                        <Text style={styles.brandTrace}>
-                          Spoken: "{entry.spokenPhrase || entry.brandName}"
-                        </Text>
-                      ) : null}
-                      <View style={styles.eventDetails}>
-                        <Text style={styles.detailLabel}>DOSE</Text>
-                        <Text style={styles.detailValue}>
-                          {formatDoseLabel(entry) || 'Not stated'}
-                        </Text>
-                      </View>
-                      <View style={styles.eventDetails}>
-                        <Text style={styles.detailLabel}>ROUTE</Text>
-                        <Text style={styles.detailValue}>
-                          {formatRouteLabel(entry.dosage.route || entry.route) || 'Not stated'}
-                        </Text>
-                      </View>
-                      {entry.frequency ? (
-                        <View style={styles.eventDetails}>
-                          <Text style={styles.detailLabel}>FREQ</Text>
-                          <Text style={styles.detailValue}>{entry.frequency}</Text>
-                        </View>
-                      ) : null}
-                      {entry.reason ? <Text style={styles.bodyLine}>Reason: {entry.reason}</Text> : null}
-                      <Text style={styles.bodyLine}>Time: {entry.effectiveTime}</Text>
+                        </>
+                      ) : (
+                        <>
+                          <Text style={styles.eventTitle}>{entry.name}</Text>
+                          {entry.details ? <Text style={styles.bodyLine}>{entry.details}</Text> : null}
+                          <Text style={styles.bodyLine}>Time: {entry.performedTime}</Text>
+                          {entry.confirmationTime ? (
+                            <Text style={styles.bodyLine}>Confirmed: {entry.confirmationTime}</Text>
+                          ) : null}
+                        </>
+                      )}
                     </>
                   )}
-                </>
-              ) : (
-                <>
-                  <View style={styles.sectionHeader}>
-                    <StatusBadge label={entry.status || 'PROCEDURE'} tone={eventTone(entry.status)} />
-                    {editing ? (
-                      <TouchableOpacity onPress={() => removeDraftEntry(index)} accessibilityRole="button">
-                        <Text style={styles.deleteText}>REMOVE</Text>
-                      </TouchableOpacity>
-                    ) : null}
-                  </View>
-                  {editing ? (
-                    <>
-                      <Text style={styles.fieldLabel}>PROCEDURE</Text>
-                      <TextInput
-                        style={styles.input}
-                        value={entry.name}
-                        onChangeText={val => updateDraftEntry(index, { name: val })}
-                      />
-                      <Text style={styles.fieldLabel}>DETAILS</Text>
-                      <TextInput
-                        style={styles.input}
-                        value={entry.details || ''}
-                        onChangeText={val => updateDraftEntry(index, { details: val || null })}
-                      />
-                      <Text style={styles.fieldLabel}>TIME</Text>
-                      <TextInput
-                        style={styles.input}
-                        value={entry.performedTime}
-                        onChangeText={val => updateDraftEntry(index, { performedTime: val })}
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <Text style={styles.eventTitle}>{entry.name}</Text>
-                      {entry.details ? <Text style={styles.bodyLine}>{entry.details}</Text> : null}
-                      <Text style={styles.bodyLine}>Time: {entry.performedTime}</Text>
-                      {entry.confirmationTime ? (
-                        <Text style={styles.bodyLine}>Confirmed: {entry.confirmationTime}</Text>
-                      ) : null}
-                    </>
-                  )}
-                </>
-              )}
-              {entry.warnings && entry.warnings.length > 0 ? (
-                <Text style={styles.itemWarning}>
-                  Flags: {entry.warnings.map(w => WARNING_LABELS[w] || w).join('; ')}
-                </Text>
-              ) : null}
-            </Card>
-          ))
+                  {entry.warnings && entry.warnings.length > 0 ? (
+                    <Text style={styles.itemWarning}>
+                      Flags: {entry.warnings.map(w => WARNING_LABELS[w] || w).join('; ')}
+                    </Text>
+                  ) : null}
+                </Card>
+              </View>
+            );
+          })
         )}
 
         {activeNote.observations && activeNote.observations.length > 0 ? (
@@ -1010,11 +1710,92 @@ export default function NoteScreen({ navigation, route }: Props) {
 
         {replayPath ? (
           <Card>
-            <Button
-              title={playingAudio ? 'Stop Audio' : 'Play Recorded Audio'}
-              variant="secondary"
-              onPress={toggleReplay}
-            />
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Recorded Audio</Text>
+              <Text style={styles.audioTimeText} accessibilityLabel="Audio playback time">
+                {formatMs(playPosMs)} / {formatMs(playDurMs)}
+              </Text>
+            </View>
+            <View
+              style={styles.seekTouchArea}
+              onLayout={(e: LayoutChangeEvent) =>
+                setSeekTrackWidth(e.nativeEvent.layout.width)
+              }
+              onStartShouldSetResponder={() => true}
+              onMoveShouldSetResponder={() => true}
+              onResponderGrant={handleSeekBarGrant}
+              onResponderMove={handleSeekBarMove}
+              onResponderRelease={handleSeekBarRelease}
+              accessibilityRole="adjustable"
+              accessibilityLabel="Audio playback progress"
+              accessibilityValue={{
+                min: 0,
+                max: Math.max(1, Math.round(playDurMs / 1000)),
+                now: Math.round(playPosMs / 1000),
+              }}>
+              <View style={styles.seekTrack}>
+                <View
+                  style={[styles.seekFill, { width: `${playbackProgressPct}%` }]}
+                />
+                <View
+                  style={[styles.seekThumb, { left: `${playbackProgressPct}%` }]}
+                />
+              </View>
+            </View>
+            <View style={styles.audioControlsRow}>
+              <TouchableOpacity
+                style={[styles.audioIconBtn, playDurMs <= 0 && styles.quickAddBtnDisabled]}
+                disabled={playDurMs <= 0}
+                onPress={() => seekAudioRelative(-5000)}
+                accessibilityRole="button"
+                accessibilityLabel="Rewind 5 seconds">
+                <Text style={styles.audioEmoji}>⏪</Text>
+                <Text style={styles.audioBtnLabel}>Rewind</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.audioIconBtn, styles.audioPlayBtn]}
+                onPress={handlePlayPauseResume}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  playingAudio
+                    ? playPaused
+                      ? 'Resume'
+                      : 'Pause'
+                    : playEnded
+                    ? 'Play Again'
+                    : 'Play'
+                }>
+                <Text style={styles.audioEmoji}>
+                  {playingAudio && !playPaused ? '⏸️' : '▶️'}
+                </Text>
+                <Text style={styles.audioBtnLabel}>
+                  {playingAudio
+                    ? playPaused
+                      ? 'Resume'
+                      : 'Pause'
+                    : playEnded
+                    ? 'Play'
+                    : 'Play'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.audioIconBtn, playDurMs <= 0 && styles.quickAddBtnDisabled]}
+                disabled={playDurMs <= 0}
+                onPress={() => seekAudioRelative(5000)}
+                accessibilityRole="button"
+                accessibilityLabel="Fast forward 5 seconds">
+                <Text style={styles.audioEmoji}>⏩</Text>
+                <Text style={styles.audioBtnLabel}>Forward</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.audioIconBtn}
+                onPress={handleReplayFromStart}
+                accessibilityRole="button"
+                accessibilityLabel="Replay recording from beginning">
+                <Text style={styles.audioEmoji}>🔄</Text>
+                <Text style={styles.audioBtnLabel}>Replay</Text>
+              </TouchableOpacity>
+            </View>
           </Card>
         ) : null}
 
@@ -1125,16 +1906,7 @@ export default function NoteScreen({ navigation, route }: Props) {
                 onPress={handleApprovePress}
               />
             ) : null}
-            <Button
-              title="Export PDF"
-              onPress={() =>
-                navigation.navigate('Pdf', {
-                  note,
-                  transcript: sourceTranscript,
-                  verificationValid: currentVerificationValid,
-                })
-              }
-            />
+            <Button title="Export PDF" onPress={handleExportPdf} />
             <Button title="Done" variant="outline" onPress={() => navigation.popToTop()} />
           </>
         )}
@@ -1182,6 +1954,10 @@ export default function NoteScreen({ navigation, route }: Props) {
                   disabled={!safetyAckChecked || saving}
                   loading={saving}
                   onPress={() => {
+                    if (!ensureValidOrFocusFirst(note)) {
+                      setSafetyModalVisible(false);
+                      return;
+                    }
                     setSafetyModalVisible(false);
                     const noteText = `Safety alerts reviewed (${criticalHazards.length}): ${criticalHazards.join(' | ')}`;
                     persistUpdate(note, 'APPROVED', noteText);
@@ -1205,6 +1981,17 @@ const styles = StyleSheet.create({
   editToggle: { paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.sm, borderWidth: 1.5, borderColor: colors.primary },
   editToggleText: { color: colors.primary, fontSize: font.small, fontWeight: '900' },
   editCard: { borderColor: colors.primary },
+  cardError: { borderWidth: 1.5, borderColor: colors.danger },
+  validationBanner: {
+    color: colors.danger,
+    fontSize: font.small,
+    fontWeight: '700',
+    marginTop: spacing.xs,
+    lineHeight: 18,
+  },
+  requiredAsterisk: { color: colors.danger, fontWeight: '900' },
+  fieldError: { color: colors.danger, fontSize: 12, fontWeight: '700', marginTop: 4 },
+  missingValueText: { color: colors.danger, fontWeight: '800' },
   fieldLabel: { fontSize: 11, fontWeight: '800', color: colors.textMuted, marginTop: spacing.sm, marginBottom: 4, letterSpacing: 0.4 },
   input: {
     minHeight: 46,
@@ -1217,6 +2004,66 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: font.body,
   },
+  inputError: { borderColor: colors.danger, borderWidth: 1.5 },
+  readOnlyInput: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surfaceRaised,
+  },
+  readOnlyText: {
+    color: colors.text,
+    fontSize: font.body,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  readOnlyBadge: {
+    color: colors.textMuted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  genderOptionRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  genderOption: {
+    flex: 1,
+    minHeight: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceRaised,
+    paddingHorizontal: spacing.sm,
+  },
+  genderOptionSelected: {
+    borderColor: colors.primary,
+    borderWidth: 1.5,
+    backgroundColor: 'rgba(37, 99, 235, 0.16)',
+  },
+  radioDot: {
+    width: 14,
+    height: 14,
+    borderRadius: radius.round,
+    borderWidth: 2,
+    borderColor: colors.textMuted,
+  },
+  radioDotSelected: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primary,
+  },
+  genderOptionText: {
+    color: colors.textMuted,
+    fontSize: font.body,
+    fontWeight: '700',
+  },
+  genderOptionTextSelected: {
+    color: colors.text,
+    fontWeight: '800',
+  },
   inlineRow: { flexDirection: 'row', gap: spacing.sm },
   inlineHalf: { flex: 1 },
   deleteText: { color: colors.danger, fontSize: font.small, fontWeight: '900' },
@@ -1227,6 +2074,7 @@ const styles = StyleSheet.create({
   identityRow: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.sm, paddingVertical: spacing.xs },
   identityLabel: { color: colors.textMuted, fontSize: font.small, fontWeight: '800', letterSpacing: 0.5 },
   identityValue: { color: colors.text, fontSize: font.small, fontWeight: '700', textAlign: 'right', flexShrink: 1 },
+  identityIdValue: { fontVariant: ['tabular-nums'] },
   alertCard: { borderColor: colors.danger, backgroundColor: colors.dangerBg },
   alertLine: { fontSize: font.body, fontWeight: '800', color: colors.danger, marginTop: spacing.sm, lineHeight: 23 },
   conflictCard: { borderWidth: 2, borderColor: colors.danger, backgroundColor: colors.dangerBg },
@@ -1263,10 +2111,37 @@ const styles = StyleSheet.create({
   vitalTime: { fontSize: 11, color: colors.textMuted, marginTop: 2 },
   abnormalFlag: { color: colors.danger, fontSize: 11, fontWeight: '900', marginTop: spacing.xs },
   warnFlag: { color: colors.warning, fontSize: 11, fontWeight: '900', marginTop: spacing.xs },
+  selectedConditionList: { marginTop: spacing.xs, gap: spacing.xs },
+  selectedConditionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    paddingVertical: 6,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surfaceRaised,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  selectedConditionText: { flex: 1, fontSize: font.body, color: colors.text, lineHeight: 22 },
+  removeConditionBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: radius.round,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  removeConditionIcon: { color: colors.textMuted, fontSize: 16, lineHeight: 18, fontWeight: '700' },
   quickHint: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs, lineHeight: 19 },
   quickChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm },
   quickChip: { paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
+  quickChipSelected: { borderColor: colors.primary, backgroundColor: 'rgba(37, 99, 235, 0.16)' },
   quickChipText: { color: colors.text, fontSize: 12, fontWeight: '700' },
+  quickChipTextSelected: { color: colors.text },
   quickAddRow: { flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm, alignItems: 'center' },
   quickInput: { flex: 1, minHeight: 52 },
   quickAddBtn: { minHeight: 52, paddingHorizontal: spacing.md, borderRadius: radius.sm, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
@@ -1279,6 +2154,63 @@ const styles = StyleSheet.create({
   eventDetails: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginTop: spacing.sm },
   detailLabel: { minWidth: 64, color: colors.textMuted, fontSize: font.small, fontWeight: '800' },
   detailValue: { color: colors.text, fontSize: font.body, fontWeight: '800' },
+  audioTimeText: {
+    color: colors.textMuted,
+    fontSize: font.small,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  seekTouchArea: {
+    height: 36,
+    justifyContent: 'center',
+    marginTop: spacing.sm,
+  },
+  seekTrack: {
+    height: 6,
+    borderRadius: radius.round,
+    backgroundColor: colors.surfaceRaised,
+    position: 'relative',
+    justifyContent: 'center',
+  },
+  seekFill: {
+    height: 6,
+    borderRadius: radius.round,
+    backgroundColor: colors.primary,
+  },
+  seekThumb: {
+    position: 'absolute',
+    width: 16,
+    height: 16,
+    marginLeft: -8,
+    borderRadius: radius.round,
+    backgroundColor: colors.primary,
+    borderWidth: 2,
+    borderColor: colors.text,
+  },
+  audioControlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+  },
+  audioIconBtn: {
+    flex: 1,
+    minHeight: 54,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceRaised,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: spacing.xs,
+    gap: 2,
+  },
+  audioPlayBtn: {
+    borderColor: colors.primary,
+    backgroundColor: 'rgba(37, 99, 235, 0.18)',
+  },
+  audioEmoji: { fontSize: 18, lineHeight: 22 },
+  audioBtnLabel: { color: colors.textMuted, fontSize: 11, fontWeight: '700' },
   observation: { paddingTop: spacing.sm, marginTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border },
   expandRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, minHeight: 42 },
   expandLabel: { fontSize: font.small, color: colors.primary, fontWeight: '900' },

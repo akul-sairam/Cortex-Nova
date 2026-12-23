@@ -46,6 +46,7 @@ function toIndexEntry(item: HistoryItem): HistoryItem {
     title: item.title,
     time: item.time,
     status: normalizeStatus(item.status),
+    reviewStatus: item.note?.reviewStatus ?? item.reviewStatus,
     transcript: item.transcript,
     audioPath: item.audioPath,
     audioSha256: item.audioSha256,

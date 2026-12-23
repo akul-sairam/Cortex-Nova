@@ -1,0 +1,145 @@
+{
+  "resourceType": "Bundle",
+  "encounterId": "EVAL-CASE_01_CHEST_PAIN_15S",
+  "timestamp": "2026-12-23T12:00:00Z",
+  "unit": "Medic 1",
+  "clinician": "Eval Paramedic",
+  "title": "aspirin",
+  "transcript": "52 year old male, acute chest pain. Name Mark Ellis. NKDA. Blood pressure 146 over 90, heart rate 102, oxygen saturation 95 percent. Given aspirin 324 milligrams orally.",
+  "reviewStatus": "APPROVED",
+  "sealScope": "local",
+  "auditHash": "0ce3b2c56191a935dd3adb935a9a4b53a6306df1dbc1f9cb8f687bae73cd14c8",
+  "entry": [
+    {
+      "resource": "MedicationAdministration",
+      "drug": "aspirin",
+      "normalizationType": "EXACT_GENERIC",
+      "dosage": {
+        "value": 324,
+        "unit": "mg",
+        "route": "PO"
+      },
+      "dose": "324 mg",
+      "unit": "mg",
+      "route": "PO",
+      "frequency": null,
+      "timing": null,
+      "status": "ADMINISTERED",
+      "reason": null,
+      "effectiveTime": "Unspecified",
+      "reviewStatus": "PENDING",
+      "warnings": [
+        "MISSING_EVENT_TIME"
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "observation": "chest pain",
+      "status": "PRESENT",
+      "time": "Unspecified",
+      "sourceText": "52 year old male, acute chest pain",
+      "reviewStatus": "PENDING",
+      "warnings": []
+    }
+  ],
+  "vitals": [
+    {
+      "label": "BP",
+      "value": "146/90",
+      "unit": "mmHg",
+      "abnormal": true,
+      "severity": "HIGH"
+    },
+    {
+      "label": "HR",
+      "value": "102",
+      "unit": "bpm",
+      "abnormal": true,
+      "severity": "HIGH"
+    },
+    {
+      "label": "SpO2",
+      "value": "95",
+      "unit": "%",
+      "abnormal": false,
+      "severity": "NORMAL"
+    }
+  ],
+  "alerts": [],
+  "allergiesStructured": [],
+  "allergyMedicationConflicts": [],
+  "historicalContext": [],
+  "homeMedications": [],
+  "patient": {
+    "name": null,
+    "patient_id": null,
+    "dob": null,
+    "age": 52,
+    "age_unit": "years",
+    "sex": "male",
+    "weight": null,
+    "pregnancy_status": null,
+    "language": null,
+    "allergy_status": "NKDA"
+  },
+  "incident": {
+    "incident_id": null,
+    "location": null,
+    "eta": null,
+    "transport_priority": null
+  },
+  "handoverSummary": {
+    "SAMPLE": {
+      "symptoms": [
+        "chest pain"
+      ],
+      "allergies": [],
+      "medications": [
+        "aspirin"
+      ],
+      "past_history": [],
+      "last_oral_intake": null,
+      "events_leading_up": null
+    },
+    "MIST": {
+      "mechanism": null,
+      "injuries_or_illness": [
+        "chest pain"
+      ],
+      "signs_vitals": [
+        "BP 146/90 mmHg",
+        "HR 102 bpm",
+        "SpO2 95 %"
+      ],
+      "treatments": [
+        "aspirin"
+      ]
+    }
+  },
+  "chiefComplaint": null,
+  "disposition": null,
+  "recordMetadata": {
+    "record_start_time": null,
+    "warnings": []
+  },
+  "warnings": [
+    "OFFLINE RULE-BASED EXTRACTION: Verify all extracted events, vitals, allergies, and patient details before clinical handover.",
+    "MISSING_EVENT_TIME"
+  ],
+  "payloadHash": "fdd3d1d575898c80786980db456547d875a78306d56a2dde72eb5601825e2bb1",
+  "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "recordMeta": {
+    "encounter_id": "EVAL-CASE_01_CHEST_PAIN_15S",
+    "verification_status": "VERIFIED",
+    "received_at": "2026-12-23T12:00:00Z",
+    "record_status": "APPROVED",
+    "schema_version": "v2",
+    "payload_hash": "fdd3d1d575898c80786980db456547d875a78306d56a2dde72eb5601825e2bb1",
+    "block_hash": "0ce3b2c56191a935dd3adb935a9a4b53a6306df1dbc1f9cb8f687bae73cd14c8",
+    "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "hospital": {
+    "hospital_name": "City General Hospital (Synthetic)"
+  }
+}

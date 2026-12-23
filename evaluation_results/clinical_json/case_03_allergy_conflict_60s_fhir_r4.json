@@ -1,0 +1,546 @@
+{
+  "resourceType": "Bundle",
+  "id": "bundle-EVAL-CASE_03_ALLERGY_CONFLICT_60S",
+  "type": "collection",
+  "timestamp": "2026-12-23T12:00:00Z",
+  "meta": {
+    "tag": [
+      {
+        "system": "urn:field-to-record:local-audit-hash",
+        "code": "62ad7b83247c4ab8b830ec3c431a8546e07184cc07015c1111a1c20d3737f257"
+      }
+    ]
+  },
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S",
+        "gender": "male"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S",
+        "status": "finished",
+        "class": {
+          "code": "EMER",
+          "display": "emergency"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "period": {
+          "start": "2026-12-23T12:00:00Z"
+        },
+        "hospitalization": {
+          "destination": {
+            "display": "Metro Trauma Center"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-1",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-1",
+        "status": "unknown",
+        "medicationCodeableConcept": {
+          "text": "aspirin (spoken: Ecosprin)"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "effectiveDateTime": "daily",
+        "dosage": {
+          "dose": {
+            "value": 75,
+            "unit": "mg"
+          },
+          "route": null
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-2",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-2",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "amoxicillin (spoken: Augmentin)"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": {
+            "value": 500,
+            "unit": "mg"
+          },
+          "route": {
+            "text": "PO"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-3",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-3",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "clavulanic acid (spoken: Augmentin)"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": {
+            "value": 125,
+            "unit": "mg"
+          },
+          "route": {
+            "text": "PO"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-4",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-4",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "ibuprofen (spoken: Combiflam)"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": {
+            "value": 400,
+            "unit": "mg"
+          },
+          "route": {
+            "text": "PO"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-5",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-5",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "paracetamol (spoken: Combiflam)"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": {
+            "value": 325,
+            "unit": "mg"
+          },
+          "route": {
+            "text": "PO"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-6",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-6",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "epinephrine"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": null,
+          "route": {
+            "text": "IM"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-7",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-7",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "ondansetron"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": null,
+          "route": {
+            "text": "IV"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-8",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_03_ALLERGY_CONFLICT_60S-8",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "albuterol"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": null,
+          "route": {
+            "text": "Nebulized"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:proc-EVAL-CASE_03_ALLERGY_CONFLICT_60S-9",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "proc-EVAL-CASE_03_ALLERGY_CONFLICT_60S-9",
+        "status": "unknown",
+        "code": {
+          "text": "IV access"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "note": [
+          {
+            "text": "18G"
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:proc-EVAL-CASE_03_ALLERGY_CONFLICT_60S-10",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "proc-EVAL-CASE_03_ALLERGY_CONFLICT_60S-10",
+        "status": "unknown",
+        "code": {
+          "text": "Oxygen"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "note": [
+          {
+            "text": "Route: Non-Rebreather Mask"
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:proc-EVAL-CASE_03_ALLERGY_CONFLICT_60S-11",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "proc-EVAL-CASE_03_ALLERGY_CONFLICT_60S-11",
+        "status": "unknown",
+        "code": {
+          "text": "Non-rebreather mask"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:proc-EVAL-CASE_03_ALLERGY_CONFLICT_60S-12",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "proc-EVAL-CASE_03_ALLERGY_CONFLICT_60S-12",
+        "status": "unknown",
+        "code": {
+          "text": "12 lead ECG"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-1",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-1",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "BP"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "valueString": "86/54 mmHg"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-2",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-2",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "HR"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "valueString": "136 bpm"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-3",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-3",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "RR"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "valueString": "28 /min"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-4",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-4",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "SpO2"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "valueString": "88 %"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-5",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-5",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "BP"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "valueString": "104/68 mmHg"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-6",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-6",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "HR"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "valueString": "118 bpm"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-7",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_03_ALLERGY_CONFLICT_60S-7",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "SpO2"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "valueString": "94 %"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:allergy-EVAL-CASE_03_ALLERGY_CONFLICT_60S-1",
+      "resource": {
+        "resourceType": "AllergyIntolerance",
+        "id": "allergy-EVAL-CASE_03_ALLERGY_CONFLICT_60S-1",
+        "patient": {
+          "reference": "urn:uuid:patient-EVAL-CASE_03_ALLERGY_CONFLICT_60S"
+        },
+        "code": {
+          "text": "penicillin"
+        },
+        "clinicalStatus": {
+          "coding": [
+            {
+              "code": "active"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

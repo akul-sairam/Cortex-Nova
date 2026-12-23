@@ -1,0 +1,14 @@
+flowchart LR
+  A["Paramedic Access\n(3-Field Passwordless\nApproval Gate)"] --> B["Record Handover\n(16 kHz WAV Capture\nor Typed Note)"]
+  B --> C["Preprocess & Denoise\n(HPF + Siren Gate\n+ FFT + Silero VAD)"]
+  C --> D["On-Device ASR\n(Whisper / MedASR\n/ Two-Pass AUTO)"]
+  D --> E["Transcript Review\n(LASA-Safe Hints\n+ Replay Audio)"]
+  E --> F["Clinical Extraction\n(Demographics, Vitals,\nMeds, Allergies, SAMPLE/MIST)"]
+  F --> G["Handover Form\n(Auto Patient ID,\nMale/Female, Prior Cond.,\nMandatory Dose & Route)"]
+  G --> H{"Validation\nPassed?"}
+  H -- "No" --> G
+  H -- "Yes" --> I["Safety Interlock\n& Paramedic Sign-Off\n(reviewStatus = APPROVED)"]
+  I --> J["SHA-256 v2 Seal\n+ AES-256-GCM\nLocal Ledger"]
+  J --> K["Native PDF Export\n/ Offline QR / FHIR R4"]
+  J --> L["Persistent Sync Outbox\n(HTTPS Idempotency-Key\nRetry + Backoff)"]
+  L --> M["Hospital Portal\nReceiving Dashboard"]

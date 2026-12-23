@@ -162,6 +162,7 @@ export type HistoryItem = {
   title: string;
   time: string;
   status: 'local' | 'unverified' | 'pending';
+  reviewStatus?: ReviewStatus;
   transcript?: string;
   audioPath?: string;
   audioSha256?: string;

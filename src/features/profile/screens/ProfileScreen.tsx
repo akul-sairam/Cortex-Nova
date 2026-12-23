@@ -2,34 +2,28 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import {
-  DEFAULT_SERVER_API_BASE_URL,
-  EMULATOR_API_BASE_URL,
-  USB_API_BASE_URL,
-  isValidApiBaseUrl,
-  normalizeApiBaseUrl,
-} from '../../../core/config/hospitalConfig';
-import type { ParamedicAccessState } from '../../auth/services/paramedicAccess';
-import { clearSyncOutbox, type SyncOutboxSnapshot } from '../../sync/services/syncOutbox';
+  saveParamedicAccess,
+  type ParamedicAccessState,
+} from '../../auth/services/paramedicAccess';
+import type { SyncOutboxSnapshot } from '../../sync/services/syncOutbox';
 import { PdfExport } from '../../../core/native/PdfExport';
 import {
-  clearAllLocalRecords,
-  loadAsrEngineMode,
   loadHistoryLockEnabled,
   loadProfile,
-  saveAsrEngineMode,
   saveHistoryLockEnabled,
   saveProfile,
 } from '../../../core/storage/storage';
-import type { AsrEngineMode } from '../../../core/types/types';
 import Button from '../../../shared/components/Button';
 import Card from '../../../shared/components/Card';
 import StatusBadge from '../../../shared/components/StatusBadge';
@@ -49,34 +43,50 @@ type Props = {
   onStatusRefresh: () => Promise<void>;
 };
 
-function formatLastSynced(iso: string | null): string {
-  if (!iso) {
-    return 'Not yet synced';
+function getInitials(name: string): string {
+  const parts = name
+    .trim()
+    .split(/\s+/)
+    .filter(part => part.length > 0 && !/^(dr|mr|mrs|ms|emt)\.?$/i.test(part));
+  if (parts.length === 0) {
+    return '';
   }
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) {
-    return iso;
+  if (parts.length === 1) {
+    return parts[0].slice(0, 2).toUpperCase();
   }
-  return d.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function EditIcon() {
+  return (
+    <View style={styles.editIcon} importantForAccessibility="no-hide-descendants">
+      <View style={styles.editPencilWrap}>
+        <View style={styles.editTip} />
+        <View style={styles.editShaft} />
+      </View>
+      <View style={styles.editBaseline} />
+    </View>
+  );
+}
+
+function LogoutIcon() {
+  return (
+    <View style={styles.logoutIcon} importantForAccessibility="no-hide-descendants">
+      <View style={styles.logoutDoor} />
+      <View style={styles.logoutArrow}>
+        <View style={styles.logoutShaft} />
+        <View style={styles.logoutChevron} />
+      </View>
+    </View>
+  );
 }
 
 export default function ProfileScreen({
   accessState,
   outboxSnapshot,
   pendingDraftCount,
-  serverBaseUrl,
-  isOnline,
-  syncing,
-  onSyncNow,
-  onSaveServerBaseUrl,
   onOpenAccessScreen,
   onSignOut,
-  onStatusRefresh,
 }: Props) {
   const [clinicianName, setClinicianName] = useState(
     accessState.name || 'Field Paramedic',
@@ -84,49 +94,96 @@ export default function ProfileScreen({
   const [unitCallSign, setUnitCallSign] = useState(
     accessState.hospital || 'Medic 1',
   );
-  const [voiceMode, setVoiceMode] = useState<'STANDARD' | 'HIGH'>('HIGH');
+  const [savedOverride, setSavedOverride] = useState<{
+    name: string;
+    hospital: string;
+  } | null>(null);
+  const [editModalVisible, setEditModalVisible] = useState(false);
+  const [editNameDraft, setEditNameDraft] = useState('');
+  const [editUnitDraft, setEditUnitDraft] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [historyLock, setHistoryLock] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [serverDraft, setServerDraft] = useState(serverBaseUrl);
 
   useEffect(() => {
-    setServerDraft(serverBaseUrl);
-  }, [serverBaseUrl]);
+    setSavedOverride(null);
+  }, [accessState.deviceId, accessState.name, accessState.hospital]);
 
   const loadSettings = useCallback(async () => {
-    const [profile, lockOn, savedEngine] = await Promise.all([
+    const [profile, lockOn] = await Promise.all([
       loadProfile(),
       loadHistoryLockEnabled(),
-      loadAsrEngineMode(),
     ]);
     setClinicianName(profile.clinicianName);
     setUnitCallSign(profile.unitCallSign);
     setHistoryLock(lockOn);
-    setVoiceMode(savedEngine === 'MEDASR' ? 'STANDARD' : 'HIGH');
   }, []);
 
   useEffect(() => {
     loadSettings().catch(() => {});
   }, [loadSettings, accessState.name, accessState.hospital]);
 
-  const handleSaveProfile = async () => {
-    try {
-      const saved = await saveProfile({ clinicianName, unitCallSign });
-      setClinicianName(saved.clinicianName);
-      setUnitCallSign(saved.unitCallSign);
-      Alert.alert('Saved', `${saved.clinicianName} (${saved.unitCallSign})`);
-    } catch (e) {
-      Alert.alert('Could not save', String(e));
-    }
+  const displayName = (
+    savedOverride?.name ||
+    accessState.name ||
+    clinicianName ||
+    'Field Paramedic'
+  ).trim();
+  const assignedUnit = (
+    savedOverride?.hospital ||
+    accessState.hospital ||
+    unitCallSign
+  ).trim();
+
+  const handleOpenEditProfile = () => {
+    setEditNameDraft(displayName);
+    setEditUnitDraft(assignedUnit);
+    setEditError(null);
+    setEditModalVisible(true);
   };
 
-  const handleSelectVoiceMode = async (next: 'STANDARD' | 'HIGH') => {
-    setVoiceMode(next);
-    const engine: AsrEngineMode = next === 'STANDARD' ? 'MEDASR' : 'AUTO';
+  const handleCloseEditProfile = () => {
+    if (savingProfile) {
+      return;
+    }
+    setEditModalVisible(false);
+    setEditError(null);
+  };
+
+  const handleSaveProfile = async () => {
+    const nextName = editNameDraft.trim();
+    const nextHospital = editUnitDraft.trim();
+    if (nextName.length < 2) {
+      setEditError('Enter your full name (at least 2 characters).');
+      return;
+    }
+    if (nextHospital.length < 2) {
+      setEditError('Enter your assigned hospital or unit.');
+      return;
+    }
+    setSavingProfile(true);
+    setEditError(null);
     try {
-      await saveAsrEngineMode(engine);
-    } catch {
-      Alert.alert('Could not update voice mode', 'Please try again.');
+      const saved = await saveProfile({
+        clinicianName: nextName,
+        unitCallSign: nextHospital,
+      });
+      await saveParamedicAccess({
+        ...accessState,
+        name: saved.clinicianName,
+        hospital: saved.unitCallSign,
+      });
+      setClinicianName(saved.clinicianName);
+      setUnitCallSign(saved.unitCallSign);
+      setSavedOverride({
+        name: saved.clinicianName,
+        hospital: saved.unitCallSign,
+      });
+      setEditModalVisible(false);
+    } catch (e) {
+      setEditError(`Could not save profile changes. ${String(e)}`);
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -176,45 +233,8 @@ export default function ProfileScreen({
     );
   };
 
-  const handleSaveServerUrl = () => {
-    const normalized = normalizeApiBaseUrl(serverDraft);
-    if (!normalized || !isValidApiBaseUrl(normalized)) {
-      Alert.alert('Invalid URL', 'Enter a server address starting with http:// or https://');
-      return;
-    }
-    setServerDraft(normalized);
-    onSaveServerBaseUrl(normalized);
-    Alert.alert('Saved', `Server address updated to ${normalized}`);
-  };
-
-  const handleClearLocal = () => {
-    Alert.alert(
-      'Clear saved records?',
-      'This permanently deletes all saved patient handovers and drafts from this phone.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Clear All',
-          style: 'destructive',
-          onPress: async () => {
-            await clearAllLocalRecords();
-            await clearSyncOutbox();
-            await onStatusRefresh();
-            Alert.alert('Cleared', 'All saved records were removed from this phone.');
-          },
-        },
-      ],
-    );
-  };
-
-  const knownOnline = isOnline === true;
   const isRevoked = accessState.status === 'REVOKED';
-  const pendingCount =
-    outboxSnapshot.activePendingCount + outboxSnapshot.pausedAuthCount;
-  const pendingCopy =
-    pendingCount === 0
-      ? 'All records synced'
-      : `${pendingCount} record${pendingCount === 1 ? '' : 's'} waiting to sync`;
+  const avatarInitials = getInitials(displayName);
 
   return (
     <KeyboardAvoidingView
@@ -223,210 +243,169 @@ export default function ProfileScreen({
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>Profile</Text>
 
-        <Card style={isRevoked ? styles.accountWarning : undefined}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>{accessState.name || clinicianName}</Text>
-            <StatusBadge
-              label={isRevoked ? 'Revoked' : 'Approved'}
-              tone={isRevoked ? 'danger' : 'success'}
-            />
+        <View style={[styles.profileCard, isRevoked && styles.accountWarning]}>
+          <View
+            style={styles.avatarRing}
+            importantForAccessibility="no-hide-descendants">
+            <View style={styles.avatarCircle}>
+              {avatarInitials ? (
+                <Text style={styles.avatarInitials}>{avatarInitials}</Text>
+              ) : (
+                <View style={styles.avatarGlyph}>
+                  <View style={styles.avatarHead} />
+                  <View style={styles.avatarBody} />
+                </View>
+              )}
+            </View>
           </View>
-          {accessState.email ? (
-            <Text style={styles.bodyText}>{accessState.email}</Text>
+
+          <Text style={styles.profileName}>{displayName}</Text>
+
+          {assignedUnit ? (
+            <Text style={styles.profileUnit}>{assignedUnit}</Text>
           ) : null}
-          {accessState.hospital ? (
-            <Text style={styles.bodyText}>{accessState.hospital}</Text>
-          ) : null}
+
           {isRevoked ? (
-            <>
-              <Text style={styles.warningText}>
+            <View style={styles.revokedSection}>
+              <StatusBadge label="Revoked" tone="danger" />
+              <Text style={styles.revokedWarningText}>
                 Hospital access was revoked. Your saved records are safe on this phone.
               </Text>
-              <View style={styles.gap} />
-              <Button title="Request Access" onPress={onOpenAccessScreen} />
-            </>
-          ) : null}
-          <View style={styles.gap} />
-          <Button
-            title="Sign Out"
-            variant="outline"
-            onPress={handleSignOutPress}
-            testID="profile-sign-out-button"
-          />
-        </Card>
-
-        <Card>
-          <Text style={styles.sectionTitle}>Paramedic &amp; Unit</Text>
-          <Text style={styles.fieldLabel}>Paramedic Name</Text>
-          <TextInput
-            style={styles.input}
-            value={clinicianName}
-            onChangeText={setClinicianName}
-            placeholder="e.g. A. Rivera"
-            placeholderTextColor={colors.textMuted}
-            accessibilityLabel="Paramedic name"
-          />
-          <Text style={styles.fieldLabel}>Unit / Hospital</Text>
-          <TextInput
-            style={styles.input}
-            value={unitCallSign}
-            onChangeText={setUnitCallSign}
-            placeholder="e.g. City General Hospital"
-            placeholderTextColor={colors.textMuted}
-            accessibilityLabel="Unit or hospital"
-          />
-          <View style={styles.gap} />
-          <Button title="Save Profile" onPress={handleSaveProfile} />
-        </Card>
-
-        <Card style={knownOnline ? styles.syncOnline : styles.syncOffline}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Hospital Sync</Text>
-            <StatusBadge
-              label={knownOnline ? 'Online' : 'Offline'}
-              tone={knownOnline ? 'success' : 'warning'}
-            />
-          </View>
-          <Text style={styles.syncCount}>{pendingCopy}</Text>
-          {outboxSnapshot.conflictCount > 0 ? (
-            <Text style={styles.issueText}>
-              {outboxSnapshot.conflictCount} record{outboxSnapshot.conflictCount === 1 ? '' : 's'} with conflict — open Patients to submit as amendment.
-            </Text>
-          ) : null}
-          {outboxSnapshot.failedSchemaCount > 0 ? (
-            <Text style={styles.issueText}>
-              {outboxSnapshot.failedSchemaCount} record{outboxSnapshot.failedSchemaCount === 1 ? '' : 's'} need review before sending.
-            </Text>
-          ) : null}
-          <Text style={styles.bodyText}>
-            Last synced: {formatLastSynced(outboxSnapshot.lastSyncedAt)}
-          </Text>
-          <View style={styles.gap} />
-          <Button
-            title={
-              syncing
-                ? 'Syncing…'
-                : isRevoked
-                ? 'Request Access to Sync'
-                : pendingCount === 0
-                ? 'Up to Date'
-                : !knownOnline
-                ? 'Waiting for Connection'
-                : 'Sync Now'
-            }
-            loading={syncing}
-            disabled={syncing || (!isRevoked && (pendingCount === 0 || !knownOnline))}
-            onPress={isRevoked ? onOpenAccessScreen : onSyncNow}
-          />
-        </Card>
-
-        <Card>
-          <Text style={styles.sectionTitle}>Voice Mode</Text>
-          <View style={styles.modeRow}>
-            <TouchableOpacity
-              style={[styles.modeChip, voiceMode === 'STANDARD' && styles.modeChipActive]}
-              onPress={() => handleSelectVoiceMode('STANDARD')}
-              accessibilityRole="button"
-              accessibilityState={{ selected: voiceMode === 'STANDARD' }}>
-              <Text style={[styles.modeText, voiceMode === 'STANDARD' && styles.modeTextActive]}>
-                Standard (Fast)
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.modeChip, voiceMode === 'HIGH' && styles.modeChipActive]}
-              onPress={() => handleSelectVoiceMode('HIGH')}
-              accessibilityRole="button"
-              accessibilityState={{ selected: voiceMode === 'HIGH' }}>
-              <Text style={[styles.modeText, voiceMode === 'HIGH' && styles.modeTextActive]}>
-                High Accuracy
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </Card>
-
-        <Card>
-          <TouchableOpacity
-            style={styles.advancedToggle}
-            onPress={() => setShowAdvanced(v => !v)}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: showAdvanced }}>
-            <Text style={styles.advancedTitle}>Advanced</Text>
-            <Text style={styles.advancedAction}>{showAdvanced ? 'Hide' : 'Show'}</Text>
-          </TouchableOpacity>
-          {showAdvanced ? (
-            <View style={styles.advancedBody}>
-              <Text style={styles.fieldLabel}>Server Address</Text>
-              <View style={styles.presetRow}>
-                <TouchableOpacity
-                  style={styles.presetChip}
-                  onPress={() => {
-                    setServerDraft(EMULATOR_API_BASE_URL);
-                    onSaveServerBaseUrl(EMULATOR_API_BASE_URL);
-                  }}
-                  accessibilityRole="button">
-                  <Text style={styles.presetText}>Emulator</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.presetChip}
-                  onPress={() => {
-                    setServerDraft(USB_API_BASE_URL);
-                    onSaveServerBaseUrl(USB_API_BASE_URL);
-                  }}
-                  accessibilityRole="button">
-                  <Text style={styles.presetText}>USB</Text>
-                </TouchableOpacity>
+              <View style={styles.revokedActionWrap}>
+                <Button title="Request Access" onPress={onOpenAccessScreen} />
               </View>
-              <TextInput
-                style={styles.input}
-                value={serverDraft}
-                onChangeText={setServerDraft}
-                placeholder="https://hospital.example/api/v1"
-                placeholderTextColor={colors.textMuted}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="url"
-                accessibilityLabel="Hospital server address"
-              />
-              <View style={styles.urlActions}>
-                <View style={styles.halfBtn}>
-                  <Button
-                    title="Save Server"
-                    variant="secondary"
-                    compact
-                    disabled={normalizeApiBaseUrl(serverDraft) === normalizeApiBaseUrl(serverBaseUrl)}
-                    onPress={handleSaveServerUrl}
-                  />
-                </View>
-                <View style={styles.halfBtn}>
-                  <Button
-                    title="Reset to Default"
-                    variant="outline"
-                    compact
-                    onPress={() => {
-                      setServerDraft(DEFAULT_SERVER_API_BASE_URL);
-                      onSaveServerBaseUrl(DEFAULT_SERVER_API_BASE_URL);
-                      Alert.alert('Reset', `Server URL reset to ${DEFAULT_SERVER_API_BASE_URL}`);
-                    }}
-                    testID="profile-reset-server-button"
-                  />
-                </View>
-              </View>
-              <View style={styles.gap} />
-              <Button
-                title={historyLock ? 'App Lock: On' : 'Enable App Lock'}
-                variant={historyLock ? 'secondary' : 'outline'}
-                onPress={handleToggleHistoryLock}
-              />
-              <View style={styles.gap} />
-              <Button
-                title="Clear Saved Records"
-                variant="outline"
-                onPress={handleClearLocal}
-              />
             </View>
           ) : null}
+
+          <View style={styles.heroActions}>
+            <TouchableOpacity
+              style={styles.editProfileButton}
+              onPress={handleOpenEditProfile}
+              activeOpacity={0.78}
+              accessibilityRole="button"
+              accessibilityLabel="Edit Profile"
+              testID="profile-edit-button">
+              <EditIcon />
+              <Text style={styles.editProfileText}>Edit Profile</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.signOutButton}
+              onPress={handleSignOutPress}
+              activeOpacity={0.78}
+              accessibilityRole="button"
+              accessibilityLabel="Sign Out"
+              testID="profile-sign-out-button">
+              <LogoutIcon />
+              <Text style={styles.signOutText}>Sign Out</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <Card>
+          <Text style={styles.securityTitle}>Enable Security</Text>
+          <View style={styles.securityRow}>
+            <View style={styles.securityCopy}>
+              <Text style={styles.securityLabel}>App Lock</Text>
+              <Text style={styles.securityHint}>
+                Require PIN, pattern, or biometric to view patients
+              </Text>
+            </View>
+            <Switch
+              value={historyLock}
+              onValueChange={handleToggleHistoryLock}
+              trackColor={{ false: colors.border, true: colors.primary }}
+              thumbColor="#FFFFFF"
+              ios_backgroundColor={colors.border}
+              accessibilityRole="switch"
+              accessibilityLabel="App Lock"
+              accessibilityState={{ checked: historyLock }}
+              testID="profile-app-lock-switch"
+            />
+          </View>
         </Card>
       </ScrollView>
+
+      <Modal
+        visible={editModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={handleCloseEditProfile}>
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={styles.modalCard} testID="edit-profile-modal">
+            <Text style={styles.modalTitle}>Edit Profile</Text>
+            <Text style={styles.modalSubtitle}>
+              Update your name and assigned hospital unit.
+            </Text>
+
+            <Text style={styles.fieldLabel}>Full Name</Text>
+            <TextInput
+              style={styles.input}
+              value={editNameDraft}
+              onChangeText={text => {
+                setEditNameDraft(text);
+                if (editError) {
+                  setEditError(null);
+                }
+              }}
+              placeholder="e.g. Jordan Alvarez"
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="words"
+              editable={!savingProfile}
+              accessibilityLabel="Paramedic full name"
+              testID="edit-profile-name-input"
+            />
+
+            <Text style={styles.fieldLabel}>Hospital / Unit</Text>
+            <TextInput
+              style={styles.input}
+              value={editUnitDraft}
+              onChangeText={text => {
+                setEditUnitDraft(text);
+                if (editError) {
+                  setEditError(null);
+                }
+              }}
+              placeholder="e.g. City General Hospital"
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="words"
+              editable={!savingProfile}
+              accessibilityLabel="Hospital or unit"
+              testID="edit-profile-unit-input"
+            />
+
+            {editError ? (
+              <Text style={styles.modalError} testID="edit-profile-error">
+                {editError}
+              </Text>
+            ) : null}
+
+            <View style={styles.modalActions}>
+              <View style={styles.halfBtn}>
+                <Button
+                  title="Cancel"
+                  variant="outline"
+                  compact
+                  disabled={savingProfile}
+                  onPress={handleCloseEditProfile}
+                  testID="edit-profile-cancel-button"
+                />
+              </View>
+              <View style={styles.halfBtn}>
+                <Button
+                  title="Save Changes"
+                  compact
+                  loading={savingProfile}
+                  onPress={handleSaveProfile}
+                  testID="edit-profile-save-button"
+                />
+              </View>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -435,8 +414,223 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   content: { padding: spacing.md, paddingBottom: spacing.xl },
   title: { fontSize: font.heading, lineHeight: 34, fontWeight: '900', color: colors.text, marginBottom: spacing.md },
-  sectionTitle: { fontSize: font.title, lineHeight: 28, fontWeight: '900', color: colors.text, flexShrink: 1 },
-  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xs },
+  profileCard: {
+    width: '100%',
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    paddingVertical: spacing.xl,
+    paddingHorizontal: spacing.lg,
+    marginBottom: spacing.md,
+    alignItems: 'center',
+  },
+  avatarRing: {
+    width: 92,
+    height: 92,
+    borderRadius: radius.round,
+    borderWidth: 2,
+    borderColor: 'rgba(37, 99, 235, 0.38)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.md,
+  },
+  avatarCircle: {
+    width: 80,
+    height: 80,
+    borderRadius: radius.round,
+    backgroundColor: colors.surfaceRaised,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarInitials: {
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '800',
+    color: colors.text,
+    letterSpacing: 1,
+  },
+  avatarGlyph: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+  },
+  avatarHead: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: colors.textMuted,
+    marginBottom: 4,
+  },
+  avatarBody: {
+    width: 36,
+    height: 16,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    backgroundColor: colors.textMuted,
+  },
+  profileName: {
+    fontSize: font.heading,
+    lineHeight: 30,
+    fontWeight: '800',
+    color: colors.text,
+    textAlign: 'center',
+    letterSpacing: -0.2,
+  },
+  profileUnit: {
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '500',
+    color: colors.textMuted,
+    textAlign: 'center',
+    marginTop: spacing.xs,
+  },
+  revokedSection: {
+    width: '100%',
+    alignItems: 'center',
+    marginTop: spacing.md,
+  },
+  revokedWarningText: {
+    fontSize: font.small,
+    color: '#FCA5A5',
+    fontWeight: '600',
+    textAlign: 'center',
+    marginTop: spacing.sm,
+    lineHeight: 19,
+  },
+  revokedActionWrap: {
+    width: '100%',
+    marginTop: spacing.md,
+  },
+  heroActions: {
+    marginTop: spacing.lg,
+    width: '100%',
+    maxWidth: 260,
+    gap: spacing.sm,
+  },
+  editProfileButton: {
+    width: '100%',
+    minHeight: 48,
+    paddingVertical: 12,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.lg,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceRaised,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+  },
+  editProfileText: {
+    fontSize: font.body,
+    lineHeight: 20,
+    fontWeight: '700',
+    color: colors.text,
+    letterSpacing: 0.2,
+  },
+  editIcon: {
+    width: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  editPencilWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 2,
+    transform: [{ rotate: '-45deg' }],
+  },
+  editTip: {
+    width: 0,
+    height: 0,
+    borderTopWidth: 2.5,
+    borderBottomWidth: 2.5,
+    borderRightWidth: 3.5,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+    borderRightColor: colors.text,
+  },
+  editShaft: {
+    width: 9,
+    height: 5,
+    borderWidth: 1.5,
+    borderLeftWidth: 0,
+    borderColor: colors.text,
+    borderTopRightRadius: 1.5,
+    borderBottomRightRadius: 1.5,
+  },
+  editBaseline: {
+    position: 'absolute',
+    bottom: 1,
+    width: 14,
+    height: 1.5,
+    borderRadius: 1,
+    backgroundColor: colors.text,
+  },
+  signOutButton: {
+    width: '100%',
+    minHeight: 48,
+    paddingVertical: 12,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.lg,
+    borderWidth: 1.5,
+    borderColor: 'rgba(220, 38, 38, 0.45)',
+    backgroundColor: colors.dangerBg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+  },
+  signOutText: {
+    fontSize: font.body,
+    lineHeight: 20,
+    fontWeight: '700',
+    color: '#FCA5A5',
+    letterSpacing: 0.2,
+  },
+  logoutIcon: {
+    width: 18,
+    height: 18,
+    justifyContent: 'center',
+  },
+  logoutDoor: {
+    width: 9,
+    height: 16,
+    borderWidth: 1.8,
+    borderRightWidth: 0,
+    borderColor: '#FCA5A5',
+    borderTopLeftRadius: 3,
+    borderBottomLeftRadius: 3,
+  },
+  logoutArrow: {
+    position: 'absolute',
+    left: 5,
+    width: 12,
+    height: 12,
+    justifyContent: 'center',
+  },
+  logoutShaft: {
+    width: 10,
+    height: 1.8,
+    backgroundColor: '#FCA5A5',
+    borderRadius: 1,
+  },
+  logoutChevron: {
+    position: 'absolute',
+    right: 1.5,
+    width: 6,
+    height: 6,
+    borderTopWidth: 1.8,
+    borderRightWidth: 1.8,
+    borderColor: '#FCA5A5',
+    borderTopRightRadius: 1,
+    transform: [{ rotate: '45deg' }],
+  },
   fieldLabel: { fontSize: font.small, fontWeight: '800', color: colors.textMuted, marginTop: spacing.md, marginBottom: spacing.xs },
   input: {
     minHeight: 54,
@@ -450,44 +644,70 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   accountWarning: { borderColor: colors.danger },
-  warningText: { fontSize: font.small, color: '#FCA5A5', fontWeight: '700', marginTop: spacing.sm, lineHeight: 19 },
-  issueText: { fontSize: font.small, color: colors.warning, fontWeight: '700', marginTop: spacing.xs, lineHeight: 19 },
-  syncOnline: { borderColor: colors.success },
-  syncOffline: { borderColor: colors.warning },
-  syncCount: { fontSize: font.title, fontWeight: '900', color: colors.text, marginTop: spacing.xs },
-  bodyText: { fontSize: font.small, color: colors.textMuted, marginTop: spacing.xs },
-  modeRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
-  modeChip: {
-    flex: 1,
-    minHeight: 54,
-    paddingHorizontal: spacing.sm,
-    borderRadius: radius.sm,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    backgroundColor: colors.background,
-    alignItems: 'center',
-    justifyContent: 'center',
+  securityTitle: {
+    fontSize: font.body,
+    lineHeight: 22,
+    fontWeight: '800',
+    color: colors.text,
+    marginBottom: spacing.sm,
   },
-  modeChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  modeText: { color: colors.textMuted, fontSize: font.small, fontWeight: '800', textAlign: 'center' },
-  modeTextActive: { color: '#FFFFFF' },
-  advancedToggle: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 40 },
-  advancedTitle: { fontSize: font.body, fontWeight: '800', color: colors.textMuted },
-  advancedAction: { fontSize: font.small, fontWeight: '800', color: colors.primary },
-  advancedBody: { marginTop: spacing.xs },
-  presetRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm },
-  presetChip: {
-    flex: 1,
-    minHeight: 44,
-    borderRadius: radius.sm,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    backgroundColor: colors.background,
+  securityRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
   },
-  presetText: { fontSize: font.small, fontWeight: '800', color: colors.textMuted },
-  urlActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },
+  securityCopy: { flex: 1 },
+  securityLabel: {
+    fontSize: font.body,
+    lineHeight: 22,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  securityHint: {
+    fontSize: font.small,
+    lineHeight: 18,
+    color: colors.textMuted,
+    marginTop: 2,
+  },
   halfBtn: { flex: 1 },
-  gap: { height: spacing.md },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.md,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 400,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    padding: spacing.lg,
+  },
+  modalTitle: {
+    fontSize: font.title,
+    lineHeight: 26,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  modalSubtitle: {
+    fontSize: font.small,
+    lineHeight: 19,
+    color: colors.textMuted,
+    marginTop: spacing.xs,
+  },
+  modalError: {
+    fontSize: font.small,
+    fontWeight: '700',
+    color: '#FCA5A5',
+    marginTop: spacing.sm,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.lg,
+  },
 });

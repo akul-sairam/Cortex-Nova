@@ -1,0 +1,200 @@
+[
+  {
+    "id": "case_01_chest_pain_15s",
+    "transcript": "52 year old male, acute chest pain. Name Mark Ellis. NKDA. Blood pressure 146 over 90, heart rate 102, oxygen saturation 95 percent. Given aspirin 324 milligrams orally.",
+    "expected": {
+      "patient": { "name": "Mark Ellis", "age": 52, "sex": "male", "allergy_status": "NKDA" },
+      "prior_conditions": [],
+      "allergies": [],
+      "medications": [
+        { "drug": "aspirin", "dose_value": 324, "unit": "mg", "route": "PO" }
+      ],
+      "procedures": [],
+      "vitals": [
+        { "label": "BP", "value": "146/90", "unit": "mmHg" },
+        { "label": "HR", "value": "102", "unit": "bpm" },
+        { "label": "SpO2", "value": "95", "unit": "%" }
+      ]
+    }
+  },
+  {
+    "id": "case_02_acs_brands_30s",
+    "transcript": "Patient Priya Nair, 58 year old female, chest pain. History of diabetes and hypertension, metformin 500 milligrams daily. Severe penicillin allergy. Blood pressure 168 over 98, heart rate 118, oxygen saturation 91 percent. Given Calpol 650 milligrams orally, morphine 4 milligrams IV, and Duolin nebulized. Oxygen 4 liters per minute nasal cannula. 12 lead ECG performed. City General ED.",
+    "expected": {
+      "patient": { "name": "Priya Nair", "age": 58, "sex": "female" },
+      "prior_conditions": ["diabetes", "hypertension"],
+      "allergies": ["penicillin"],
+      "medications": [
+        { "drug": "paracetamol", "dose_value": 650, "unit": "mg", "route": "PO" },
+        { "drug": "morphine", "dose_value": 4, "unit": "mg", "route": "IV" },
+        { "drug": "ipratropium", "dose_value": null, "unit": "", "route": "Nebulized" },
+        { "drug": "salbutamol", "dose_value": null, "unit": "", "route": "Nebulized" }
+      ],
+      "procedures": ["Oxygen supply", "12-lead ECG"],
+      "vitals": [
+        { "label": "BP", "value": "168/98", "unit": "mmHg" },
+        { "label": "HR", "value": "118", "unit": "bpm" },
+        { "label": "SpO2", "value": "91", "unit": "%" }
+      ]
+    }
+  },
+  {
+    "id": "case_03_allergy_conflict_60s",
+    "transcript": "Priority one handover for David Mercer, 42 year old male, witnessed collapse ten minutes ago. History of asthma, Ecosprin 75 milligrams daily. Severe penicillin allergy with anaphylaxis. Initial vitals: blood pressure 86 over 54, heart rate 136, respiratory rate 28, oxygen saturation 88 percent. Repeat vitals: blood pressure 104 over 68, heart rate 118, oxygen saturation 94 percent. Last meal two hours ago. Given Augmentin 625 milligrams orally, Combiflam orally, epinephrine 3 milligrams IM, ondansetron 4 milligrams IV, salbutamol nebulized. 18 gauge IV access, oxygen 6 liters per minute non-rebreather mask, and 12 lead ECG. Transporting to Metro Trauma Center, ETA 6 minutes.",
+    "expected": {
+      "patient": { "name": "David Mercer", "age": 42, "sex": "male" },
+      "prior_conditions": ["asthma"],
+      "allergies": ["penicillin"],
+      "medications": [
+        { "drug": "amoxicillin", "dose_value": 500, "unit": "mg", "route": "PO" },
+        { "drug": "clavulanic acid", "dose_value": 125, "unit": "mg", "route": "PO" },
+        { "drug": "ibuprofen", "dose_value": 400, "unit": "mg", "route": "PO" },
+        { "drug": "paracetamol", "dose_value": 325, "unit": "mg", "route": "PO" },
+        { "drug": "epinephrine", "dose_value": 3, "unit": "mg", "route": "IM" },
+        { "drug": "ondansetron", "dose_value": 4, "unit": "mg", "route": "IV" },
+        { "drug": "salbutamol", "dose_value": null, "unit": "", "route": "Nebulized" }
+      ],
+      "procedures": ["IV access", "Oxygen supply", "12-lead ECG"],
+      "vitals": [
+        { "label": "BP", "value": "86/54", "unit": "mmHg" },
+        { "label": "HR", "value": "136", "unit": "bpm" },
+        { "label": "RR", "value": "28", "unit": "breaths/min" },
+        { "label": "SpO2", "value": "88", "unit": "%" },
+        { "label": "BP", "value": "104/68", "unit": "mmHg" },
+        { "label": "HR", "value": "118", "unit": "bpm" },
+        { "label": "SpO2", "value": "94", "unit": "%" }
+      ]
+    }
+  },
+  {
+    "id": "case_04_dolo_sl_nitrate",
+    "transcript": "65 year old female presenting with chest tightness. Given Dolo 650 orally and Sorbitrate 5 sublingual. Blood pressure 152 over 94, heart rate 92, SpO2 96 percent.",
+    "expected": {
+      "patient": { "age": 65, "sex": "female" },
+      "prior_conditions": [],
+      "allergies": [],
+      "medications": [
+        { "drug": "paracetamol", "dose_value": 650, "unit": "mg", "route": "PO" },
+        { "drug": "isosorbide dinitrate", "dose_value": 5, "unit": "mg", "route": "SL" }
+      ],
+      "procedures": [],
+      "vitals": [
+        { "label": "BP", "value": "152/94", "unit": "mmHg" },
+        { "label": "HR", "value": "92", "unit": "bpm" },
+        { "label": "SpO2", "value": "96", "unit": "%" }
+      ]
+    }
+  },
+  {
+    "id": "case_05_asthma_nebulizer",
+    "transcript": "29 year old male with acute wheezing. History of asthma. BP 124/78, HR 112, RR 26, SpO2 90 percent. Administered salbutamol 2.5 mg nebulized and oxygen at 4 L/min via face mask.",
+    "expected": {
+      "patient": { "age": 29, "sex": "male" },
+      "prior_conditions": ["asthma"],
+      "allergies": [],
+      "medications": [
+        { "drug": "salbutamol", "dose_value": 2.5, "unit": "mg", "route": "Nebulized" }
+      ],
+      "procedures": ["Oxygen supply"],
+      "vitals": [
+        { "label": "BP", "value": "124/78", "unit": "mmHg" },
+        { "label": "HR", "value": "112", "unit": "bpm" },
+        { "label": "RR", "value": "26", "unit": "breaths/min" },
+        { "label": "SpO2", "value": "90", "unit": "%" }
+      ]
+    }
+  },
+  {
+    "id": "case_06_opioid_overdose",
+    "transcript": "34 year old male, suspected opioid overdose, unresponsive. Heart rate 56, respiratory rate 6, SpO2 82 percent. Given naloxone 2 mg IN. Bag valve mask ventilation performed.",
+    "expected": {
+      "patient": { "age": 34, "sex": "male" },
+      "prior_conditions": [],
+      "allergies": [],
+      "medications": [
+        { "drug": "naloxone", "dose_value": 2, "unit": "mg", "route": "IN" }
+      ],
+      "procedures": [],
+      "vitals": [
+        { "label": "HR", "value": "56", "unit": "bpm" },
+        { "label": "RR", "value": "6", "unit": "breaths/min" },
+        { "label": "SpO2", "value": "82", "unit": "%" }
+      ]
+    }
+  },
+  {
+    "id": "case_07_anaphylaxis_epi",
+    "transcript": "22 year old female with peanut allergy and urticaria. BP 92/60, HR 128, SpO2 93 percent. Administered epinephrine 0.3 mg IM and chlorpheniramine 10 mg IV.",
+    "expected": {
+      "patient": { "age": 22, "sex": "female" },
+      "prior_conditions": [],
+      "allergies": ["peanut"],
+      "medications": [
+        { "drug": "epinephrine", "dose_value": 0.3, "unit": "mg", "route": "IM" },
+        { "drug": "chlorpheniramine", "dose_value": 10, "unit": "mg", "route": "IV" }
+      ],
+      "procedures": [],
+      "vitals": [
+        { "label": "BP", "value": "92/60", "unit": "mmHg" },
+        { "label": "HR", "value": "128", "unit": "bpm" },
+        { "label": "SpO2", "value": "93", "unit": "%" }
+      ]
+    }
+  },
+  {
+    "id": "case_08_nausea_fluid_iv",
+    "transcript": "47 year old female with abdominal pain and vomiting. NKDA. Blood pressure 110/70, heart rate 98, temperature 38.4 C. Given ondansetron 4 mg IV and paracetamol 1 g IV.",
+    "expected": {
+      "patient": { "age": 47, "sex": "female", "allergy_status": "NKDA" },
+      "prior_conditions": [],
+      "allergies": [],
+      "medications": [
+        { "drug": "ondansetron", "dose_value": 4, "unit": "mg", "route": "IV" },
+        { "drug": "paracetamol", "dose_value": 1, "unit": "g", "route": "IV" }
+      ],
+      "procedures": [],
+      "vitals": [
+        { "label": "BP", "value": "110/70", "unit": "mmHg" },
+        { "label": "HR", "value": "98", "unit": "bpm" },
+        { "label": "Temp", "value": "38.4", "unit": "°C" }
+      ]
+    }
+  },
+  {
+    "id": "case_09_dotted_routes",
+    "transcript": "61 year old male, chest pain, history of hypertension. Given aspirin 300 mg P.O. and morphine 5 mg I.V. Oxygen therapy 2 L/min via nasal cannula. BP 160/95, HR 88, SpO2 97 percent.",
+    "expected": {
+      "patient": { "age": 61, "sex": "male" },
+      "prior_conditions": ["hypertension"],
+      "allergies": [],
+      "medications": [
+        { "drug": "aspirin", "dose_value": 300, "unit": "mg", "route": "PO" },
+        { "drug": "morphine", "dose_value": 5, "unit": "mg", "route": "IV" }
+      ],
+      "procedures": ["Oxygen supply"],
+      "vitals": [
+        { "label": "BP", "value": "160/95", "unit": "mmHg" },
+        { "label": "HR", "value": "88", "unit": "bpm" },
+        { "label": "SpO2", "value": "97", "unit": "%" }
+      ]
+    }
+  },
+  {
+    "id": "case_10_negation_oxygen",
+    "transcript": "39 year old female, headache and dizziness. Blood pressure 118/76, heart rate 74, SpO2 99 percent. Oxygen therapy was not administered. Given ibuprofen 400 mg orally.",
+    "expected": {
+      "patient": { "age": 39, "sex": "female" },
+      "prior_conditions": [],
+      "allergies": [],
+      "medications": [
+        { "drug": "ibuprofen", "dose_value": 400, "unit": "mg", "route": "PO" }
+      ],
+      "procedures": ["Oxygen supply"],
+      "vitals": [
+        { "label": "BP", "value": "118/76", "unit": "mmHg" },
+        { "label": "HR", "value": "74", "unit": "bpm" },
+        { "label": "SpO2", "value": "99", "unit": "%" }
+      ]
+    }
+  }
+]

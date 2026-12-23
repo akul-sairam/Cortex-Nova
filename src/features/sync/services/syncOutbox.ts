@@ -105,6 +105,10 @@ export function computeBackoffMs(attemptCount: number, randomValue = Math.random
   return Math.round(base * jitterFactor);
 }
 
+export function isNoteApprovedForSend(note?: ClinicalNote | null): boolean {
+  return note?.reviewStatus === 'APPROVED';
+}
+
 function buildSnapshot(entries: OutboxEntry[]): SyncOutboxSnapshot {
   const activeEntries = entries.filter(e => !e.supersededByQueueId);
   let activePendingCount = 0;
@@ -116,7 +120,9 @@ function buildSnapshot(entries: OutboxEntry[]): SyncOutboxSnapshot {
 
   for (const entry of activeEntries) {
     if (entry.status === 'PENDING' || entry.status === 'SENDING') {
-      activePendingCount += 1;
+      if (isNoteApprovedForSend(entry.payload)) {
+        activePendingCount += 1;
+      }
     } else if (entry.status === 'SYNCED') {
       syncedCount += 1;
       if (entry.syncedAt && (!lastSyncedAt || entry.syncedAt > lastSyncedAt)) {
@@ -275,6 +281,9 @@ export function getLatestOutboxEntryForId(
 }
 
 export async function enqueueOutboxNote(note: ClinicalNote): Promise<SyncOutboxSnapshot> {
+  if (!isNoteApprovedForSend(note)) {
+    return loadSyncOutboxSnapshot();
+  }
   const encounterId = (note.encounterId || '').trim();
   if (!encounterId) {
     return loadSyncOutboxSnapshot();
@@ -373,6 +382,7 @@ async function runFlushOnce(options: FlushOutboxOptions): Promise<FlushOutboxRes
       e =>
         !e.supersededByQueueId &&
         e.status === 'PENDING' &&
+        isNoteApprovedForSend(e.payload) &&
         (Date.parse(e.nextRetryAt) || 0) <= nowMs,
     )
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -570,6 +580,9 @@ export async function submitConflictAsAmendment(
   const target = entries[targetIdx];
   if (target.status !== 'CONFLICT') {
     return target;
+  }
+  if (!isNoteApprovedForSend(target.payload)) {
+    return null;
   }
 
   const deviceId = await getOrCreateDeviceId();

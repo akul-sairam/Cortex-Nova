@@ -1,0 +1,329 @@
+{
+  "resourceType": "Bundle",
+  "id": "bundle-EVAL-CASE_02_ACS_BRANDS_30S",
+  "type": "collection",
+  "timestamp": "2026-12-23T12:00:00Z",
+  "meta": {
+    "tag": [
+      {
+        "system": "urn:field-to-record:local-audit-hash",
+        "code": "470da1ce195769a4b5ccbdda3ddd3d34d0b2f6f7031fec77f8278c3184329dd5"
+      }
+    ]
+  },
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "patient-EVAL-CASE_02_ACS_BRANDS_30S",
+        "gender": "female"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "encounter-EVAL-CASE_02_ACS_BRANDS_30S",
+        "status": "finished",
+        "class": {
+          "code": "EMER",
+          "display": "emergency"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "period": {
+          "start": "2026-12-23T12:00:00Z"
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_02_ACS_BRANDS_30S-1",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_02_ACS_BRANDS_30S-1",
+        "status": "unknown",
+        "medicationCodeableConcept": {
+          "text": "metformin"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "effectiveDateTime": "daily",
+        "dosage": {
+          "dose": {
+            "value": 500,
+            "unit": "mg"
+          },
+          "route": null
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_02_ACS_BRANDS_30S-2",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_02_ACS_BRANDS_30S-2",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "paracetamol (spoken: Calpol)"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": {
+            "value": 650,
+            "unit": "mg"
+          },
+          "route": {
+            "text": "PO"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_02_ACS_BRANDS_30S-3",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_02_ACS_BRANDS_30S-3",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "morphine"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": {
+            "value": 4,
+            "unit": "mg"
+          },
+          "route": {
+            "text": "IV"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_02_ACS_BRANDS_30S-4",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_02_ACS_BRANDS_30S-4",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "ipratropium bromide (spoken: Duolin)"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": null,
+          "route": {
+            "text": "Nebulized"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:med-EVAL-CASE_02_ACS_BRANDS_30S-5",
+      "resource": {
+        "resourceType": "MedicationAdministration",
+        "id": "med-EVAL-CASE_02_ACS_BRANDS_30S-5",
+        "status": "completed",
+        "medicationCodeableConcept": {
+          "text": "levosalbutamol (spoken: Duolin)"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "context": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "effectiveDateTime": "Unspecified",
+        "dosage": {
+          "dose": null,
+          "route": {
+            "text": "Nebulized"
+          }
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:proc-EVAL-CASE_02_ACS_BRANDS_30S-6",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "proc-EVAL-CASE_02_ACS_BRANDS_30S-6",
+        "status": "unknown",
+        "code": {
+          "text": "Oxygen"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "note": [
+          {
+            "text": "Route: Nasal Cannula"
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:proc-EVAL-CASE_02_ACS_BRANDS_30S-7",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "proc-EVAL-CASE_02_ACS_BRANDS_30S-7",
+        "status": "unknown",
+        "code": {
+          "text": "Nasal cannula"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:proc-EVAL-CASE_02_ACS_BRANDS_30S-8",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "proc-EVAL-CASE_02_ACS_BRANDS_30S-8",
+        "status": "completed",
+        "code": {
+          "text": "12 lead ECG"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_02_ACS_BRANDS_30S-1",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_02_ACS_BRANDS_30S-1",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "BP"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "valueString": "168/98 mmHg"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_02_ACS_BRANDS_30S-2",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_02_ACS_BRANDS_30S-2",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "HR"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "valueString": "118 bpm"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:vital-EVAL-CASE_02_ACS_BRANDS_30S-3",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "vital-EVAL-CASE_02_ACS_BRANDS_30S-3",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "SpO2"
+        },
+        "subject": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "encounter": {
+          "reference": "urn:uuid:encounter-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "valueString": "91 %"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:allergy-EVAL-CASE_02_ACS_BRANDS_30S-1",
+      "resource": {
+        "resourceType": "AllergyIntolerance",
+        "id": "allergy-EVAL-CASE_02_ACS_BRANDS_30S-1",
+        "patient": {
+          "reference": "urn:uuid:patient-EVAL-CASE_02_ACS_BRANDS_30S"
+        },
+        "code": {
+          "text": "penicillin"
+        },
+        "clinicalStatus": {
+          "coding": [
+            {
+              "code": "active"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

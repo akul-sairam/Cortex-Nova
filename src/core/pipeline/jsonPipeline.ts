@@ -43,6 +43,7 @@ export async function dispatchGeneratedJson(options: JsonFanOutOptions): Promise
     title,
     time: enrichedNote.timestamp || new Date().toISOString(),
     status,
+    reviewStatus: enrichedNote.reviewStatus,
     transcript: enrichedNote.transcript || transcript,
     audioPath: enrichedNote.audioPath,
     audioSha256: enrichedNote.audioSha256,
@@ -55,7 +56,10 @@ export async function dispatchGeneratedJson(options: JsonFanOutOptions): Promise
     await saveHistoryItem(historyItem);
   }
 
-  await enqueueOutboxNote(enrichedNote).catch(() => {});
+  // Only queue patient records for hospital submission after paramedic approval & sign-off.
+  if (enrichedNote.reviewStatus === 'APPROVED') {
+    await enqueueOutboxNote(enrichedNote).catch(() => {});
+  }
 
   return { recordId, rootId };
 }

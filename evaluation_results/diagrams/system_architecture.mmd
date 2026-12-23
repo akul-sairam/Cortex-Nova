@@ -1,0 +1,43 @@
+flowchart TD
+  subgraph Capture["1. Audio Capture Layer (16 kHz Mono PCM16)"]
+    MIC["Live Microphone / AudioRecord\n(VOICE_RECOGNITION / MIC / UNPROCESSED)"]
+    RAW["Unmodified Raw WAV\n(filesDir/audio/*.wav for replay)"]
+  end
+
+  subgraph DSP["2. Pure-Kotlin Audio Conditioning (0 MB ML)"]
+    PREP["MedAsrAudioPreprocessor\nDC Removal + 85 Hz Butterworth HPF + Silence Trim"]
+    DEN["MedAsrDenoiser\n500 ms Siren Gate + 512-pt sqrt-Hann FFT"]
+    VAD["Silero VAD v5 (silero_vad.onnx, 2.10 MB)\nSpeech Chunking -> Close Immediately"]
+  end
+
+  subgraph ASR["3. Sequential On-Device ASR (Peak-RAM-Safe)"]
+    WSP["Whisper small.en Q5_1 (:whisperlib, 181.29 MB)\nEMS initial_prompt -> close()"]
+    MED["MedASR Conformer CTC INT8 (101.60 MB)\nHotword Beam Search (beam=28) -> close()"]
+    ITN["MedAsrClinicalItn + medicalTermCorrector.ts\n(LASA-Safe Clinician Review)"]
+  end
+
+  subgraph NLP["4. Deterministic Clinical NLP & Safety (0 MB ML)"]
+    EXT["offlineExtraction.ts + med_lexicon.json\nDemographics, Combos, Dosage, Route, Vitals,\nPrior Conditions, Home Meds, SAMPLE/MIST"]
+    SAFE["Safety Interlocks\n10x Dose Check + Cross-Class Allergy Conflict"]
+  end
+
+  subgraph Sec["5. Security, Audit & Persistence"]
+    LED["localLedger.ts\nSHA-256 Hash Chain v2 + #vN Amendments"]
+    ENC["SecureKeystoreCrypto.kt\nAES-256-GCM (CNENC1:, StrongBox/TEE)"]
+  end
+
+  subgraph Out["6. Zero-Network Export & Approval-Gated Sync"]
+    FAN["jsonPipeline.ts: dispatchGeneratedJson()\n(Stable Root Encounter ID)"]
+    PDF["Native Kotlin :pdfexport\n14-Section Handover PDF (LETTER / A4)"]
+    QR["Offline QR (CNZ1: zlib) / FHIR R4 / JSON / TXT"]
+    OUTBOX["syncOutbox.ts\n(Only reviewStatus === APPROVED)\nIdempotency-Key + Exponential Backoff"]
+    PORTAL["Hospital Portal API (HTTPS / Vercel)\nPOST /api/v1/records/ingest"]
+  end
+
+  MIC --> RAW
+  MIC --> PREP --> DEN --> VAD
+  VAD --> WSP --> MED --> ITN --> EXT --> SAFE --> LED --> ENC
+  LED --> FAN
+  FAN --> PDF
+  FAN --> QR
+  FAN --> OUTBOX --> PORTAL

@@ -62,13 +62,20 @@ import {
 } from '../src/features/sync/services/syncOutbox';
 import ParamedicAccessScreen from '../src/features/auth/screens/ParamedicAccessScreen';
 import ProfileScreen from '../src/features/profile/screens/ProfileScreen';
+import { PdfExport } from '../src/core/native/PdfExport';
+import { loadHistoryLockEnabled, loadProfile } from '../src/core/storage/storage';
 import type { ClinicalNote } from '../src/core/types/types';
 
-function makeNote(encounterId: string, auditHash: string): ClinicalNote {
+function makeNote(
+  encounterId: string,
+  auditHash: string,
+  reviewStatus: ClinicalNote['reviewStatus'] = 'APPROVED',
+): ClinicalNote {
   return {
     resourceType: 'Bundle',
     encounterId,
     auditHash,
+    reviewStatus,
     title: `Handover ${encounterId}`,
     entry: [],
   };
@@ -455,6 +462,78 @@ test('syncOutbox handles 201, 200 replay, 409 amendment, 422 quarantine, 5xx bac
   expect((await loadSyncOutboxSnapshot()).pausedAuthCount).toBe(0);
 });
 
+test('syncOutbox blocks enqueueing and flushing unapproved records', async () => {
+  await submitAccessRequest(
+    {
+      name: 'Alex Rivera',
+      email: 'alex@hospital.org',
+      hospital: 'City ER',
+    },
+    mockClient(),
+  );
+  setMockStatusBehavior({ status: 'APPROVED' });
+  await checkAccessStatus(mockClient());
+
+  // Attempting to enqueue unapproved notes must be ignored.
+  await enqueueOutboxNote(makeNote('LOC-PENDING', 'hp', 'PENDING'));
+  await enqueueOutboxNote(makeNote('LOC-EDITED', 'he', 'EDITED'));
+  await enqueueOutboxNote(makeNote('LOC-REJECTED', 'hr', 'REJECTED'));
+  await enqueueOutboxNote({
+    ...makeNote('LOC-UNSET', 'hu'),
+    reviewStatus: undefined,
+  });
+  expect((await loadSyncOutboxSnapshot()).entries).toHaveLength(0);
+
+  // Inject a legacy unapproved entry directly into storage alongside an approved note.
+  await enqueueOutboxNote(makeNote('LOC-OK', 'hok', 'APPROVED'));
+  const rawEnvelope = mockStore['sync-outbox-v1'];
+  const parsed = JSON.parse(rawEnvelope.replace(/^CNENC1:mock:/, ''));
+  parsed.push({
+    queueId: 'Q-LEGACY-UNAPPROVED',
+    encounterId: 'LOC-LEGACY',
+    idempotencyKey: 'legacy-key',
+    revision: 1,
+    payload: makeNote('LOC-LEGACY', 'hleg', 'PENDING'),
+    status: 'PENDING',
+    attemptCount: 0,
+    nextRetryAt: new Date(0).toISOString(),
+    inFlightSince: null,
+    lastError: null,
+    createdAt: new Date(0).toISOString(),
+    syncedAt: null,
+    supersededByQueueId: null,
+  });
+  mockStore['sync-outbox-v1'] = `CNENC1:mock:${JSON.stringify(parsed)}`;
+
+  // Only the approved record counts as pending and gets sent.
+  expect((await loadSyncOutboxSnapshot()).activePendingCount).toBe(1);
+  const sentIds: string[] = [];
+  const client: HospitalClient = {
+    mode: 'live',
+    submitParamedicSignup: async () => ({
+      request_id: 'R',
+      claim_secret: 'C',
+      status: 'PENDING',
+    }),
+    checkParamedicStatus: async () => ({ status: 'APPROVED', access_token: 'TOK' }),
+    getParamedicMe: async () => ({ ok: true, status: 'APPROVED' }),
+    ingestRecord: async req => {
+      sentIds.push(req.payload.encounterId || '');
+      return { outcome: 'CREATED', httpStatus: 201, serverRecordId: 'S-OK' };
+    },
+  };
+
+  const res = await runBackgroundSyncFlush({ isOnline: true, clientOverride: client });
+  expect(res.attempted).toBe(1);
+  expect(res.synced).toBe(1);
+  expect(sentIds).toEqual(['LOC-OK']);
+
+  // A conflict entry lacking APPROVED status cannot be re-queued as an amendment.
+  parsed[parsed.length - 1].status = 'CONFLICT';
+  mockStore['sync-outbox-v1'] = `CNENC1:mock:${JSON.stringify(parsed)}`;
+  expect(await submitConflictAsAmendment('Q-LEGACY-UNAPPROVED')).toBeNull();
+});
+
 test('syncOutbox recovers stale SENDING leases and enforces single-flight mutex', async () => {
   await submitAccessRequest(
     {
@@ -557,6 +636,172 @@ test('ProfileScreen warns before signing out when unsynced records exist', async
     expect.any(Array),
   );
   expect(onSignOut).not.toHaveBeenCalled();
+
+  await ReactTestRenderer.act(async () => {
+    tree?.unmount();
+  });
+});
+
+test('ProfileScreen Edit Profile modal updates profile and access state immediately', async () => {
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  await ReactTestRenderer.act(async () => {
+    tree = ReactTestRenderer.create(
+      <ProfileScreen
+        accessState={{
+          status: 'APPROVED',
+          name: 'Alex Rivera',
+          email: 'alex@hospital.org',
+          hospital: 'City ER',
+          deviceId: 'CN-DEV-1',
+          requestId: 'R1',
+          claimSecret: 'C1',
+          accessToken: 'TOK1',
+          rejectionReason: null,
+          approvedAt: '2026-12-23T00:00:00Z',
+          updatedAt: '2026-12-23T00:00:00Z',
+        }}
+        outboxSnapshot={{
+          entries: [],
+          activePendingCount: 0,
+          syncedCount: 0,
+          conflictCount: 0,
+          failedSchemaCount: 0,
+          pausedAuthCount: 0,
+          lastSyncedAt: null,
+        }}
+        pendingDraftCount={0}
+        serverBaseUrl="http://10.0.2.2:8000/api/v1"
+        isOnline={true}
+        syncing={false}
+        onSyncNow={jest.fn()}
+        onSaveServerBaseUrl={jest.fn()}
+        onOpenAccessScreen={jest.fn()}
+        onSignOut={jest.fn()}
+        onStatusRefresh={async () => {}}
+      />,
+    );
+  });
+
+  const editButton = tree!.root.findByProps({ testID: 'profile-edit-button' });
+  await ReactTestRenderer.act(async () => {
+    editButton.props.onPress();
+  });
+
+  const nameInput = tree!.root.findByProps({ testID: 'edit-profile-name-input' });
+  const unitInput = tree!.root.findByProps({ testID: 'edit-profile-unit-input' });
+  const saveButton = tree!.root.findByProps({ testID: 'edit-profile-save-button' });
+
+  await ReactTestRenderer.act(async () => {
+    nameInput.props.onChangeText('Maya Lin');
+    unitInput.props.onChangeText('Metro Trauma Unit 4');
+  });
+
+  await ReactTestRenderer.act(async () => {
+    await saveButton.props.onPress();
+  });
+
+  const renderedText = JSON.stringify(tree!.toJSON());
+  expect(renderedText).toContain('Maya Lin');
+  expect(renderedText).toContain('Metro Trauma Unit 4');
+  expect(renderedText).toContain('ML');
+  expect(renderedText).not.toContain('Paramedic & Unit');
+
+  const storedProfile = await loadProfile();
+  expect(storedProfile).toEqual({
+    clinicianName: 'Maya Lin',
+    unitCallSign: 'Metro Trauma Unit 4',
+  });
+
+  const storedAccess = await loadParamedicAccess();
+  expect(storedAccess.name).toBe('Maya Lin');
+  expect(storedAccess.hospital).toBe('Metro Trauma Unit 4');
+  expect(storedAccess.accessToken).toBe('TOK1');
+
+  await ReactTestRenderer.act(async () => {
+    tree?.unmount();
+  });
+});
+
+test('ProfileScreen shows Enable Security App Lock switch and removes Hospital Sync and extra options', async () => {
+  const credSpy = jest
+    .spyOn(PdfExport, 'confirmDeviceCredential')
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  await ReactTestRenderer.act(async () => {
+    tree = ReactTestRenderer.create(
+      <ProfileScreen
+        accessState={{
+          status: 'APPROVED',
+          name: 'Alex Rivera',
+          email: 'alex@hospital.org',
+          hospital: 'City ER',
+          deviceId: 'CN-DEV-1',
+          requestId: 'R1',
+          claimSecret: 'C1',
+          accessToken: 'TOK1',
+          rejectionReason: null,
+          approvedAt: '2026-12-23T00:00:00Z',
+          updatedAt: '2026-12-23T00:00:00Z',
+        }}
+        outboxSnapshot={{
+          entries: [],
+          activePendingCount: 0,
+          syncedCount: 0,
+          conflictCount: 0,
+          failedSchemaCount: 0,
+          pausedAuthCount: 0,
+          lastSyncedAt: null,
+        }}
+        pendingDraftCount={0}
+        serverBaseUrl="http://10.0.2.2:8000/api/v1"
+        isOnline={true}
+        syncing={false}
+        onSyncNow={jest.fn()}
+        onSaveServerBaseUrl={jest.fn()}
+        onOpenAccessScreen={jest.fn()}
+        onSignOut={jest.fn()}
+        onStatusRefresh={async () => {}}
+      />,
+    );
+  });
+
+  const rendered = JSON.stringify(tree!.toJSON());
+  expect(rendered).toContain('Enable Security');
+  expect(rendered).toContain('App Lock');
+  expect(rendered).not.toContain('Hospital Sync');
+  expect(rendered).not.toContain('Advanced');
+  expect(rendered).not.toContain('Server Address');
+  expect(rendered).not.toContain('Clear Saved Records');
+  expect(rendered).not.toContain('Reset to Default');
+
+  const appLockSwitch = tree!.root.findByProps({ testID: 'profile-app-lock-switch' });
+  expect(appLockSwitch.props.value).toBe(false);
+
+  // Declining authentication leaves App Lock disabled.
+  await ReactTestRenderer.act(async () => {
+    await appLockSwitch.props.onValueChange(true);
+  });
+  expect(credSpy).toHaveBeenCalledTimes(1);
+  expect(tree!.root.findByProps({ testID: 'profile-app-lock-switch' }).props.value).toBe(false);
+  expect(await loadHistoryLockEnabled()).toBe(false);
+
+  // Approving authentication enables and persists App Lock.
+  await ReactTestRenderer.act(async () => {
+    await tree!.root.findByProps({ testID: 'profile-app-lock-switch' }).props.onValueChange(true);
+  });
+  expect(credSpy).toHaveBeenCalledTimes(2);
+  expect(tree!.root.findByProps({ testID: 'profile-app-lock-switch' }).props.value).toBe(true);
+  expect(await loadHistoryLockEnabled()).toBe(true);
+
+  // Toggling off disables and persists App Lock without re-prompting.
+  await ReactTestRenderer.act(async () => {
+    await tree!.root.findByProps({ testID: 'profile-app-lock-switch' }).props.onValueChange(false);
+  });
+  expect(credSpy).toHaveBeenCalledTimes(2);
+  expect(tree!.root.findByProps({ testID: 'profile-app-lock-switch' }).props.value).toBe(false);
+  expect(await loadHistoryLockEnabled()).toBe(false);
 
   await ReactTestRenderer.act(async () => {
     tree?.unmount();
