@@ -109,7 +109,7 @@ flowchart LR
     KS["Android Keystore\nStrongBox preferred, TEE fallback\nAlias: cortex_nova_pii_key_v1\nAES-256-GCM (128-bit tag)"]
     LED["SHA-256 Hash Chain v2\n['v2', id, ts, unit, clinician,\ntitle, transcript, payloadHash, prevHash]"]
     ENC["Encrypted AsyncStorage\nnotes-index-v3 / note-payload-v3:*\nlocal-ledger-blocks-v1 / pdf-refs-v1\nparamedic-access-state-v1 / paramedic-device-id-v1\nsync-outbox-v1 / server-queue-v1"]
-    OS["OS Controls\nFLAG_SECURE (release builds)\nallowBackup='false' + exclude rules\nOptional KeyguardManager Lock (History)"]
+    OS["OS Controls\nFLAG_SECURE (off by default;\n-PenableFlagSecure=true for prod)\nallowBackup='false' + exclude rules\nOptional KeyguardManager Lock (History)"]
   end
   subgraph Net["Transport Layer"]
     NSC["network_security_config.xml\nSystem <trust-anchors>\ncleartextTrafficPermitted='false'\n(10.0.2.2 / 127.0.0.1 / localhost dev only)"]
@@ -249,7 +249,7 @@ cortex-nova/                                    # Local folder: Coders Nova/
 | `src/shared/components/ErrorState.tsx` | 30 | 1,151 | Standardized error/retry card |
 | `src/shared/components/StatusBadge.tsx` | 30 | 1,036 | Tonal status pill badge |
 | `src/shared/components/TopStatusHeader.tsx` | 131 | 3,736 | `CORTEX NOVA` wordmark, shift clock, rec timer, online/offline indicator, draft & queue counts |
-| `android/.../MainActivity.kt` | 29 | 1,164 | Sets `FLAG_SECURE` in release builds, mounts `FieldToRecord` |
+| `android/.../MainActivity.kt` | 29 | 1,164 | Gates `FLAG_SECURE` via `BuildConfig.ENABLE_FLAG_SECURE` (default `false`), mounts `FieldToRecord` |
 | `android/.../MainApplication.kt` | 24 | 828 | Registers `PdfExportPackage` + autolinked RN packages |
 | `android/.../pdf/MedAsrDecoder.kt` | 1,724 | 80,947 | `MedAsrAudioPreprocessor`, `MedAsrLexicon`, `MedAsrClinicalItn`, `MedAsrCtcBeamDecoder` |
 | `android/.../pdf/MedAsrDenoiser.kt` | 334 | 13,875 | Pure-Kotlin 512-pt sqrt-Hann FFT spectral gate + siren/tonality gate |
@@ -422,7 +422,7 @@ In **`AUTO`** engine mode, execution is **strictly sequential** so peak RAM equa
   - **Append-only amendments:** `nextLocalAmendmentId()` generates `${rootId}#v2`, `#v3`, … chained to the previous tip hash with `supersedes: baseEncounterId`.
   - **Verification:** `verifyLocalLedger()` validates link continuity, `payloadHash`, `blockHash`, and payload transcript parity Genesis-to-Tip. Runs automatically before every PDF render in `PdfScreen.tsx` and produces `VERIFIED`, `UNVERIFIED`, or `MISMATCH`.
 - **OS-level protections:**
-  - `FLAG_SECURE` enabled in release builds (`MainActivity.kt` when `!BuildConfig.DEBUG`) to block screenshots and Recents thumbnails.
+  - `FLAG_SECURE` is gated by `BuildConfig.ENABLE_FLAG_SECURE` (`android/app/build.gradle`, `MainActivity.kt`, and `PdfExportModule.getSecurityPosture()`). It is **currently disabled by default (`false`)** for hackathon demo screenshots, recording, and live screen sharing; re-enable for production builds by passing `-PenableFlagSecure=true` to Gradle (e.g., `.\gradlew.bat :app:assembleRelease -PenableAbiSplits -PreactNativeArchitectures=arm64-v8a -PenableFlagSecure=true`).
   - `android:allowBackup="false"`, `full_backup_content.xml`, and `data_extraction_rules.xml` exclude `root`, `file`, `database`, `sharedpref`, and `external` domains from cloud backup and device transfer.
   - Optional History Lock (`KeyguardManager` device PIN/pattern/biometric via `confirmDeviceCredential`) protects History/Audit without blocking instant Record launch.
   - Release `network_security_config.xml` enforces system `<trust-anchors>` and `cleartextTrafficPermitted="false"` globally (cleartext permitted only for `10.0.2.2`, `127.0.0.1`, `localhost`). Debug builds use an overlay permitting LAN dev servers and Metro.

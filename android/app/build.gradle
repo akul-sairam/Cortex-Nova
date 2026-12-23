@@ -58,6 +58,13 @@ react {
 def enableProguardInReleaseBuilds = true
 
 /**
+ * Controls WindowManager.LayoutParams.FLAG_SECURE (screenshot / screen-record blocking).
+ * Defaults to false for the hackathon demo so screen sharing works in debug and release builds.
+ * Re-enable for production builds by passing -PenableFlagSecure=true to Gradle.
+ */
+def enableFlagSecure = (findProperty("enableFlagSecure") ?: "false").toString().trim().toBoolean()
+
+/**
  * The preferred build flavor of JavaScriptCore (JSC)
  *
  * For example, to use the international variant, you can use:
@@ -100,6 +107,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
+        buildConfigField "boolean", "ENABLE_FLAG_SECURE", enableFlagSecure.toString()
     }
     signingConfigs {
         debug {

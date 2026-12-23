@@ -34,6 +34,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.fieldtorecord.BuildConfig
 import com.fieldtorecord.pdfexport.engine.PageSize
 import com.fieldtorecord.pdfexport.engine.PdfConfig
 import com.fieldtorecord.pdfexport.io.PdfExportManager
@@ -2226,14 +2227,13 @@ class PdfExportModule(
                 )
                 pkgInfo.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
             }.getOrDefault(false)
-            val isDebuggable = (reactContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
             promise.resolve(Arguments.createMap().apply {
                 putString("encryptionAlgorithm", "AES-256-GCM")
                 putString("keyBacking", if (SecureKeystoreCrypto.isStrongBoxAvailable(reactContext)) "Android Keystore (StrongBox)" else "Android Keystore (TEE)")
                 putBoolean("strongBox", SecureKeystoreCrypto.isStrongBoxAvailable(reactContext))
                 putBoolean("deviceLockConfigured", km?.isDeviceSecure == true)
                 putBoolean("internetPermissionDeclared", declaredInternet || hasInternet)
-                putBoolean("flagSecureEnabled", !isDebuggable)
+                putBoolean("flagSecureEnabled", BuildConfig.ENABLE_FLAG_SECURE)
                 putString("auditAlgorithm", "SHA-256 Hash Chain v2")
             })
         } catch (t: Throwable) {

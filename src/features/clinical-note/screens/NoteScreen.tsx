@@ -27,6 +27,7 @@ import type {
 } from '../../../core/types/types';
 import Sound from 'react-native-nitro-sound';
 import { amendNote, extractNote, generatePatientId } from '../services/api';
+import { syncNoteWarnings } from '../nlp/offlineExtraction';
 import {
   applyMedicalTermSuggestion,
   findMedicalTermSuggestions,
@@ -90,6 +91,9 @@ const isMedicationDoseMissing = (
 const isMedicationRouteMissing = (
   entry: Extract<NoteEntry, { resource: 'MedicationAdministration' }>,
 ): boolean => {
+  if (entry.status === 'HOME_MED') {
+    return false;
+  }
   const route = (entry.dosage.route || entry.route || '').trim();
   return !route || route.toUpperCase() === 'UNSPECIFIED';
 };
@@ -267,6 +271,7 @@ export default function NoteScreen({ navigation, route }: Props) {
   const [saving, setSaving] = useState(false);
   const [sealing, setSealing] = useState(false);
   const [draftNote, setDraftNote] = useState<ClinicalNote | null>(null);
+  const [doseInputs, setDoseInputs] = useState<Record<number, string>>({});
   const [amendmentText, setAmendmentText] = useState('');
   const [safetyModalVisible, setSafetyModalVisible] = useState(false);
   const [safetyAckChecked, setSafetyAckChecked] = useState(false);
@@ -455,7 +460,45 @@ export default function NoteScreen({ navigation, route }: Props) {
     const copy = ensureNoteHasPatientId(
       JSON.parse(JSON.stringify(note)) as ClinicalNote,
     );
+    const initialDoses: Record<number, string> = {};
+    copy.entry = copy.entry.map((item, idx) => {
+      if (item.resource !== 'MedicationAdministration') {
+        return item;
+      }
+      const fallbackNum =
+        item.dosage.value !== null &&
+        item.dosage.value !== undefined &&
+        Number.isFinite(item.dosage.value)
+          ? item.dosage.value
+          : item.dose?.match(/^\s*(\d+(?:\.\d+)?)/)?.[1]
+          ? Number(item.dose.match(/^\s*(\d+(?:\.\d+)?)/)![1])
+          : null;
+      if (fallbackNum !== null && Number.isFinite(fallbackNum)) {
+        initialDoses[idx] = String(fallbackNum);
+      } else {
+        initialDoses[idx] = '';
+      }
+      const resolvedUnit = (item.dosage.unit || item.unit || '').trim();
+      const resolvedRoute = (item.dosage.route || item.route || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
+      return {
+        ...item,
+        dosage: {
+          ...item.dosage,
+          value: fallbackNum !== null && Number.isFinite(fallbackNum) ? fallbackNum : null,
+          unit: resolvedUnit,
+          route: resolvedRoute,
+        },
+        unit: resolvedUnit,
+        route: resolvedRoute,
+        dose:
+          item.dose?.trim() ||
+          (fallbackNum !== null && Number.isFinite(fallbackNum)
+            ? `${fallbackNum} ${resolvedUnit}`.trim()
+            : null),
+      };
+    });
     setDraftNote(copy);
+    setDoseInputs(initialDoses);
     setAmendmentText('');
     setEditing(true);
   };
@@ -487,6 +530,18 @@ export default function NoteScreen({ navigation, route }: Props) {
       }
       return { ...curr, entry: curr.entry.filter((_, i) => i !== idx) };
     });
+    setDoseInputs(prev => {
+      const next: Record<number, string> = {};
+      Object.entries(prev).forEach(([k, v]) => {
+        const num = Number(k);
+        if (num < idx) {
+          next[num] = v;
+        } else if (num > idx) {
+          next[num - 1] = v;
+        }
+      });
+      return next;
+    });
   };
 
   const persistUpdate = async (
@@ -511,10 +566,61 @@ export default function NoteScreen({ navigation, route }: Props) {
               : {}),
           }
         : target.patient;
-      const normalizedTarget: ClinicalNote = {
-        ...target,
-        patient: normalizedPatient,
-      };
+      const normalizedTarget: ClinicalNote = editing
+        ? (() => {
+            const normalizedEntries: NoteEntry[] = target.entry.map((item, idx) => {
+              if (item.resource !== 'MedicationAdministration') {
+                return item;
+              }
+              const draftDoseText = doseInputs[idx];
+              const rawValue =
+                draftDoseText !== undefined
+                  ? draftDoseText.trim()
+                    ? Number(draftDoseText.trim())
+                    : null
+                  : item.dosage.value;
+              const cleanValue =
+                rawValue !== null && rawValue !== undefined && Number.isFinite(rawValue)
+                  ? rawValue
+                  : null;
+              const cleanUnit = (item.dosage.unit || item.unit || '').trim();
+              const rawRoute = (item.dosage.route || item.route || '').trim();
+              const cleanRoute = rawRoute ? rawRoute : 'UNSPECIFIED';
+              const cleanDose =
+                cleanValue !== null
+                  ? `${cleanValue} ${cleanUnit}`.trim()
+                  : item.dose?.trim() || null;
+              const cleanTime = (item.effectiveTime || '').trim() || 'Unspecified';
+              return {
+                ...item,
+                dosage: {
+                  value: cleanValue,
+                  unit: cleanUnit,
+                  route: cleanRoute,
+                },
+                dose: cleanDose,
+                unit: cleanUnit,
+                route: cleanRoute,
+                effectiveTime: cleanTime,
+                timing: cleanTime !== 'Unspecified' ? cleanTime : item.timing ?? null,
+              };
+            });
+            const synced = syncNoteWarnings({
+              entry: normalizedEntries,
+              recordMetadata: target.recordMetadata,
+              warnings: target.warnings,
+            });
+            return {
+              ...target,
+              patient: normalizedPatient,
+              entry: synced.entry,
+              warnings: synced.warnings,
+            };
+          })()
+        : {
+            ...target,
+            patient: normalizedPatient,
+          };
       const sealed =
         Boolean(normalizedTarget.auditHash?.trim()) &&
         normalizedTarget.auditHash !== 'UNSEALED-OFFLINE';
@@ -537,6 +643,7 @@ export default function NoteScreen({ navigation, route }: Props) {
             patient: normalizedTarget.patient,
             chiefComplaint: normalizedTarget.chiefComplaint,
             disposition: normalizedTarget.disposition,
+            warnings: normalizedTarget.warnings,
           },
           normalizedTarget,
         );
@@ -552,6 +659,7 @@ export default function NoteScreen({ navigation, route }: Props) {
       setNote(updated);
       setEditing(false);
       setDraftNote(null);
+      setDoseInputs({});
       if (validateHandoverNote(updated).valid) {
         setValidationAttempted(false);
       }
@@ -1436,16 +1544,28 @@ export default function NoteScreen({ navigation, route }: Props) {
                                   validationAttempted && medError?.dose && styles.inputError,
                                 ]}
                                 keyboardType="decimal-pad"
-                                value={entry.dosage.value !== null && entry.dosage.value !== undefined ? String(entry.dosage.value) : ''}
+                                value={
+                                  doseInputs[index] !== undefined
+                                    ? doseInputs[index]
+                                    : entry.dosage.value !== null &&
+                                      entry.dosage.value !== undefined &&
+                                      Number.isFinite(entry.dosage.value)
+                                    ? String(entry.dosage.value)
+                                    : ''
+                                }
                                 accessibilityLabel={`Medication ${index + 1} dose`}
                                 onChangeText={val => {
-                                  const nextVal = val.trim() ? Number(val) : null;
+                                  setDoseInputs(prev => ({ ...prev, [index]: val }));
+                                  const trimmed = val.trim();
+                                  const parsed = trimmed ? Number(trimmed) : null;
+                                  const nextVal =
+                                    parsed !== null && Number.isFinite(parsed) ? parsed : null;
                                   updateDraftEntry(index, prev => {
                                     if (prev.resource !== 'MedicationAdministration') {
                                       return prev;
                                     }
                                     const nextDose =
-                                      nextVal !== null && Number.isFinite(nextVal)
+                                      nextVal !== null
                                         ? `${nextVal} ${prev.dosage.unit || ''}`.trim()
                                         : null;
                                     return {
@@ -1467,7 +1587,8 @@ export default function NoteScreen({ navigation, route }: Props) {
                               <Text style={styles.fieldLabel}>UNIT</Text>
                               <TextInput
                                 style={styles.input}
-                                value={entry.dosage.unit}
+                                value={entry.dosage.unit || entry.unit || ''}
+                                accessibilityLabel={`Medication ${index + 1} unit`}
                                 onChangeText={val => {
                                   updateDraftEntry(index, prev => {
                                     if (prev.resource !== 'MedicationAdministration') {
@@ -1475,7 +1596,8 @@ export default function NoteScreen({ navigation, route }: Props) {
                                     }
                                     const nextDose =
                                       prev.dosage.value !== null &&
-                                      prev.dosage.value !== undefined
+                                      prev.dosage.value !== undefined &&
+                                      Number.isFinite(prev.dosage.value)
                                         ? `${prev.dosage.value} ${val}`.trim()
                                         : null;
                                     return {
@@ -1490,54 +1612,64 @@ export default function NoteScreen({ navigation, route }: Props) {
                             </View>
                           </View>
                           <View
-                            style={styles.inlineRow}
                             onLayout={(e: LayoutChangeEvent) =>
                               recordMedFieldLayout(
                                 `med-${index}-route`,
                                 e.nativeEvent.layout.y,
                               )
                             }>
-                            <View style={styles.inlineHalf}>
-                              <Text style={styles.fieldLabel}>
-                                ROUTE <Text style={styles.requiredAsterisk}>*</Text>
-                              </Text>
-                              <TextInput
-                                style={[
-                                  styles.input,
-                                  validationAttempted && medError?.route && styles.inputError,
-                                ]}
-                                value={entry.dosage.route === 'UNSPECIFIED' ? '' : entry.dosage.route}
-                                placeholder="e.g. PO, IV, SL, Nebulized"
-                                placeholderTextColor={colors.textMuted}
-                                accessibilityLabel={`Medication ${index + 1} route`}
-                                onChangeText={val =>
-                                  updateDraftEntry(index, prev => {
-                                    if (prev.resource !== 'MedicationAdministration') {
-                                      return prev;
-                                    }
-                                    return {
-                                      ...prev,
-                                      dosage: {
-                                        ...prev.dosage,
-                                        route: val || 'UNSPECIFIED',
-                                      },
+                            <Text style={styles.fieldLabel}>
+                              ROUTE{' '}
+                              {entry.status === 'HOME_MED' ? null : (
+                                <Text style={styles.requiredAsterisk}>*</Text>
+                              )}
+                            </Text>
+                            <TextInput
+                              style={[
+                                styles.input,
+                                validationAttempted && medError?.route && styles.inputError,
+                              ]}
+                              value={formatRouteLabel(entry.dosage.route || entry.route)}
+                              placeholder={
+                                entry.status === 'HOME_MED'
+                                  ? 'Optional for home med (e.g. PO)'
+                                  : 'e.g. PO, IV, SL, Nebulized'
+                              }
+                              placeholderTextColor={colors.textMuted}
+                              accessibilityLabel={`Medication ${index + 1} route`}
+                              onChangeText={val =>
+                                updateDraftEntry(index, prev => {
+                                  if (prev.resource !== 'MedicationAdministration') {
+                                    return prev;
+                                  }
+                                  return {
+                                    ...prev,
+                                    dosage: {
+                                      ...prev.dosage,
                                       route: val || 'UNSPECIFIED',
-                                    };
-                                  })
-                                }
-                              />
-                              {validationAttempted && medError?.route ? (
-                                <Text style={styles.fieldError}>{medError.route}</Text>
-                              ) : null}
-                            </View>
-                            <View style={styles.inlineHalf}>
-                              <Text style={styles.fieldLabel}>TIME</Text>
-                              <TextInput
-                                style={styles.input}
-                                value={entry.effectiveTime}
-                                onChangeText={val => updateDraftEntry(index, { effectiveTime: val, timing: val })}
-                              />
-                            </View>
+                                    },
+                                    route: val || 'UNSPECIFIED',
+                                  };
+                                })
+                              }
+                            />
+                            {validationAttempted && medError?.route ? (
+                              <Text style={styles.fieldError}>{medError.route}</Text>
+                            ) : null}
+                          </View>
+                          <View>
+                            <Text style={styles.fieldLabel}>TIME</Text>
+                            <TextInput
+                              style={styles.input}
+                              value={entry.effectiveTime}
+                              accessibilityLabel={`Medication ${index + 1} time`}
+                              onChangeText={val =>
+                                updateDraftEntry(index, {
+                                  effectiveTime: val,
+                                  timing: val,
+                                })
+                              }
+                            />
                           </View>
                         </>
                       ) : (
@@ -1565,14 +1697,20 @@ export default function NoteScreen({ navigation, route }: Props) {
                           ) : null}
                           <View style={styles.eventDetails}>
                             <Text style={styles.detailLabel}>
-                              ROUTE <Text style={styles.requiredAsterisk}>*</Text>
+                              ROUTE{' '}
+                              {entry.status === 'HOME_MED' ? null : (
+                                <Text style={styles.requiredAsterisk}>*</Text>
+                              )}
                             </Text>
                             <Text
                               style={[
                                 styles.detailValue,
                                 validationAttempted && medError?.route && styles.missingValueText,
                               ]}>
-                              {formatRouteLabel(entry.dosage.route || entry.route) || 'Required'}
+                              {formatRouteLabel(entry.dosage.route || entry.route) ||
+                                (entry.status === 'HOME_MED'
+                                  ? 'Not specified (home med)'
+                                  : 'Required')}
                             </Text>
                           </View>
                           {validationAttempted && medError?.route ? (
@@ -1869,6 +2007,7 @@ export default function NoteScreen({ navigation, route }: Props) {
                 onPress={() => {
                   setEditing(false);
                   setDraftNote(null);
+                  setDoseInputs({});
                 }}
               />
             </View>

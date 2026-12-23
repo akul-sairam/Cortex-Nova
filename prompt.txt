@@ -1,130 +1,67 @@
-You are refactoring the **Cortex Nova** repository into a clean, production-grade, feature-first layout and updating `README.md` (plus doc links/scripts) to match.
+I tested the app on my phone with a real-world STEMI handover passage and saw a clear bug on the **Handover (`NoteScreen.tsx`)** screen (see symptoms below):
 
-**CRITICAL RULE:** This is a **pure structural refactor + documentation update**. Do NOT alter clinical logic, NLP rules, DSP algorithms, ASR decoding, encryption keys, SHA-256 ledger hashing, sync behavior, or Android `applicationId` / package identity (`com.fieldtorecord`). Everything must behave identically after the refactor and pass every test and Gradle build.
+Exact spoken passage tested:
+"Unit Alpha 4 handing over a 59-year-old male with sudden crushing central chest pain radiating to his left arm and jaw, started about 25 minutes ago at home. Patient is sweating and reports mild nausea. Known history of hypertension and type 2 diabetes, taking Metformin 500 milligrams twice daily and Ecosprin 75 daily. Documented allergy to Penicillin. Patient denies loss of consciousness, no vomiting, and no recent bleeding or head injury. Initial vitals: blood pressure 138 over 88, heart rate 108, respiratory rate 22, SpO2 92 percent on room air, GCS 15, and blood glucose 192. Established an 18-gauge IV in the left antecubital vein successfully on the first attempt and completed a 12-lead ECG showing ST elevation. Started oxygen at 2 liters per minute via nasal cannula. Gave Aspirin 325 milligrams chewed orally 12 minutes ago, Sorbitrate 5 milligrams sublingual 6 minutes ago, and Ondansetron 4 milligrams IV 3 minutes ago for nausea."
+
+Observed screenshot symptoms in **Handover Edit Mode** (`Cancel` / `Save Changes`):
+1. `ADMINISTERED` → `MEDICATION: "aspirin"`, `UNIT: "mg"`, `TIME: "12 minutes ago (~2..."`, **BUT `DOSE *` is BLANK and `ROUTE *` is BLANK** (`Flags: Medication route not specified`).
+2. `ADMINISTERED` → `MEDICATION: "isosorbide dinitrate"`, `UNIT: "mg"`, `TIME: "...inutes ago (~23:02)"`, **BUT `DOSE *` is BLANK and `ROUTE *` is BLANK** (`Flags: Medication route not specified`).
+3. `HOME_MED` → `MEDICATION: "metformin"`, `UNIT: "mg"`, `TIME: "twice daily"`, **BUT `DOSE *` is BLANK and `ROUTE *` is BLANK**.
+4. `HOME_MED` → `MEDICATION: "aspirin"` (from `Ecosprin 75`), `UNIT: "mg"`, `TIME: "daily"`, **BUT `DOSE *` is BLANK and `ROUTE *` is BLANK**.
+5. Top warning banner also shows: **`Oxygen flow rate missing or unconfirmed`** and **`Medication dose missing or unconfirmed`**.
+
+**Note:** `__tests__/dosageAndRoute.test.tsx` already passes — so do NOT just patch random regexes before checking **why** `DOSE` and `ROUTE` are blank specifically on the real screen/pipeline!
 
 ---
 
-### Phase 1: Inspect & Pre-Flight Safety Checks
-Before moving or deleting anything:
-1. Run `git status` and inspect the exact directory tree across `field-to-record-android-main/`, `json-to-pdf-updated/`, `shared/`, `scripts/`, `archive/`, and all root files (`package.json`, `README.md`, `PROJECT_CONTEXT.md`, `ARCHITECTURE.md`, `BENCHMARKS.md`, `implementation_plan.md`, `.gitignore`, etc.).
-2. **Diff `med_lexicon.json` copies BEFORE removing `shared/`:** Compare `shared/med_lexicon.json` against `field-to-record-android-main/src/data/med_lexicon.json`. If `shared/` contains any unique entries not in `src/data/`, report them and merge them safely first so zero medication entries are lost.
-3. **Protect `archive/` safely:** Create a Git tag `legacy-python-backend` (if working in a clean Git repo) pointing to the current commit before removing `archive/` from the main working tree. If `archive/` contains untracked/uncommitted files, stop and list them instead of deleting them!
-4. Preserve gitignored local files like `android/local.properties` and any `keystore.properties` during the move (do NOT commit them).
+### Phase 1: Diagnose the Exact Drop Point First
+Inspect using the updated feature-first structure:
+1. `src/features/clinical-note/nlp/offlineExtraction.ts`
+2. `src/features/clinical-note/data/med_lexicon.json`
+3. `src/features/clinical-note/screens/NoteScreen.tsx` (especially **edit-mode state initialization**, `<TextInput value={...}>` bindings, and `Save Changes` serialization!)
+4. `src/core/types/types.ts`
+5. `src/core/storage/storage.ts` & `src/core/pipeline/jsonPipeline.ts`
+6. `src/features/export/utils/pdfPayload.ts` & `src/features/sync/services/syncOutbox.ts`
+7. `src/features/clinical-note/services/api.ts`
+
+Run `offlineExtraction.ts` directly against the exact STEMI passage above (and also check Whisper/MedASR-style variants like `"325mg"`, `"325 mg"`, `"chewed orally"`, `"sub lingual"`, `"three hundred twenty five"`, `"500 milligram"`, `"two liters per minute"`, `"Ecosprin 75"`, `"Sorbitrate 5"`, `"oxygen at 2L"`). Print the exact extracted JSON object for every medication and oxygen entry, and check whether `dose` and `route` are:
+- **Missing inside `offlineExtraction.ts`**, **OR**
+- **Present in extraction JSON, but dropped/mismatched in `NoteScreen.tsx` edit-mode state (`number` vs `string`, wrong key name, overwritten with `''`, or stale cached note)**, **OR**
+- **Lost in `storage.ts` / `jsonPipeline.ts` / `api.ts` serialization**.
 
 ---
 
-### Phase 2: Target Production-Grade File Structure
+### Phase 2: Fix All Root Causes Cleanly
 
-Reorganize the repository using `git mv` (preserving Git history wherever tracked) into this exact layout:
+1. **Fix `offlineExtraction.ts` & `med_lexicon.json` (wherever values were dropped):**
+   - Ensure **all 5 medications** extract exact numeric/string `dose`, `unit`, `route`, and `time`:
+     - `Aspirin 325 milligrams chewed orally 12 minutes ago` → `aspirin`, `dose: "325"`, `unit: "mg"`, `route: "PO"` *(do NOT let `"chewed"` between `"milligrams"` and `"orally"` break route matching!)*
+     - `Sorbitrate 5 milligrams sublingual 6 minutes ago` → `isosorbide dinitrate`, `dose: "5"`, `unit: "mg"`, `route: "SL"`
+     - `Ondansetron 4 milligrams IV 3 minutes ago` → `ondansetron`, `dose: "4"`, `unit: "mg"`, `route: "IV"`
+     - `taking Metformin 500 milligrams twice daily` (`HOME_MED`) → `metformin`, `dose: "500"`, `unit: "mg"`, `time: "twice daily"`
+     - `Ecosprin 75 daily` (`HOME_MED`) → `aspirin`, `dose: "75"`, `unit: "mg"`, `time: "daily"` (embedded brand strength from `med_lexicon.json`!)
+   - Also check **spoken number words & punctuation variants** (e.g., `"five milligrams"`, `"two liters per minute"`, `"four milligrams"`, `"325, mg"`, `"milligrams"` / `"milligram"`) and fix **oxygen flow-rate extraction** (`"oxygen at 2 liters per minute via nasal cannula"` → flow rate `2 L/min`, delivery route `Nasal Cannula`) so the false `"Oxygen flow rate missing or unconfirmed"` warning disappears.
 
-```text
-cortex-nova/
-├── android/
-│   ├── app/                                              # moved from field-to-record-android-main/android/app/
-│   │   └── src/main/java/com/fieldtorecord/              # keep applicationId & package `com.fieldtorecord` intact!
-│   ├── whisperlib/                                       # moved from field-to-record-android-main/android/whisperlib/
-│   ├── pdfexport/                                        # moved from json-to-pdf-updated/pdfexport/
-│   ├── build.gradle
-│   ├── gradle.properties
-│   ├── local.properties                                  # local only, gitignored
-│   └── settings.gradle                                   # links :app, :whisperlib, :pdfexport
-│
-├── src/                                                  # React Native TypeScript app (Feature-First)
-│   ├── app/
-│   │   └── App.tsx
-│   ├── core/
-│   │   ├── config/        # hospitalConfig.ts
-│   │   ├── crypto/        # secureStorage.ts
-│   │   ├── ledger/        # localLedger.ts
-│   │   ├── pipeline/      # jsonPipeline.ts
-│   │   ├── native/        # PdfExport.ts (and any other typed native bridge files)
-│   │   ├── theme/         # theme.ts
-│   │   └── types/         # types.ts
-│   ├── features/
-│   │   ├── auth/
-│   │   │   ├── screens/   # ParamedicAccessScreen.tsx
-│   │   │   └── services/  # paramedicAccess.ts
-│   │   ├── recording/
-│   │   │   └── screens/   # RecordScreen.tsx, TranscriptScreen.tsx
-│   │   ├── clinical-note/
-│   │   │   ├── data/      # med_lexicon.json (SINGLE source of truth)
-│   │   │   ├── nlp/       # offlineExtraction.ts, medicalTermCorrector.ts
-│   │   │   └── screens/   # NoteScreen.tsx
-│   │   ├── export/
-│   │   │   ├── screens/   # PdfScreen.tsx
-│   │   │   └── utils/     # pdfPayload.ts
-│   │   ├── history/
-│   │   │   └── screens/   # HistoryScreen.tsx
-│   │   ├── sync/
-│   │   │   ├── services/  # syncOutbox.ts
-│   │   │   └── utils/     # offlineReminder.ts
-│   │   └── profile/
-│   │       └── screens/   # ProfileScreen.tsx
-│   └── shared/
-│       └── components/    # BottomNavBar, Button, Card, ErrorState, StatusBadge, TopStatusHeader
-│
-├── __tests__/             # App.test.tsx, dosageAndRoute.test.tsx, medicalTermCorrector.test.ts,
-│                          # offlineAndPdf.test.ts, paramedicAccessAndOutbox.test.tsx, standalone.test.ts
-├── tools/
-│   └── pdf-reference/     # pdf_generator.py, clinical_note_schema.py, sample_note.json, README.md
-├── scripts/
-│   └── build_release_apk.ps1
-├── docs/
-│   ├── ARCHITECTURE.md
-│   ├── BENCHMARKS.md
-│   ├── PROJECT_CONTEXT.md
-│   ├── SERVER_INTEGRATION_SWITCH.md
-│   └── implementation_plan.md
-├── .gitignore             # merged cleanly from root + field-to-record-android-main/.gitignore
-├── index.js               # RN entry updated to ./src/app/App
-├── app.json
-├── babel.config.js
-├── metro.config.js
-├── jest.config.js
-├── .eslintrc* / .prettierrc* (whichever exist)
-├── package.json
-├── package-lock.json
-├── tsconfig.json
-└── README.md
+2. **Fix `NoteScreen.tsx` Edit-Mode & View-Mode Bindings:**
+   - Ensure edit-mode `<TextInput>` fields accurately initialize `dose` (converting numbers cleanly via `String(med.dose)` when defined — never turning numeric `325` into `""`), `unit`, `route`, and `time` without dropping any field!
+   - When `Save Changes` is tapped, preserve valid numeric/string `dose`, `unit`, `route`, and `time` back into the note, regenerate flags dynamically (clearing `"Medication dose missing or unconfirmed"` and `"Medication route not specified"` as soon as values are populated), and carry them identically into `pdfPayload.ts`, `android/pdfexport/`, and `syncOutbox.ts` (`POST /api/v1/records/ingest`).
+   - Also double-check `TIME` input layout in `NoteScreen.tsx`: currently narrow half-width boxes clip `"12 minutes ago (~2..."` / `"...inutes ago (~23:02)"` — give `TIME` a full-width row (or wider input / `multiline` / scrollable clear formatting) so the full timestamp is readable at a glance.
+   - Check `HOME_MED` validation flags: verify whether unspoken `route` on routine home meds (`Metformin 500 mg twice daily`, `Ecosprin 75 daily`) should be a softer info note or left cleanly blank without spamming red/orange warnings if not clinically required.
 
+---
 
-
-Note: Map any additional existing source, helper, or test files found inside field-to-record-android-main/ cleanly into their matching core/, features/<domain>/, shared/, or __tests__/ directory without dropping or losing any file. Leave the internal Kotlin files inside com/fieldtorecord/pdf/ intact if moving Kotlin packages risks breaking JNI/Keystore/ProGuard references—prioritize a clean, 100% green build first (and note in your summary if pdf/ subpackage splitting is left as an optional follow-up).
-Phase 3: Update All Imports, Configs, Gradle Tasks & Scripts
-TypeScript / React Native Imports & Config:
-Update every relative import path across index.js, src/app/App.tsx, src/core/**, src/features/**, src/shared/**, and __tests__/**.
-Update tsconfig.json, jest.config.js, metro.config.js, babel.config.js, and ESLint configs if they reference old paths.
-Gradle & Native Paths:
-Update android/settings.gradle so :pdfexport resolves cleanly to new File(rootDir, 'pdfexport') (instead of ../../json-to-pdf-updated/pdfexport).
-Update android/app/build.gradle:
-Point syncMedLexiconAsset strictly to ../../src/features/clinical-note/data/med_lexicon.json (single source of truth).
-Verify whisperAssets / downloadWhisperModel, RN autolinking, node_modules paths, and proguard-rules.pro resolve cleanly from android/.
-Scripts & .gitignore:
-Merge field-to-record-android-main/.gitignore cleanly into root .gitignore (keeping node_modules/, android/local.properties, android/.gradle/, android/app/build/, keystore.properties, *.jks, etc. properly ignored without ignoring tracked models/assets).
-Update scripts/build_release_apk.ps1 paths to match the new root android/ layout.
-Remove Empty Legacy Folders & Verify Zero Stale Paths:
-Remove empty field-to-record-android-main/, json-to-pdf-updated/, and duplicate shared/ directories once all files are safely moved.
-Search the active repo for any remaining stale references to field-to-record-android-main, json-to-pdf-updated, shared/med_lexicon.json, or archive/ inside code, Gradle, scripts, and configs, and fix every one.
-Phase 4: Update README.md & Docs
-Rewrite/update the root README.md so it stays accurate, concise, and reflects the new production-grade layout:
-Keep all accurate technical facts (MedASR INT8, Whisper small.en Q5_1, Silero VAD v5, Two-Pass Ensemble, pure-Kotlin DSP, clinical NLP/dosage/route/combo/allergy engine, AES-256-GCM + SHA-256 v2 ledger, 14-section :pdfexport PDF, offline QR CNZ1:, FHIR R4, live Vercel hospital sync, 3-hour offline reminder, safety/license notices).
-Update every path, Quick Start command, Verification command, and relative link (docs/PROJECT_CONTEXT.md, docs/SERVER_INTEGRATION_SWITCH.md, docs/ARCHITECTURE.md, docs/BENCHMARKS.md, docs/implementation_plan.md, cd android, etc.).
-Include the complete new cortex-nova/ file tree AND a compact Companion Hospital Portal (cortex-nova-hospital-portal/) structure block showing how the two separate repos connect over HTTPS /api/v1.
-Note that the legacy Python reference stack is preserved under Git tag legacy-python-backend (if created).
-Update the Verification & Release APK sections with the actual freshly observed outputs from Phase 5.
-Fix relative Markdown cross-links inside docs/*.md so zero links are broken.
-Phase 5: Full Post-Refactor Verification
-Run ALL checks from the new repository root:
-Ensure JS dependencies resolve cleanly (npm install / verify node_modules).
-npx tsc --noEmit
-npm run lint
-npm test -- --watchAll=false
-cd android && .\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleRelease -PenableAbiSplits -PreactNativeArchitectures=arm64-v8a -PallowDebugSign "-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m"
-(Note: if ggml-small.en-q5_1.bin was cached under field-to-record-android-main/android/app/build/generated/whisperAssets/ before the move, copy it to android/app/build/generated/whisperAssets/ first so Gradle doesn't have to re-download 181 MB.)
-Verify syncMedLexiconAsset writes the exact med_lexicon.json cleanly into android/app/src/main/assets/medasr/med_lexicon.json.
-Check git status and verify no untracked stray files, secrets, or local.properties were staged.
-Return a clear final summary listing:
-New directory tree confirmation & any med_lexicon.json diff findings
-Whether legacy-python-backend Git tag was created and archive/ removed cleanly
-Exact tsc, ESLint, Jest, :pdfexport:testDebugUnitTest, and :app:assembleRelease results + APK size & SHA-256
-Confirmation that README.md and docs/*.md have zero broken links.
+### Phase 3: Add Regression Tests & Verify
+1. Expand `__tests__/dosageAndRoute.test.tsx` to include the **exact full STEMI handover passage** above and assert BOTH:
+   - **Extracted JSON values** (`aspirin 325 mg PO`, `isosorbide dinitrate 5 mg SL`, `ondansetron 4 mg IV`, `metformin 500 mg`, `aspirin 75 mg`, `oxygen 2 L/min Nasal Cannula`).
+   - **`NoteScreen` Edit-Mode `<TextInput>` props** actually receive `"325"`, `"5"`, `"4"`, `"500"`, `"75"`, `"PO"`, `"SL"`, `"IV"` (and that `Save Changes` preserves them through `pdfPayload.ts` and the Vercel `/records/ingest` payload!).
+   - Also test ASR-style variants (number words like `"five milligrams"`, `"two liters per minute"`, `"chewed orally"`, `"sub lingual"`, `"Ecosprin 75 daily"`).
+2. Run all checks from repository root:
+   - `npx tsc --noEmit`
+   - `npm run lint`
+   - `npm test -- --watchAll=false`
+   - `cd android && .\gradlew.bat :pdfexport:testDebugUnitTest :app:assembleRelease -PenableAbiSplits -PreactNativeArchitectures=arm64-v8a -PallowDebugSign "-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m"`
+3. Report:
+   - The **exact root cause** (which file & line was dropping `DOSE`, `ROUTE`, and oxygen flow rate)
+   - Files modified
+   - Exact printed JSON of the 5 extracted medications + oxygen entry
+   - Exact `tsc`, ESLint, Jest, `:pdfexport`, and `:app:assembleRelease` results + new APK path & SHA-256.

@@ -31,7 +31,7 @@ Built for ambulances, tunnels, basements, rural responses, and disaster zones wh
 | :--- | :--- |
 | **Audio, VAD & On-Device ASR** | Captures 16 kHz mono WAV with live metering. Pure-Kotlin DSP (`MedAsrDenoiser.kt`) applies DC removal, Butterworth HPF, 512-pt FFT spectral gating, and narrow-band siren suppression. **Silero VAD v5** segments speech for bundled **MedASR Conformer CTC INT8** (EMS hotword trie), bundled **Whisper `small.en` Q5_1** (`:whisperlib`), or **Two-Pass Ensemble** verification (`TwoPassEnsembleHelper.kt`). |
 | **Clinical NLP, Dosage & Route** | Deterministic extraction (`src/features/clinical-note/nlp/offlineExtraction.ts` + `src/features/clinical-note/data/med_lexicon.json`): demographics, `SAMPLE`/`MIST` summaries, brand-to-generic & combination expansion, bare single-digit & embedded brand strengths (`Dolo 650` → `650 mg`, `Sorbitrate 5` → `5 mg`, `Augmentin 625` → `500 mg` + `125 mg`), standardized routes (`PO`, `IV`, `SL`, `Nebulized`, `Inhaled`, `IM`, `IN`, `SC`, `IO`, `PR`, `Topical`, `Face Mask`/`Nasal Cannula`), dotted-route handling (`I.V.`, `P.O.`), route inheritance across combo drugs, clause-boundary isolation, structured `homeMedications`, 4-tier vitals, **10× dose checks**, and **cross-class allergy–medication conflict alerts**. |
-| **Security & Audit** | At-rest **AES-256-GCM** encryption via Android Keystore (`CNENC1:`, StrongBox preferred, TEE fallback), optional device PIN/biometric History lock, `FLAG_SECURE` in release builds, cloud backup disabled, and a canonical JSON **SHA-256 hash-chain ledger (v2)** with append-only `#v2` amendments. |
+| **Security & Audit** | At-rest **AES-256-GCM** encryption via Android Keystore (`CNENC1:`, StrongBox preferred, TEE fallback), optional device PIN/biometric History lock, configurable `FLAG_SECURE` (currently disabled by default for hackathon screen-sharing; re-enable with `-PenableFlagSecure=true`), cloud backup disabled, and a canonical JSON **SHA-256 hash-chain ledger (v2)** with append-only `#v2` amendments. |
 | **On-Device Handoff** | Native Kotlin PDF rendering (`LETTER`/`A4`, **`Medicine \| Dosage \| Route \| Time`** 4-column table matching the 14-section hospital server layout, severity banner, watermark, `Page X of Y`), **offline QR** handover (`CNZ1:` zlib), **FHIR R4 Bundle**, JSON, plain-text export, `Downloads` save, share sheet, and Android `PrintManager`. |
 | **Hospital Portal Sync** | Passwordless 3-field paramedic onboarding & approval flow (`ParamedicAccessScreen.tsx`), persistent offline sync outbox (`syncOutbox.ts`), `Idempotency-Key` record ingestion over HTTPS (`SYNC_MODE = 'live'`), exponential backoff, `#vN` amendment handling, and a local 3-hour offline reconnect notification (`OfflineNotificationHelper.kt`). |
 
@@ -68,7 +68,7 @@ flowchart LR
     KS["Android Keystore\n(StrongBox preferred, TEE fallback)\nAES-256-GCM (128-bit tag)"]
     LED["SHA-256 Hash Chain v2\n(canonical JSON array prefixed 'v2')"]
     ENC["Encrypted AsyncStorage\nnotes-index-v3\nnote-payload-v3:<id>\nlocal-ledger-blocks-v1"]
-    OS["OS Protections\nFLAG_SECURE (release)\nallowBackup='false'\nOptional PIN / Biometric Lock"]
+    OS["OS Protections\nFLAG_SECURE (off by default;\n-PenableFlagSecure=true for prod)\nallowBackup='false'\nOptional PIN / Biometric Lock"]
   end
   subgraph Net["Transport Security"]
     NSC["network_security_config.xml\nSystem <trust-anchors>\ncleartextTrafficPermitted='false'\n(localhost / 10.0.2.2 dev only)"]
@@ -196,7 +196,8 @@ Latest verified standalone `arm64-v8a` release APK (built post-refactor on `2026
 - **Size:** **342.56 MB** (`359,203,041` bytes; bundles MedASR `101.60 MB` + Whisper `small.en` `Q5_1` `181.29 MB` + Silero VAD `2.10 MB` + native runtimes, R8-minified & resource-shrunk)
 - **SHA-256:** `FE3E9FB79FA3D319A2D08710222BD4136696497A9087933B8A4D971159A14F29`
 - **Signing:** `-PallowDebugSign` (no production `android/keystore.properties` or `KEYSTORE_PATH` configured yet)
-- **At-rest protections:** Hardware-backed `AES-256-GCM` (`CNENC1:`) for local note index, note payloads, and hash-chain ledger blocks; `FLAG_SECURE` in release builds; `allowBackup="false"` (`data_extraction_rules.xml`, `full_backup_content.xml`).
+- **At-rest protections:** Hardware-backed `AES-256-GCM` (`CNENC1:`) for local note index, note payloads, and hash-chain ledger blocks; `allowBackup="false"` (`data_extraction_rules.xml`, `full_backup_content.xml`).
+- **Screen-capture flag (`FLAG_SECURE`):** Currently **disabled by default** (`ENABLE_FLAG_SECURE = false` in `android/app/build.gradle`) so screenshots, screen recording, and live screen sharing work during the hackathon demo. Re-enable for production builds by passing **`-PenableFlagSecure=true`** to Gradle (e.g., `.\gradlew.bat :app:assembleRelease -PenableAbiSplits -PreactNativeArchitectures=arm64-v8a -PenableFlagSecure=true`).
 
 > Historical size/permission numbers in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) reflect the earlier `2026-12-20` zero-network MedASR-only build (`156.46 MB`) prior to bundling Whisper, Silero VAD, and live HTTPS hospital sync.
 

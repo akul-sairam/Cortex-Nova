@@ -120,6 +120,7 @@ export async function amendNote(
     patient?: PatientInfo | null;
     chiefComplaint?: string | null;
     disposition?: string | null;
+    warnings?: string[];
   },
   baseNote: ClinicalNote,
 ): Promise<ClinicalNote> {
@@ -144,6 +145,7 @@ export async function amendNote(
     patient: update.patient ?? baseNote.patient,
     chiefComplaint: update.chiefComplaint ?? baseNote.chiefComplaint,
     disposition: update.disposition ?? baseNote.disposition,
+    warnings: update.warnings ?? baseNote.warnings,
   });
 }
 
